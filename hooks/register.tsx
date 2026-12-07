@@ -1818,10 +1818,18 @@ export const HANDOFF_FULL_PROMPT = [
   HANDOFF_PROMPT.split('\n').slice(2).join('\n').replace('Do not use tools. ', ''),
 ].join('\n')
 
-/** The start of a written handoff for the ready band: its first lines that say something, on one line. */
+/** The start of a written handoff for the ready band: its first lines that say something, on one line. Cut by
+ * characters, so a pair of surrogates is never split. */
 export function handoffStart(text: string): string {
-  const said = text.split('\n').map(l => l.trim()).filter(Boolean).join(' ')
-  return said.length > 140 ? `${said.slice(0, 139)}…` : said || '(empty)'
+  const said = Array.from(text.split('\n').map(l => l.trim()).filter(Boolean).join(' '))
+  return said.length > 140 ? `${said.slice(0, 139).join('')}…` : said.join('') || '(empty)'
+}
+
+/** Whether a submission is effortless's own slash command, by the command the engine names or, failing that, by the
+ * typed line. */
+export function ownCommand(name: string | undefined, typed: string): boolean {
+  if (name !== undefined) return name === 'effortless' || name === 'effortless:effortless'
+  return /^\/effortless(:effortless)?(\s|$)/.test(typed.trim())
 }
 
 /** The first message of the fresh chat: the handoff, then what to do with it. */
@@ -1862,6 +1870,22 @@ let handoffRunGen: number | undefined
 // The written handoff the person pressed to go on with (its handoffGen): the timer clears and sends it, as a press or a
 // command may hold the turn and the app refuses a prompt sent from there.
 let handoffGoAsked: number | undefined
+// The chat the handoff was asked in (its session id): a /clear, /resume or /branch keeps this module and its state but
+// moves to another chat, which must not be cleared for it. '' when it could not be read: then nothing is cleared.
+let handoffChat = ''
+// The person's skill that writes a Full handoff, as set when it was asked for: the fresh chat is told to read what
+// that skill saved, even if the setting changes while the handoff waits.
+let handoffSkillUsed = ''
+// When the handoff's own prompt or skill was sent with no turn begun for it yet: one that never begins (a skill that
+// runs as a fork, a command that asks no model) calls the handoff off after HANDOFF_TURN_WAIT_MS.
+let handoffSentAt: number | undefined
+const HANDOFF_TURN_WAIT_MS = 60_000
+
+/** Whether this is still the chat the handoff was asked in. False when either id cannot be read. */
+async function sameChat($: EngineInterface): Promise<boolean> {
+  const now = await $.session.id().catch(() => '')
+  return handoffChat !== '' && now === handoffChat
+}
 // The id of the first main turn begun after the handoff's own turn was sent: its answer is the handoff.
 let handoffTurnId: string | undefined
 // Main-loop turns begun and not yet ended, by id: the app follows every turn.start with its turn.complete.
@@ -1877,6 +1901,7 @@ function resetHandoff() {
   handoffWaitSaid = ''
   handoffTurnId = undefined
   handoffGoAsked = undefined
+  handoffSentAt = undefined
 }
 
 /** Starts a handoff: asks for it (built-in prompt or the person's own skill); the rest follows from the timer. False
@@ -1887,6 +1912,11 @@ async function startHandoff($: EngineInterface, full = false, after: HandoffAfte
   handoffPhase = 'queued'
   handoffFull = full
   handoffThen = after
+  handoffSkillUsed = full ? config.handoffSkill : ''
+  handoffChat = ''
+  const gen = handoffGen
+  const chat = await $.session.id().catch(() => '')
+  if (gen === handoffGen) handoffChat = chat
   await update($, handoffStage, () => 'writing')
   await setHandoffCard($, 'writing', handoffFull)
   return true
@@ -1993,12 +2023,26 @@ async function sendHandoffTurn($: EngineInterface, gen: number, text: string | u
   // Marked before the send: its turn begins before the send resolves.
   handoffPhase = 'turn'
   handoffTurnId = undefined
-  if (text === undefined) {
-    await $.command.run({ command: config.handoffSkill, args: '' })
-    return
+  handoffSentAt = undefined
+  if (text === undefined) await $.command.run({ command: handoffSkillUsed, args: '' })
+  else {
+    const sent = await $.prompt.submit({ text })
+    if (gen === handoffGen && 'drop' in sent && sent.drop !== undefined) {
+      await callOffHandoff($, `called off: its prompt was refused (${String(sent.drop).slice(0, 80)})`)
+      return
+    }
   }
-  const sent = await $.prompt.submit({ text })
-  if (gen === handoffGen && 'drop' in sent && sent.drop !== undefined) await callOffHandoff($, `called off: its prompt was refused (${String(sent.drop).slice(0, 80)})`)
+  // Sent, and no turn begun for it yet: the timer gives it HANDOFF_TURN_WAIT_MS to begin.
+  if (gen === handoffGen && handoffPhase === 'turn' && handoffTurnId === undefined) handoffSentAt = await $.clock.now().catch(() => Date.now())
+}
+
+/** A handoff whose own prompt or skill was sent and began no turn within HANDOFF_TURN_WAIT_MS: called off, so it does
+ * not hang, nor take a turn begun much later for its own. */
+async function checkHandoffTurnBegan($: EngineInterface) {
+  if (handoffPhase !== 'turn' || handoffTurnId !== undefined || handoffSentAt === undefined) return
+  const now = await $.clock.now().catch(() => Date.now())
+  if (handoffPhase === 'turn' && handoffTurnId === undefined && handoffSentAt !== undefined && now - handoffSentAt >= HANDOFF_TURN_WAIT_MS)
+    await callOffHandoff($, 'called off: no turn began for it, so nothing was written or cleared')
 }
 
 /** Whether something began since `moves` was read: a turn, a message sent, or (for a handoff that clears) a subagent. */
@@ -2016,7 +2060,7 @@ async function writeHandoff($: EngineInterface, gen: number) {
   const calledOff = 'called off: something began while it was written, so nothing was cleared. Press Handoff to write it afresh'
   try {
     if (handoffFull) {
-      await sendHandoffTurn($, gen, config.handoffSkill ? undefined : HANDOFF_FULL_PROMPT)
+      await sendHandoffTurn($, gen, handoffSkillUsed ? undefined : HANDOFF_FULL_PROMPT)
       return
     }
     let text: string | undefined
@@ -2042,7 +2086,8 @@ async function writeHandoff($: EngineInterface, gen: number) {
       if (answered?.isAnswered && answered.text.trim()) text = answered.text
     }
     if (gen !== handoffGen) return
-    if (await chatMoved($, moves)) {
+    // A copy clears nothing: what began meanwhile cuts nothing off.
+    if (handoffThen !== 'copy' && (await chatMoved($, moves))) {
       if (gen === handoffGen) await callOffHandoff($, calledOff)
       return
     }
@@ -2095,6 +2140,7 @@ async function handoffMustWait($: EngineInterface): Promise<boolean> {
  * with a written one the person pressed for. */
 export async function finishHandoff($: EngineInterface) {
   if (handoffRunGen === handoffGen) return
+  if (handoffPhase === 'turn') return checkHandoffTurnBegan($)
   if (handoffPhase === 'ready' && handoffGoAsked === handoffGen) return goOnHandoff($)
   if (handoffPhase !== 'queued') return
   const gen = handoffGen
@@ -2146,48 +2192,66 @@ function goReadyHandoff($: EngineInterface): string {
   return handoffThen === 'copy' ? 'Copying the handoff.' : 'Clearing the chat and sending the handoff.'
 }
 
+/** A handoff that did not go where it was meant to: added to the prompt box (after any draft there), else copied. Says
+ * where it went, or that it went nowhere. Never throws. */
+async function keepHandoff($: EngineInterface, message: string, why: string) {
+  const filled = await $.prompt.fill({ text: message, mode: 'append' }).catch(() => ({ isFilled: false }))
+  if (filled.isFilled) {
+    $.ui.toast(`effortless: ${why}, so the handoff is in the prompt box. Press Enter to go on.`)
+    return
+  }
+  const copied = await $.ui.copy({ text: message }).catch(() => ({ isCopied: false as const }))
+  $.ui.toast(copied.isCopied ? `effortless: ${why}, so the handoff is copied. Paste it to go on.` : `effortless: ${why}, and neither the prompt box nor the clipboard took the handoff`)
+}
+
 /** Clears the chat and puts the written handoff into it, or copies it. Called off, rather than clearing, if anything
- * began since `moves` was read. Should the prompt after the clear fail, the handoff goes in the prompt box. */
+ * began since `moves` was read or this is no longer the chat it was asked in. Should the prompt after the clear fail,
+ * the handoff goes in the prompt box (or the clipboard). */
 async function deliverHandoff($: EngineInterface, gen: number, moves: number) {
   const text = handoffText ?? ''
-  const skill = handoffFull ? config.handoffSkill : undefined
+  const skill = handoffFull ? handoffSkillUsed || undefined : undefined
   handoffPhase = 'clearing'
+  let cleared = false
+  const message = handoffMessage(text, handoffThen === 'copy' ? 'continue' : handoffThen, skill)
   try {
     if (handoffThen === 'copy') {
-        // The chat stays: the handoff goes to the clipboard, ready to paste into another chat. Should the clipboard
-        // refuse, it goes in the prompt box instead, to cut from there.
-      const message = handoffMessage(text, 'continue', skill)
+      // The chat stays: the handoff goes to the clipboard, ready to paste into another chat. Should the clipboard
+      // refuse, it goes in the prompt box instead, to cut from there.
       const copied = await $.ui.copy({ text: message }).catch(() => ({ isCopied: false as const }))
       // Under the reply already there, so the next reply takes it away.
-      await setHandoffCard($, 'copied', handoffFull, true)
+      await setHandoffCard($, 'copied', handoffFull, true).catch(() => undefined)
       if (copied.isCopied) $.ui.toast('effortless: handoff copied. Paste it into a new chat.')
       else {
-        await $.prompt.fill({ text: message, mode: 'replace' })
-        $.ui.toast('effortless: the clipboard refused, so the handoff is in the prompt box')
+        const filled = await $.prompt.fill({ text: message, mode: 'append' }).catch(() => ({ isFilled: false }))
+        $.ui.toast(filled.isFilled ? 'effortless: the clipboard refused, so the handoff is in the prompt box' : 'effortless: neither the clipboard nor the prompt box took the handoff')
       }
       return
     }
     await update($, handoffStage, () => 'clearing')
-    // The last look before the chat goes: the same handoff, and nothing begun meanwhile.
-    if (gen !== handoffGen || chatMoves !== moves || turnRunsOrWaits()) {
-      if (gen === handoffGen) $.ui.toast('effortless: handoff called off: something began just before the chat was cleared, so nothing was cleared')
+    // The last look before /clear is queued: the same handoff, the same chat, and nothing begun meanwhile.
+    const here = await sameChat($)
+    if (gen !== handoffGen || !here || chatMoves !== moves || turnRunsOrWaits()) {
+      if (gen === handoffGen)
+        $.ui.toast(here ? 'effortless: handoff called off: something began just before the chat was cleared, so nothing was cleared' : 'effortless: handoff called off: this is not the chat it was written in, so nothing was cleared')
       await update($, handoffCard, () => null)
       return
     }
+    cleared = true
     await $.command.run({ command: 'clear', args: '' })
-    const message = handoffMessage(text, handoffThen, skill)
-    // Under the first reply of the cleared chat, gone with the one after it.
-    await setHandoffCard($, 'done', handoffFull)
+    // Under the first reply of the cleared chat, gone with the one after it. Its failure must not lose the handoff.
+    await setHandoffCard($, 'done', handoffFull).catch(() => undefined)
     const entered = await $.prompt.submit({ text: message }).catch((error: unknown) => ({ drop: error instanceof Error ? error.message : String(error) }))
     if ('drop' in entered && entered.drop !== undefined) {
       // The chat is cleared already: the handoff must not be lost.
-      await update($, handoffCard, () => null)
-      await $.prompt.fill({ text: message, mode: 'replace' }).catch(() => undefined)
-      $.ui.toast(`effortless: the handoff did not go in (${String(entered.drop).slice(0, 80)}), so it is in the prompt box. Press Enter to go on.`)
+      await update($, handoffCard, () => null).catch(() => undefined)
+      await keepHandoff($, message, `the handoff did not go in (${String(entered.drop).slice(0, 80)})`)
     }
   } catch (error) {
-    await update($, handoffCard, () => null)
-    $.ui.toast(`effortless: handoff failed: ${(error instanceof Error ? error.message : String(error)).slice(0, 140)}`)
+    await update($, handoffCard, () => null).catch(() => undefined)
+    const said = `handoff failed: ${(error instanceof Error ? error.message : String(error)).slice(0, 140)}`
+    // Past the clear (or its attempt) the chat may be gone: the handoff is kept where it can be.
+    if (cleared) await keepHandoff($, message, said)
+    else $.ui.toast(`effortless: ${said}`)
   } finally {
     if (gen === handoffGen) {
       resetHandoff()
@@ -4902,6 +4966,8 @@ export const register: Register = (on, options) => {
     // Taken at once, before anything here waits: only the handoff's own turn's answer is the handoff.
     if (!e.agentId) openTurns.delete(e.turnId)
     const handoffTurn = !e.agentId && handoffPhase === 'turn' && handoffTurnId !== undefined && e.turnId === handoffTurnId
+    // The handoff this turn answered: what is done below, after the waits, is done to it only.
+    const turnGen = handoffGen
     const handoffAnswer = handoffTurn && e.reason === 'answer' && e.answer.trim() ? e.answer : undefined
     // Written: the ready band shows its start and waits for the person.
     if (handoffAnswer !== undefined) {
@@ -4929,12 +4995,12 @@ export const register: Register = (on, options) => {
     if (!e.agentId) {
       await update($, handoffCard, card => (!card || cardRunning(card.kind) ? card : card.seen ? null : { ...card, seen: true }))
     }
-    if (handoffAnswer !== undefined && handoffPhase === 'ready') {
+    if (handoffAnswer !== undefined && turnGen === handoffGen && handoffPhase === 'ready') {
       await update($, handoffCard, () => null)
       $.ui.invalidate('ui.render')
     }
     // Its own turn ended with no answer: nothing to send, nothing cleared.
-    if (handoffTurn && handoffAnswer === undefined && handoffPhase === 'turn') {
+    if (handoffTurn && handoffAnswer === undefined && turnGen === handoffGen && handoffPhase === 'turn') {
       resetHandoff()
       await update($, handoffStage, () => null)
       await update($, handoffCard, () => null)
@@ -5031,7 +5097,12 @@ export const register: Register = (on, options) => {
     if (arg === 'handoff' || arg === 'handoff full') {
       const full = arg === 'handoff full'
       const { after } = await lastHandoffChoice($)
-      if (!(await startHandoff($, full, after))) return { text: 'A handoff is already under way. Run /effortless handoff off to call it off.' }
+      if (!(await startHandoff($, full, after)))
+        return {
+          text: handoffPhase === 'ready'
+            ? 'A written handoff waits on the band. Run /effortless handoff go to clear the chat and send it, or /effortless handoff off to call it off.'
+            : 'A handoff is already under way. Run /effortless handoff off to call it off.',
+        }
       const what = handoffWhat({ kind: full ? 'full' : 'quick', after }, config.handoffSkill)
       return { text: `Writing the ${full ? 'full' : 'quick'} handoff. ${what.by}. ${what.then}` }
     }
@@ -5111,6 +5182,9 @@ Saved to ${out}.md and .json` }
   })
 
   on('prompt.submit', async ($, e, next) => {
+    // effortless's own command, typed: it answers in place and starts no turn, so it is no message that a turn would
+    // follow. Counted as one, its turn.complete never came and the handoff (and the bands) waited TURN_STALE_MS.
+    if (ownCommand(e.command?.name, userText(e.text))) return next(e)
     // A message from elsewhere (the person, a notification): a handoff written meanwhile is called off.
     chatMoves++
     chatBegun = true

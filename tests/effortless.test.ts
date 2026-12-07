@@ -1,7 +1,7 @@
 import { describe, expect, mock, test as baseTest } from 'claude-code/testing'
 import type { On } from 'claude-code'
 import type { Engine } from 'claude-code/testing'
-import { contextShare, routeTo, asOffered, modelArg, MODEL_PRICE, MODEL_READ, longPromptFactor, helperFloor, namedEffort, hotVisible, looksLikeRedo, REDO_STAY_PROMPTS, routeWorth, syncPlan, sameFolder, ownEntry, chatEntryOf, asUpdatedEntries, updatedFor, withUpdated, mayCopyIntoRunning, skipsReload, scopeArgs, folderOf, tipped, bounded, ceilingFor, modelCapped, helperCapped, loosestCeiling, heldToModel, judgedWhy, handoffEvidence, parseHandoffAnswer, withJevKey, parseVerdict, capped, resetLabel, HANDOFF_PROMPT, handoffMessage, handoffStart, withAttachments, endsOnQuestion, keepsEffort, benchGrade, benchReport, judgeFailure, failureMessage, failureKind, contextFrom, userText, readConfig, asSpent, cacheColor, cacheLabel, cacheClock, cacheSafe, cacheTtlOf, mostlyCached, isFollowUp, parseJevAnswer, parseJevKey, savedText, forkOutcome, setupNext, setupBack, setupCounter, dashboardLines, flashColor, handoffGlowStep, weighted, handoffLook, isNewer, latestRelease, updateSnoozed, updateFailure, claudeCandidates, noClaudeHint, compactTranscript, judgeGlowSvg, judgeGlowAt, judgeBrightnessAt, JUDGE_RISE_MS, JUDGE_FADE_MS, JUDGE_STEP_MS, JUDGE_PIECE_MS, marketplaceFromRoot, drawLine, drawLogged, updateLine, logDirOf, logFileOf, namedLines, renderLogName, timingLogName, newTimingBuffer, pushTiming } from '../hooks/register'
+import { contextShare, routeTo, asOffered, modelArg, MODEL_PRICE, MODEL_READ, longPromptFactor, helperFloor, namedEffort, hotVisible, looksLikeRedo, REDO_STAY_PROMPTS, routeWorth, syncPlan, sameFolder, ownEntry, chatEntryOf, asUpdatedEntries, updatedFor, withUpdated, mayCopyIntoRunning, skipsReload, scopeArgs, folderOf, tipped, bounded, ceilingFor, modelCapped, helperCapped, loosestCeiling, heldToModel, judgedWhy, handoffEvidence, parseHandoffAnswer, withJevKey, parseVerdict, capped, resetLabel, HANDOFF_PROMPT, handoffMessage, handoffStart, ownCommand, withAttachments, endsOnQuestion, keepsEffort, benchGrade, benchReport, judgeFailure, failureMessage, failureKind, contextFrom, userText, readConfig, asSpent, cacheColor, cacheLabel, cacheClock, cacheSafe, cacheTtlOf, mostlyCached, isFollowUp, parseJevAnswer, parseJevKey, savedText, forkOutcome, setupNext, setupBack, setupCounter, dashboardLines, flashColor, handoffGlowStep, weighted, handoffLook, isNewer, latestRelease, updateSnoozed, updateFailure, claudeCandidates, noClaudeHint, compactTranscript, judgeGlowSvg, judgeGlowAt, judgeBrightnessAt, JUDGE_RISE_MS, JUDGE_FADE_MS, JUDGE_STEP_MS, JUDGE_PIECE_MS, marketplaceFromRoot, drawLine, drawLogged, updateLine, logDirOf, logFileOf, namedLines, renderLogName, timingLogName, newTimingBuffer, pushTiming } from '../hooks/register'
 import { ART_COLUMNS, artFrame, artPixel, MOVING } from '../hooks/art'
 import { isLight, lightHex, lightProps, setLight, setTheme, themedEls, themedSvg, tint, tintHex } from '../hooks/theme'
 import { importsOf, moduleLinks, moduleOf, relPath, withTouch } from '../hooks/agents'
@@ -2251,8 +2251,9 @@ describe('handoff', () => {
 
   /** `over` answers in place of the plain mocks (the engine takes one hook per event): a slow fork or /clear, a refused
    * prompt. What it is given is still counted. */
-  function handoffEngine(on: On, said: { role: string; text: string }[] = [], over: { fork?: () => unknown; run?: (command: string) => unknown; submit?: (text: string) => unknown } = {}) {
+  function handoffEngine(on: On, said: { role: string; text: string }[] = [], over: { fork?: () => unknown; run?: (command: string) => unknown; submit?: (text: string) => unknown; chat?: () => string } = {}) {
     mock.store(on)
+    on('session.id', () => ({ value: over.chat ? over.chat() : 'chat-a' }) as never)
     mock.env(on, { EFFORTLESS_MODEL_UI: '1' })
     on('ui.status', () => ({ value: undefined }))
     on('session.messages', () => ({ value: said }) as never)
@@ -2448,6 +2449,117 @@ describe('handoff', () => {
     expect(handoffStart('\n  Goal: a.\n\n- Done: b\n')).toBe('Goal: a. - Done: b')
     expect(handoffStart('x'.repeat(200))).toHaveLength(140)
     expect(handoffStart('  ')).toBe('(empty)')
+    // Cut by characters: an emoji (two UTF-16 units) is never split.
+    expect(Array.from(handoffStart('😀'.repeat(200)))).toEqual([...Array(139).fill('😀'), '…'])
+  })
+
+  test("ownCommand tells effortless's own typed command from any other", () => {
+    expect(ownCommand('effortless', '')).toBe(true)
+    expect(ownCommand('effortless:effortless', '')).toBe(true)
+    expect(ownCommand('compact', '/effortless')).toBe(false)
+    expect(ownCommand(undefined, ' /effortless handoff go')).toBe(true)
+    expect(ownCommand(undefined, '/effortless')).toBe(true)
+    expect(ownCommand(undefined, '/effortlessly')).toBe(false)
+    expect(ownCommand(undefined, 'run /effortless')).toBe(false)
+  })
+
+  test('/effortless handoff go typed in the prompt box goes on: the typed command is not taken for a message', async ($, on) => {
+    const { ran, submitted } = handoffEngine(on)
+    const mocked = mock.clock(on)
+    await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
+    const footer = await $.ui.mount(FOOTER)
+    await handOff($, footer, ['handoff-full'])
+    await mocked.advance(2500)
+    await startTurn($, 't1', submitted.at(-1))
+    await $.turn.complete({ turnId: 't1', answer: 'Goal: typed.', durationMs: 1, isAborted: false, reason: 'answer' } as never)
+    // The app hands the typed line to prompt.submit, then runs the command; no turn follows.
+    await $.prompt.submit({ text: '/effortless handoff go', wait: false, origin: { kind: 'composer' } })
+    expect(String((await $.command.run({ command: 'effortless', args: 'handoff go' })).text)).toContain('Clearing the chat')
+    await mocked.advance(1500)
+    expect(ran.filter(c => c === 'clear')).toHaveLength(1)
+    expect(submitted.at(-1)).toContain('Goal: typed.')
+    await footer.unmount()
+  })
+
+  test('the ready handoff pressed in another chat (after /clear or /resume) clears nothing', async ($, on) => {
+    const chat = { id: 'chat-a' }
+    const { ran, submitted } = handoffEngine(on, [], { chat: () => chat.id })
+    const toasts: string[] = []
+    on('ui.toast', (_$, e) => {
+      toasts.push(String((e as { text?: string }).text ?? e))
+      return { value: undefined } as never
+    })
+    const mocked = mock.clock(on)
+    await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
+    const footer = await $.ui.mount(FOOTER)
+    await handOff($, footer, ['handoff-full'])
+    await mocked.advance(2500)
+    await startTurn($, 't1', submitted.at(-1))
+    await $.turn.complete({ turnId: 't1', answer: 'Goal: chat a.', durationMs: 1, isAborted: false, reason: 'answer' } as never)
+    chat.id = 'chat-b'
+    await pressReady($)
+    await mocked.advance(1500)
+    expect(ran).not.toContain('clear')
+    expect(toasts.join(' ')).toContain('not the chat it was written in')
+    await footer.unmount()
+  })
+
+  test('a Quick handoff whose chat changed while the fork wrote it clears nothing', async ($, on) => {
+    let release: (v: unknown) => void = () => undefined
+    const chat = { id: 'chat-a' }
+    const { ran } = handoffEngine(on, [], { fork: () => new Promise(r => { release = r }), chat: () => chat.id })
+    const mocked = mock.clock(on)
+    await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
+    const footer = await $.ui.mount(FOOTER)
+    await handOff($, footer, ['handoff-quick'])
+    await mocked.advance(1000)
+    chat.id = 'chat-b'
+    release({ value: { isAnswered: true, text: 'Goal: chat a.', usage: USAGE } })
+    await mocked.advance(2500)
+    expect(ran).not.toContain('clear')
+    await footer.unmount()
+  })
+
+  test('a skill that begins no turn calls the handoff off after a minute, and a later turn is not taken for it', { options: { handoffSkill: 'session-handoff' } } as never, async ($, on) => {
+    const { ran } = handoffEngine(on)
+    const mocked = mock.clock(on)
+    await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
+    const footer = await $.ui.mount(FOOTER)
+    await handOff($, footer, ['handoff-full'])
+    await mocked.advance(2500)
+    expect(ran).toContain('session-handoff')
+    await mocked.advance(61_000)
+    await startTurn($, 't1', 'much later')
+    await $.turn.complete({ turnId: 't1', answer: 'Later work.', durationMs: 1, isAborted: false, reason: 'answer' } as never)
+    await mocked.advance(1500)
+    const band = await $.ui.mount(DESK_BAND).catch(() => null)
+    expect(band ? await band.find({ key: 'handoff-ready-go' }) : undefined).toBeUndefined()
+    await band?.unmount()
+    // Called off, a new handoff can be asked for.
+    expect(String((await $.command.run({ command: 'effortless', args: 'handoff' })).text)).toContain('Writing the quick handoff')
+    await footer.unmount()
+  })
+
+  test('Keep chat & copy is not called off by a turn begun while the fork writes it', async ($, on) => {
+    let release: (v: unknown) => void = () => undefined
+    const { ran } = handoffEngine(on, [], { fork: () => new Promise(r => { release = r }) })
+    const copied: string[] = []
+    on('ui.copy', (_$, e) => {
+      copied.push(e.text)
+      return { value: { isCopied: true } } as never
+    })
+    const mocked = mock.clock(on)
+    await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
+    const footer = await $.ui.mount(FOOTER)
+    await handOff($, footer, ['handoff-quick'], 'copy')
+    await mocked.advance(1000)
+    await $.prompt.submit({ text: 'meanwhile', wait: false, origin: { kind: 'composer' } })
+    await startTurn($, 't1', 'meanwhile')
+    release({ value: { isAnswered: true, text: 'Goal: copy me.', usage: USAGE } })
+    await mocked.advance(1500)
+    expect(copied.some(t => t.includes('Goal: copy me.'))).toBe(true)
+    expect(ran).not.toContain('clear')
+    await footer.unmount()
   })
 
   test('a list of agents that cannot be read does not hold the handoff', async ($, on) => {
@@ -2742,6 +2854,7 @@ describe('handoff', () => {
     mock.env(on, { EFFORTLESS_MODEL_UI: '1' })
     on('ui.status', () => ({ value: undefined }))
     on('session.messages', () => ({ value: [] }) as never)
+    on('session.id', () => ({ value: 'chat-a' }) as never)
     on('session.model', () => ({ value: 'claude-opus-5-5' }))
     on('command.list', () => ({ value: [{ name: 'model' }, { name: 'effort' }] as never }))
     on('session.start', (_$, e) => ({ cwd: e.cwd }) as never)
@@ -2780,6 +2893,7 @@ describe('handoff', () => {
     mock.env(on, { EFFORTLESS_MODEL_UI: '1' })
     on('ui.status', () => ({ value: undefined }))
     on('session.messages', () => ({ value: [] }) as never)
+    on('session.id', () => ({ value: 'chat-a' }) as never)
     on('session.model', () => ({ value: 'claude-opus-5-5' }))
     on('command.list', () => ({ value: [{ name: 'model' }, { name: 'effort' }] as never }))
     on('session.start', (_$, e) => ({ cwd: e.cwd }) as never)
@@ -2870,6 +2984,31 @@ describe('handoff', () => {
     await footer.unmount()
   })
 
+  test('refused after the chat is cleared, with the prompt box refusing too, the handoff is copied, and the toast says so', async ($, on) => {
+    const { ran } = handoffEngine(on, [], { submit: text => (text.includes('Goal: quick.') ? { drop: 'blocked by a hook' } : { text }) })
+    on('prompt.fill', () => ({ isFilled: false, refusal: 'dialog', text: '' }) as never)
+    const copied: string[] = []
+    on('ui.copy', (_$, e) => {
+      copied.push(e.text)
+      return { value: { isCopied: true } } as never
+    })
+    const toasts: string[] = []
+    on('ui.toast', (_$, e) => {
+      toasts.push(String((e as { text?: string }).text ?? e))
+      return { value: undefined } as never
+    })
+    const mocked = mock.clock(on)
+    await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
+    const footer = await $.ui.mount(FOOTER)
+    await handOff($, footer, ['handoff-quick'])
+    await mocked.advance(2500)
+    expect(ran).toContain('clear')
+    expect(copied.join('')).toContain('Goal: quick.')
+    expect(toasts.join(' ')).toContain('so the handoff is copied')
+    expect(toasts.join(' ')).not.toContain('in the prompt box')
+    await footer.unmount()
+  })
+
   test('the handoff refused after the chat is cleared goes in the prompt box, not lost', async ($, on) => {
     const { ran } = handoffEngine(on, [], { submit: text => (text.includes('Goal: quick.') ? { drop: 'blocked by a hook' } : { text }) })
     const filled: string[] = []
@@ -2892,6 +3031,7 @@ describe('handoff', () => {
     mock.env(on, { EFFORTLESS_MODEL_UI: '1' })
     on('ui.status', () => ({ value: undefined }))
     on('session.messages', () => ({ value: [] }) as never)
+    on('session.id', () => ({ value: 'chat-a' }) as never)
     on('session.model', () => ({ value: 'claude-opus-5-5' }))
     on('command.list', () => ({ value: [{ name: 'model' }, { name: 'effort' }] as never }))
     on('session.start', (_$, e) => ({ cwd: e.cwd }) as never)
