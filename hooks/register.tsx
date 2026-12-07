@@ -1516,7 +1516,7 @@ export function capped(effort: Effort, saving: boolean): Effort {
   return saving && EFFORTS.indexOf(effort) > EFFORTS.indexOf('medium') ? 'medium' : effort
 }
 
-// A main-conversation turn is running: set when a prompt is sent and at each request, cleared when the turn ends (an
+// A main-conversation turn is running: set when it starts and at each request, cleared when the turn ends (an
 // aborted one too). The swamp band and card wait for it: Compact or Handoff mid-turn would cut the reply off. A turn
 // with no request for TURN_STALE_MS counts as over, so a missed end never hides the band for good.
 let turnBusyAt: number | undefined
@@ -2160,7 +2160,11 @@ async function writeHandoff($: EngineInterface, gen: number) {
     if (gen !== handoffGen) return
     // A copy clears nothing: what began meanwhile cuts nothing off.
     if (handoffThen !== 'copy' && (await chatMoved($, moves))) {
-      if (gen === handoffGen) await callOffHandoff($, calledOff)
+      if (gen === handoffGen) {
+        // Written already: kept on the clipboard rather than thrown away.
+        const copied = text !== undefined ? await $.ui.copy({ text: handoffMessage(text, handoffThen) }).catch(() => ({ isCopied: false as const })) : { isCopied: false }
+        await callOffHandoff($, copied.isCopied ? `${calledOff}. What was written is copied` : calledOff)
+      }
       return
     }
     if (gen !== handoffGen) return
@@ -5094,7 +5098,13 @@ export const register: Register = (on, options) => {
       // Written and waiting for the press: the chat went on past it, so it no longer covers all of the work.
       else if (handoffPhase === 'ready') void callOffHandoff($, 'called off: the chat went on after it was written. Nothing was cleared').catch(() => undefined)
     }
-    return next(e)
+    try {
+      return await next(e)
+    } catch (error) {
+      // A start that did not go through has no end to come: it must not hold the handoff for good.
+      if (e.agentId === undefined) openTurns.delete(e.turnId)
+      throw error
+    }
   })
 
   // The handoff's own turn ended: its answer is kept and shown on the ready band, which waits for the person's press.
@@ -5103,8 +5113,8 @@ export const register: Register = (on, options) => {
     if (!e.agentId) {
       openTurns.delete(e.turnId)
       turnsEnded++
-      // A message sent during this turn may begin one of its own next: it is given SENT_TURN_WAIT_MS to.
-      if (openTurnsLive() === 0) startSentClock()
+      // A turn whose start went unheard (a reload mid-turn) moves the chat on as well when it ends.
+      chatMoves++
     }
     const handoffTurn = !e.agentId && handoffPhase === 'turn' && handoffTurnId !== undefined && e.turnId === handoffTurnId
     // The handoff this turn answered: what is done below, after the waits, is done to it only.
@@ -5120,7 +5130,12 @@ export const register: Register = (on, options) => {
       result = await next(e)
     } finally {
       // The turn is over even when a hook after this one failed: a handoff must not wait on it for good.
-      if (!e.agentId) await setTurnBusy($, false)
+      if (!e.agentId) {
+        // A message sent during this turn may begin one of its own next: it is given SENT_TURN_WAIT_MS from here, once
+        // the hooks beneath have passed the end on.
+        if (openTurnsLive() === 0) startSentClock()
+        await setTurnBusy($, false)
+      }
     }
     if (e.agentId) await agentEnded($, e.agentId, e.reason)
     // A lower verdict for a message typed during the turn takes over now, if Auto is still on.

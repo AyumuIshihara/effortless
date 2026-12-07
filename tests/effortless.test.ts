@@ -2954,6 +2954,28 @@ describe('handoff', () => {
     await footer.unmount()
   })
 
+  test('a turn whose start went unheard ends while the fork writes a Quick handoff: it is called off and what was written copied', async ($, on) => {
+    let release: (v: unknown) => void = () => undefined
+    const { ran, submitted } = handoffEngine(on, [], { fork: () => new Promise(r => { release = r }) })
+    const copied: string[] = []
+    on('ui.copy', (_$, e) => {
+      copied.push(e.text)
+      return { value: { isCopied: true } } as never
+    })
+    const mocked = mock.clock(on)
+    await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
+    const footer = await $.ui.mount(FOOTER)
+    await handOff($, footer, ['handoff-quick'])
+    await mocked.advance(1000)
+    await $.turn.complete({ turnId: 'unheard', answer: 'Work.', durationMs: 1, isAborted: false, reason: 'answer' } as never)
+    release({ value: { isAnswered: true, text: 'Goal: missed the end.', usage: USAGE } })
+    await mocked.advance(1500)
+    expect(ran).not.toContain('clear')
+    expect(submitted.some(t => t.includes('Goal: missed the end.'))).toBe(false)
+    expect(copied.some(t => t.includes('Goal: missed the end.'))).toBe(true)
+    await footer.unmount()
+  })
+
   test('a message that went into the running turn holds the handoff for 10 seconds past its end, no longer', async ($, on) => {
     const { forked, ran } = handoffEngine(on)
     const mocked = mock.clock(on)
