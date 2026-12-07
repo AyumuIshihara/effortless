@@ -122,10 +122,11 @@ When the cache has gone cold on a big chat, the bar turns to ice with **Compact*
 **Handoff** writes a summary of the chat and carries on in a clean one. **Quick** takes a few seconds; **Full** checks
 git and saves `HANDOFF.md` (or runs your own skill). Then clear and carry on, clear and wait, or keep the chat and copy.
 A handoff asked for while Claude is still answering, or that would clear the chat while a subagent works in the
-background, waits for them, and checks again before it clears the chat; press Handoff again (or run
-`/effortless handoff off`) to call it off. Only the answer of the turn the handoff sent is taken for it: if another
-turn begins first, the handoff is called off and nothing is cleared. The bars, Compact and the handoff advice wait for
-subagents too.
+background, waits for them before it is written; press Handoff again (or run `/effortless handoff off`) to call it
+off. A Quick handoff is called off, with nothing cleared, if anything begins while it is written. A handoff written as
+a turn (Full, or Quick when the fork writes nothing) is not cleared by itself: a band shows the start of what was
+written, and the chat is cleared only when you press its button (or run `/effortless handoff go`). A turn begun while
+it waits calls it off. The bars, Compact and the handoff advice wait for subagents too.
 
 <p align="center"><img src="docs/readme/handoff.png" alt="The Handoff bar with Quick and Full" width="100%"></p>
 
@@ -269,6 +270,7 @@ Tested on Claude Code 2.1.285 (stable), 2.1.286 and 2.1.288 at 80 and 120 column
 | `/effortless setup` | runs the setup again |
 | `/effortless auto` | Auto on or off |
 | `/effortless handoff` / `handoff full` | hands off without the bar, with your last choice of what follows |
+| `/effortless handoff go` | clears the chat and sends a handoff written as a turn, as its band's button does |
 | `/effortless handoff off` | calls off a handoff that has not cleared the chat yet |
 | `/effortless stats` | what the prompts Auto steered cost this session, per effort, and what the judge took |
 | `/effortless cold`, `swamp`, `hot`, `down` | shows that bar now, to try it |
