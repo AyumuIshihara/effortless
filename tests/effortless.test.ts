@@ -49,8 +49,8 @@ function judgeSays(on: On, text: string) {
 }
 
 /** What sits beneath the plugins in a session: the prompt goes through, the status line takes text. */
-function engine(on: On, env: Record<string, string> = {}, sessionModel = 'claude-opus-5-5', said: { role: string; text: string }[] = []) {
-  mock.store(on)
+function engine(on: On, env: Record<string, string> = {}, sessionModel = 'claude-opus-5-5', said: { role: string; text: string }[] = [], stored?: Record<string, unknown>) {
+  mock.store(on, stored)
   mock.env(on, { EFFORTLESS_MODEL_UI: '1', ...env })
   on('prompt.submit', (_$, e) => ({ text: e.text }))
   on('ui.status', () => ({ value: undefined }))
@@ -3524,6 +3524,23 @@ describe('dashboard', () => {
     await step($, 'xhigh')
     expect(sent.at(-1)!.effort).toBe('xhigh')
   })
+
+  // A new chat is a new load: what it has of the last chat is the store. The pick kept there names the model it was made
+  // on, and the first request may come on another model: the effort the app is on still wins, as on the same model.
+  for (const model of ['claude-opus-5-5', 'claude-sonnet-5-5']) {
+    test(`a new chat on ${model}: Low picked by hand in another chat does not go out over the app's effort`, async ($, on) => {
+      const kept = { isAuto: false, setupDone: true, pick: { model: 'opus', effort: 'low', why: 'your pick', by: 'manual' } }
+      engine(on, {}, model, [], kept)
+      mock.clock(on)
+      const sent = recordSteps(on)
+      await start($, on)
+      const stream = $.turn.step({ turnId: 't1', index: 0, model, effort: 'xhigh', messageCount: 1 })
+      for await (const _ of stream) {
+        // drain
+      }
+      expect(sent.at(-1)!.effort).toBe('xhigh')
+    })
+  }
 
   test('picking an effort in the app turns Auto off and says so', async ($, on) => {
     engine(on)

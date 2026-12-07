@@ -1079,7 +1079,13 @@ async function modelIs($: EngineInterface, id: string) {
   engineEffort = undefined
   declined = null
   const current = await read($, pick)
-  if (current && current.model !== key) await choose($, { ...current, model: key })
+  if (current && current.model !== key) {
+    // Only the model is stamped on: still the pick kept from the last chat, so the app's effort may still win over it
+    // at the first request (see takesApp).
+    const carried = pickCarried
+    await choose($, { ...current, model: key })
+    pickCarried = carried
+  }
   if ((await read($, suggestion)) === key) await update($, suggestion, () => null)
 }
 
