@@ -1351,8 +1351,15 @@ async function restoreCache($: EngineInterface) {
   cacheRestored = true
   const memo = await read($, cacheMemo)
   if (!memo || cacheExpires !== 0 || memo.expires <= 0) {
-    // Nothing to go on: a "Cold" left in the shared state by the copy before is not this chat's cache.
-    if (cacheExpires === 0 && !coldForced && (await read($, cacheLeft)) === 0) await update($, cacheLeft, () => null)
+    // Nothing to go on: a "Cold" left in the shared state by the copy before is not this chat's cache. This runs from
+    // the band's draw, where the state cannot be written: it is cleared right after, if still nothing has come in.
+    $.clock.after(0, () =>
+      void (async () => {
+        if (cacheExpires !== 0 || coldForced || (await read($, cacheLeft)) !== 0) return
+        await update($, cacheLeft, () => null)
+        $.ui.invalidate('ui.render')
+      })().catch(() => undefined),
+    )
     return
   }
   cacheExpires = memo.expires
