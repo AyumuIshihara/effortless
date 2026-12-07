@@ -2253,7 +2253,10 @@ describe('handoff', () => {
    * prompt. What it is given is still counted. */
   function handoffEngine(on: On, said: { role: string; text: string }[] = [], over: { fork?: () => unknown; run?: (command: string) => unknown; submit?: (text: string) => unknown; chat?: () => string } = {}) {
     mock.store(on)
-    on('session.id', () => ({ value: over.chat ? over.chat() : 'chat-a' }) as never)
+    // A /clear moves the chat to a new session id, as in the app.
+    let chatId = 'chat-a'
+    let clears = 0
+    on('session.id', () => ({ value: over.chat ? over.chat() : chatId }) as never)
     mock.env(on, { EFFORTLESS_MODEL_UI: '1' })
     on('ui.status', () => ({ value: undefined }))
     on('session.messages', () => ({ value: said }) as never)
@@ -2269,7 +2272,9 @@ describe('handoff', () => {
     const ran: string[] = []
     on('command.run', (_$, e) => {
       ran.push(e.command)
-      return (over.run ? over.run(e.command) : { text: 'ok' }) as never
+      if (over.run) return over.run(e.command) as never
+      if (e.command === 'clear') chatId = `chat-cleared-${++clears}`
+      return { text: 'ok' } as never
     })
     const submitted: string[] = []
     on('prompt.submit', (_$, e) => {
@@ -2278,7 +2283,18 @@ describe('handoff', () => {
     })
     on('turn.complete', (_$, e) => ({ text: e.answer }))
     on('turn.start', (_$, e) => ({ turnId: e.turnId }))
+    on('session.end', (_$, e) => ({ sessionId: e.sessionId }) as never)
     return { forked, ran, submitted }
+  }
+
+  /** Toasts said, in order. */
+  function toastsOf(on: On): string[] {
+    const said: string[] = []
+    on('ui.toast', (_$, e) => {
+      said.push(String((e as { text?: string }).text ?? e))
+      return { value: undefined } as never
+    })
+    return said
   }
 
   /** A subagent in the background, as $.agent.list() reports it: its status can be changed as the test goes. */
@@ -2652,6 +2668,162 @@ describe('handoff', () => {
     await after?.unmount()
     expect(ran).not.toContain('clear')
     expect(submitted).toHaveLength(sent)
+    await footer.unmount()
+  })
+
+  test('a slash command that starts no turn (/context) holds a handoff for seconds, not ten minutes', async ($, on) => {
+    const { forked, ran } = handoffEngine(on)
+    const mocked = mock.clock(on)
+    await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
+    const footer = await $.ui.mount(FOOTER)
+    await $.prompt.submit({ text: '/context', wait: false, origin: { kind: 'composer' } })
+    await handOff($, footer, ['handoff-quick'])
+    await mocked.advance(2500)
+    // Within the wait a turn of its own might still begin.
+    expect(forked).toEqual([])
+    await mocked.advance(10_000)
+    expect(forked).toEqual([HANDOFF_PROMPT])
+    expect(ran.filter(c => c === 'clear')).toHaveLength(1)
+    await footer.unmount()
+  })
+
+  test('a slash command whose turn begins is waited for till that turn ends', async ($, on) => {
+    const { forked, ran } = handoffEngine(on)
+    const mocked = mock.clock(on)
+    await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
+    const footer = await $.ui.mount(FOOTER)
+    await $.prompt.submit({ text: '/review', wait: false, origin: { kind: 'composer' } })
+    await startTurn($, 't1', '/review')
+    await handOff($, footer, ['handoff-quick'])
+    await mocked.advance(15_000)
+    expect(forked).toEqual([])
+    await $.turn.complete({ turnId: 't1', answer: 'Reviewed.', durationMs: 1, isAborted: false, reason: 'answer' } as never)
+    await mocked.advance(2500)
+    expect(forked).toEqual([HANDOFF_PROMPT])
+    expect(ran.filter(c => c === 'clear')).toHaveLength(1)
+    await footer.unmount()
+  })
+
+  test('a handoff waiting on a turn is called off when its chat is left: nothing is written in the next chat', async ($, on) => {
+    const chat = { id: 'chat-a' }
+    const { forked, ran, submitted } = handoffEngine(on, [], { chat: () => chat.id })
+    const toasts = toastsOf(on)
+    const mocked = mock.clock(on)
+    await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
+    const footer = await $.ui.mount(FOOTER)
+    await $.prompt.submit({ text: 'refactor the parser', wait: false, origin: { kind: 'composer' } })
+    await startTurn($, 't1', 'refactor the parser')
+    await handOff($, footer, ['handoff-full'])
+    await mocked.advance(2500)
+    // The person clears the chat by hand: the turn ends, the chat ends, and a new one goes on.
+    await $.turn.complete({ turnId: 't1', answer: '', durationMs: 1, isAborted: true, reason: 'aborted' } as never)
+    await $.session.end({ reason: 'clear', sessionId: 'chat-a' } as never)
+    chat.id = 'chat-b'
+    await mocked.advance(2500)
+    expect(forked).toEqual([])
+    expect(submitted.some(t => t.includes('Rewrite HANDOFF.md'))).toBe(false)
+    expect(ran).not.toContain('clear')
+    expect(toasts.join(' ')).toContain('its chat was left')
+    // Called off, a new handoff can be asked for in the new chat.
+    expect(String((await $.command.run({ command: 'effortless', args: 'handoff' })).text)).toContain('Writing the quick handoff')
+    await footer.unmount()
+  })
+
+  test('a waiting handoff whose chat changed without an end heard is called off before it is written', async ($, on) => {
+    const chat = { id: 'chat-a' }
+    const { forked, ran } = handoffEngine(on, [], { chat: () => chat.id })
+    const toasts = toastsOf(on)
+    const mocked = mock.clock(on)
+    await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
+    const footer = await $.ui.mount(FOOTER)
+    await $.prompt.submit({ text: 'rename it', wait: false, origin: { kind: 'composer' } })
+    await startTurn($, 't1', 'rename it')
+    await handOff($, footer, ['handoff-quick'])
+    await mocked.advance(2500)
+    chat.id = 'chat-b'
+    await $.turn.complete({ turnId: 't1', answer: 'Renamed.', durationMs: 1, isAborted: false, reason: 'answer' } as never)
+    await mocked.advance(2500)
+    expect(forked).toEqual([])
+    expect(ran).not.toContain('clear')
+    expect(toasts.join(' ')).toContain('not the chat it was asked in')
+    await footer.unmount()
+  })
+
+  test('the ready band goes when its chat is left', async ($, on) => {
+    const { submitted, ran } = handoffEngine(on)
+    const mocked = mock.clock(on)
+    await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
+    const footer = await $.ui.mount(FOOTER)
+    await handOff($, footer, ['handoff-full'])
+    await mocked.advance(2500)
+    await startTurn($, 't1', submitted.at(-1))
+    await $.turn.complete({ turnId: 't1', answer: 'Goal: left behind.', durationMs: 1, isAborted: false, reason: 'answer' } as never)
+    await $.session.end({ reason: 'resume', sessionId: 'chat-a' } as never)
+    await mocked.advance(1500)
+    const band = await $.ui.mount(DESK_BAND).catch(() => null)
+    expect(band ? await band.find({ key: 'handoff-ready-go' }) : undefined).toBeUndefined()
+    await band?.unmount()
+    expect(ran).not.toContain('clear')
+    await footer.unmount()
+  })
+
+  test('a refused /clear that left the chat as it was: the handoff is copied, not put in its prompt box or sent', async ($, on) => {
+    const { ran, submitted } = handoffEngine(on, [], {
+      run: command => {
+        if (command === 'clear') throw new Error('stopped by a hook')
+        return { text: 'ok' }
+      },
+    })
+    const copied: string[] = []
+    on('ui.copy', (_$, e) => {
+      copied.push(e.text)
+      return { value: { isCopied: true } } as never
+    })
+    const filled: string[] = []
+    on('prompt.fill', (_$, e) => {
+      filled.push(String((e as { text?: string }).text))
+      return { value: { isFilled: true } } as never
+    })
+    const toasts = toastsOf(on)
+    const mocked = mock.clock(on)
+    await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
+    const footer = await $.ui.mount(FOOTER)
+    await handOff($, footer, ['handoff-quick'])
+    await mocked.advance(2500)
+    expect(ran).toContain('clear')
+    expect(copied.some(t => t.includes('Goal: quick.'))).toBe(true)
+    expect(filled).toEqual([])
+    expect(submitted.some(t => t.includes('Goal: quick.'))).toBe(false)
+    expect(toasts.join(' ')).toContain('the chat was not cleared')
+    await footer.unmount()
+  })
+
+  test('a chat whose id cannot be read starts no handoff and says so', async ($, on) => {
+    const { forked, ran } = handoffEngine(on, [], { chat: () => '' })
+    const toasts = toastsOf(on)
+    const mocked = mock.clock(on)
+    await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
+    const footer = await $.ui.mount(FOOTER)
+    await handOff($, footer, ['handoff-quick'])
+    await mocked.advance(2500)
+    expect(forked).toEqual([])
+    expect(ran).not.toContain('clear')
+    expect(toasts.join(' ')).toContain('handoff not started')
+    await footer.unmount()
+  })
+
+  test("the handoff's own turn heard starting twice is not taken for a second turn", async ($, on) => {
+    const { submitted } = handoffEngine(on)
+    const mocked = mock.clock(on)
+    await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
+    const footer = await $.ui.mount(FOOTER)
+    await handOff($, footer, ['handoff-full'])
+    await mocked.advance(2500)
+    await startTurn($, 't1', submitted.at(-1))
+    await startTurn($, 't1', submitted.at(-1))
+    await $.turn.complete({ turnId: 't1', answer: 'Goal: once.', durationMs: 1, isAborted: false, reason: 'answer' } as never)
+    await mocked.advance(1500)
+    expect(await pressReady($)).toContain('Goal: once.')
     await footer.unmount()
   })
 

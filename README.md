@@ -123,7 +123,8 @@ When the cache has gone cold on a big chat, the bar turns to ice with **Compact*
 git and saves `HANDOFF.md` (or runs your own skill). Then clear and carry on, clear and wait, or keep the chat and copy.
 A handoff asked for while Claude is still answering, or that would clear the chat while a subagent works in the
 background, waits for them before it is written; press Handoff again (or run `/effortless handoff off`) to call it
-off. A Quick handoff is called off, with nothing cleared, if anything begins while it is written. A handoff written as
+off. A Quick handoff that clears the chat is called off, with nothing cleared, if anything begins while it is
+written, and so is any handoff whose chat you leave (`/clear`, `/resume`) before it goes on. A handoff written as
 a turn (Full, or Quick when the fork writes nothing) is not cleared by itself: a band shows the start of what was
 written, and the chat is cleared only when you press its button (or run `/effortless handoff go`). A turn begun while
 it waits calls it off. The bars, Compact and the handoff advice wait for subagents too.

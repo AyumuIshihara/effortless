@@ -1521,12 +1521,24 @@ export function capped(effort: Effort, saving: boolean): Effort {
 // with no request for TURN_STALE_MS counts as over, so a missed end never hides the band for good.
 let turnBusyAt: number | undefined
 const TURN_STALE_MS = 10 * 60_000
+// A slash command sent: many (/context, /cost, /model) answer in place and start no turn, so no turn.complete ends
+// them. One that starts a turn begins it within seconds, and the turn then counts as running; till then it counts
+// for COMMAND_TURN_WAIT_MS only, not TURN_STALE_MS.
+// Counted down by the session's timer as well, which a test's clock drives; either ends the wait.
+let commandSentAt: number | undefined
+let commandTicksLeft = 0
+const COMMAND_TURN_WAIT_MS = 10_000
 function turnBusy(): boolean {
+  if (commandSentAt !== undefined && commandTicksLeft > 0 && Date.now() - commandSentAt < COMMAND_TURN_WAIT_MS) return true
   return turnBusyAt !== undefined && Date.now() - turnBusyAt < TURN_STALE_MS
 }
 async function setTurnBusy($: EngineInterface, busy: boolean) {
   const was = turnBusyAt !== undefined
   turnBusyAt = busy ? Date.now() : undefined
+  if (!busy) {
+    commandSentAt = undefined
+    commandTicksLeft = 0
+  }
   if (was !== busy) $.ui.invalidate('ui.render')
 }
 
@@ -1916,7 +1928,15 @@ async function startHandoff($: EngineInterface, full = false, after: HandoffAfte
   handoffChat = ''
   const gen = handoffGen
   const chat = await $.session.id().catch(() => '')
-  if (gen === handoffGen) handoffChat = chat
+  // Called off while the id was read: nothing is drawn for a handoff that no longer runs.
+  if (gen !== handoffGen) return false
+  // A chat whose id cannot be read could never be cleared for it: said now, before anything is written.
+  if (!chat) {
+    resetHandoff()
+    $.ui.toast('effortless: handoff not started: the chat could not be told apart from another, so it could not be cleared')
+    return false
+  }
+  handoffChat = chat
   await update($, handoffStage, () => 'writing')
   await setHandoffCard($, 'writing', handoffFull)
   return true
@@ -1985,6 +2005,10 @@ async function closeHandoffBar($: EngineInterface) {
 async function goHandoff($: EngineInterface, choice: HandoffChoice) {
   await $.store.set('handoffChoice', choice).catch(() => undefined)
   await closeHandoffBar($)
+  if (handoffPhase !== 'idle') {
+    $.ui.toast('effortless: a handoff is already under way. Press Handoff again, or run /effortless handoff off, to call it off first.')
+    return
+  }
   await startHandoff($, choice.kind === 'full', choice.after)
 }
 
@@ -2149,6 +2173,13 @@ export async function finishHandoff($: EngineInterface) {
     if (await handoffMustWait($)) return
     // Called off, or a message sent, while the subagents were read.
     if (gen !== handoffGen || handoffPhase !== 'queued' || turnRunsOrWaits()) return
+    // Moved to another chat while it waited: nothing is written there for this one.
+    const here = await sameChat($)
+    if (gen !== handoffGen || handoffPhase !== 'queued' || turnRunsOrWaits()) return
+    if (!here) {
+      await callOffHandoff($, 'called off: this is not the chat it was asked in, so nothing was written or cleared')
+      return
+    }
     handoffWaitSaid = ''
     await writeHandoff($, gen)
   } finally {
@@ -2179,6 +2210,8 @@ async function goOnHandoff($: EngineInterface) {
     await deliverHandoff($, gen, moves)
   } finally {
     if (handoffRunGen === gen) handoffRunGen = undefined
+    // A press that did not go on leaves the band: its "Going on" turns back to the button.
+    $.ui.invalidate('ui.render')
   }
 }
 
@@ -2236,8 +2269,28 @@ async function deliverHandoff($: EngineInterface, gen: number, moves: number) {
       await update($, handoffCard, () => null)
       return
     }
+    const ran = await $.command.run({ command: 'clear', args: '' }).then(
+      () => undefined,
+      (error: unknown) => (error instanceof Error ? error.message : String(error)),
+    )
+    if (ran !== undefined) {
+      // Refused (a Stop, a host's limit): /clear moves the chat to a new session id, so the same id means it was not
+      // cleared. The handoff is then not put in this chat's prompt box, where Enter would send it into the old chat.
+      const still = await sameChat($)
+      if (still) {
+        await update($, handoffCard, () => null).catch(() => undefined)
+        const copied = await $.ui.copy({ text: message }).catch(() => ({ isCopied: false as const }))
+        $.ui.toast(
+          `effortless: the chat was not cleared (${ran.slice(0, 80)})` +
+            (copied.isCopied ? ', so the handoff is copied. Paste it into a new chat.' : ', and the clipboard did not take the handoff'),
+        )
+        return
+      }
+      // Another id, or none read: it may be cleared, and the handoff is kept where it can be (below).
+      cleared = true
+      throw new Error(ran)
+    }
     cleared = true
-    await $.command.run({ command: 'clear', args: '' })
     // Under the first reply of the cleared chat, gone with the one after it. Its failure must not lose the handoff.
     await setHandoffCard($, 'done', handoffFull).catch(() => undefined)
     const entered = await $.prompt.submit({ text: message }).catch((error: unknown) => ({ drop: error instanceof Error ? error.message : String(error) }))
@@ -3513,6 +3566,8 @@ function startTimers($: EngineInterface, from: 'start' | 'draw') {
       })
     void writeRenderLog($).catch(() => undefined)
     void writeTimingLog($).catch(() => undefined)
+    // A slash command's wait for its turn (see commandSentAt) ends: the bands it held are drawn again.
+    if (commandTicksLeft > 0 && --commandTicksLeft === 0) $.ui.invalidate('ui.render')
     void finishHandoff($).catch(() => undefined)
   })
 }
@@ -4920,6 +4975,14 @@ export const register: Register = (on, options) => {
     return next(e)
   })
 
+  // The chat a handoff was asked in is left (/clear, /resume): the module and the handoff's state go on in the next
+  // chat, where nothing must be written or cleared for it. The handoff's own /clear is past this ('clearing').
+  on('session.end', async ($, e, next) => {
+    if (e.reason !== 'unload' && e.sessionId === handoffChat && handoffPhase !== 'idle' && handoffPhase !== 'clearing')
+      await callOffHandoff($, 'called off: its chat was left, so nothing was written or cleared').catch(() => undefined)
+    return next(e)
+  })
+
   // A chat opened again later (resume, fork): the mod starts afresh and has seen no response, so the countdown would
   // stay blank on a cache long cold. The app says how long ago the last response was, and whether the cache has
   // likely lapsed: the countdown starts from there.
@@ -4953,7 +5016,7 @@ export const register: Register = (on, options) => {
       chatMoves++
       if (handoffPhase === 'turn') {
         if (handoffTurnId === undefined) handoffTurnId = e.turnId
-        else void callOffHandoff($, 'called off: another turn began, so its answer cannot be told apart. Nothing was cleared').catch(() => undefined)
+        else if (e.turnId !== handoffTurnId) void callOffHandoff($, 'called off: another turn began, so its answer cannot be told apart. Nothing was cleared').catch(() => undefined)
       }
       // Written and waiting for the press: the chat went on past it, so it no longer covers all of the work.
       else if (handoffPhase === 'ready') void callOffHandoff($, 'called off: the chat went on after it was written. Nothing was cleared').catch(() => undefined)
@@ -5188,7 +5251,12 @@ Saved to ${out}.md and .json` }
     // A message from elsewhere (the person, a notification): a handoff written meanwhile is called off.
     chatMoves++
     chatBegun = true
-    await setTurnBusy($, true)
+    // A slash command may start no turn (see commandSentAt); a turn it starts is counted from its first request.
+    if (e.command !== undefined || userText(e.text).trimStart().startsWith('/')) {
+      commandSentAt = Date.now()
+      commandTicksLeft = Math.ceil(COMMAND_TURN_WAIT_MS / HANDOFF_POLL_MS)
+      $.ui.invalidate('ui.render')
+    } else await setTurnBusy($, true)
     turnCost = 0
     // A landed handoff's card goes once the next message is sent.
     const card = await read($, handoffCard)
