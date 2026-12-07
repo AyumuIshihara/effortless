@@ -110,6 +110,14 @@ async function drawn(ui: { drawn: () => Promise<unknown> }): Promise<string> {
   return JSON.stringify(await ui.drawn())
 }
 
+/** The plugin drew nothing there: the mount holds only the app's own node (Claude Code 2.1.321 and later mount an
+ * undrawn surface instead of throwing). */
+async function drawsNothing($: Engine, at: never) {
+  const ui = await $.ui.mount(at)
+  expect(await drawn(ui)).toMatch(/^\{"type":"engine","ref":\d+\}$/)
+  await ui.unmount()
+}
+
 /**
  * The band's buttons take clicks: the app draws anything in the flow under an absolutely placed art layer, so the
  * layer holding them must itself be absolute and come after the art.
@@ -690,7 +698,7 @@ describe('footer text', () => {
 
   test('nothing is drawn above the prompt on desktop', async ($, on) => {
     engine(on)
-    await expect($.ui.mount(DESK_BAND)).rejects.toThrow()
+    await drawsNothing($, DESK_BAND)
   })
 
   test('a model suggestion still asks above the prompt on desktop', async ($, on) => {
@@ -964,7 +972,7 @@ describe('cache countdown', () => {
     await guide.press({ key: 'setup-haiku' })
     await guide.press({ key: 'setup-close' })
     await guide.unmount()
-    await expect($.ui.mount(DESK_BAND)).rejects.toThrow()
+    await drawsNothing($, DESK_BAND)
     await mocked.advance(2 * 60_000)
     const band = await $.ui.mount(DESK_BAND)
     expect(await band.find({ key: 'cold-compact' })).toBeDefined()
@@ -1741,11 +1749,11 @@ describe('setup guide', () => {
       { key: 'effortless.appearance', value: 'light' },
     ])
     await band.unmount()
-    await expect($.ui.mount(DESK)).rejects.toThrow()
+    await drawsNothing($, DESK)
 
     // A new session: the guide stays closed; /effortless setup opens it again.
     await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
-    await expect($.ui.mount(DESK)).rejects.toThrow()
+    await drawsNothing($, DESK)
     await $.command.run({ command: 'effortless', args: 'setup' })
     const again = await $.ui.mount(DESK)
     expect(await again.find({ key: 'setup-jev' })).toBeDefined()
@@ -1803,7 +1811,7 @@ describe('setup guide', () => {
     expect(await drawn(band)).toContain('2/4')
     await band.press({ key: 'setup-close' })
     await band.unmount()
-    await expect($.ui.mount(DESK)).rejects.toThrow()
+    await drawsNothing($, DESK)
   })
 })
 
@@ -2156,7 +2164,7 @@ describe('cold band', () => {
     expect(await drawn(band)).toContain('class=\\"f\\"')
     await band.press({ key: 'cold-hide' })
     await band.unmount()
-    await expect($.ui.mount(DESK)).rejects.toThrow()
+    await drawsNothing($, DESK)
   })
 })
 
@@ -2574,7 +2582,7 @@ describe('swamp band and setup entry', () => {
     expect(await band.find({ key: 'swamp-handoff' })).toBeDefined()
     await band.press({ key: 'swamp-close' })
     await band.unmount()
-    await expect($.ui.mount(DESK_BAND)).rejects.toThrow()
+    await drawsNothing($, DESK_BAND)
     tokens = 240_000
     await mocked.advance(16_000)
     const again = await $.ui.mount(DESK_BAND)
@@ -2758,7 +2766,7 @@ describe('swamp band and setup entry', () => {
     const guide = await $.ui.mount(DESK_BAND)
     await guide.press({ key: 'setup-close' })
     await guide.unmount()
-    await expect($.ui.mount(DESK_BAND)).rejects.toThrow()
+    await drawsNothing($, DESK_BAND)
     const footer = await $.ui.mount(FOOTER)
     expect(await footer.find({ key: 'setup' })).toBeDefined()
     await footer.press({ key: 'setup' })
@@ -2838,7 +2846,7 @@ describe('running hot and judge down', () => {
     await band.unmount()
     status = 200
     await $.prompt.submit({ text: 'now write tests for the queue module', wait: false, origin: { kind: 'composer' } })
-    await expect($.ui.mount(DESK_BAND)).rejects.toThrow()
+    await drawsNothing($, DESK_BAND)
   })
 })
 
@@ -3103,7 +3111,7 @@ describe('settings panel', () => {
     expect(await drawn(saved)).toContain('Settings saved')
     await saved.unmount()
     await mocked.advance(3000)
-    await expect($.ui.mount(DESK_BAND)).rejects.toThrow()
+    await drawsNothing($, DESK_BAND)
   })
 })
 
@@ -3124,7 +3132,7 @@ describe('switching parts off', () => {
     await guide.unmount()
     await mocked.advance(16_000)
     // Nothing above the prompt: the swamp band was the only thing to draw.
-    await expect($.ui.mount(DESK_BAND)).rejects.toThrow()
+    await drawsNothing($, DESK_BAND)
     const footer = await $.ui.mount(FOOTER)
     expect(await footer.find({ key: 'handoff' })).toBeUndefined()
     await footer.unmount()
@@ -3661,7 +3669,7 @@ describe('dashboard', () => {
     await band.press({ key: 'compact-to-handoff' })
     expect(await drawn(band)).toContain('⇥ Handoff')
     await band.unmount()
-    await expect($.ui.mount(FOOTER)).rejects.toThrow()
+    await drawsNothing($, FOOTER)
   })
 
   test('Handoff button set to always: Handoff from the start, calm, no glow, with Compact beside it', { options: { layout: 'default', handoffButton: 'always' } } as never, async ($, on) => {
@@ -3837,7 +3845,7 @@ describe('dashboard', () => {
     mock.clock(on)
     await start($, on)
     await closeSetup($, DESK_BAND)
-    await expect($.ui.mount(DESK_BAND)).rejects.toThrow()
+    await drawsNothing($, DESK_BAND)
     const footer = await $.ui.mount(FOOTER)
     expect(await footer.find({ key: 'auto' })).toBeDefined()
     await footer.unmount()
@@ -3876,7 +3884,7 @@ describe('a chat opened again', () => {
     await start($, on)
     await closeSetup($)
     await $.classic.SessionStart({ source: 'resume', seconds_since_last_response: 7200, prompt_cache_likely_expired: true } as never)
-    await expect($.ui.mount(DESK_BAND)).rejects.toThrow()
+    await drawsNothing($, DESK_BAND)
   })
 
   test('ten minutes after: the countdown goes on from where it was, no cold band', async ($, on) => {
@@ -3885,7 +3893,7 @@ describe('a chat opened again', () => {
     await start($, on)
     await closeSetup($)
     await $.classic.SessionStart({ source: 'resume', seconds_since_last_response: 600, prompt_cache_likely_expired: false } as never)
-    await expect($.ui.mount(DESK_BAND)).rejects.toThrow()
+    await drawsNothing($, DESK_BAND)
     const footer = await $.ui.mount(FOOTER)
     expect(await drawn(footer)).toMatch(/"(49|50)m"/)
     await footer.unmount()
