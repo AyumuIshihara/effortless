@@ -121,6 +121,8 @@ When the cache has gone cold on a big chat, the bar turns to ice with **Compact*
 
 **Handoff** writes a summary of the chat and carries on in a clean one. **Quick** takes a few seconds; **Full** checks
 git and saves `HANDOFF.md` (or runs your own skill). Then clear and carry on, clear and wait, or keep the chat and copy.
+A handoff asked for while Claude is still answering, or that would clear the chat while a subagent works in the
+background, waits for them; press Handoff again to call it off. The bars and the handoff advice wait for subagents too.
 
 <p align="center"><img src="docs/readme/handoff.png" alt="The Handoff bar with Quick and Full" width="100%"></p>
 

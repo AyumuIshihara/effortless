@@ -924,6 +924,7 @@ async function checkHandoff($: EngineInterface, next: string) {
     }
     return
   }
+  if (agentsLive > 0) return
   promptsSinceHandoffCheck++
   if (promptsSinceHandoffCheck < HANDOFF_CHECK_EVERY) return
   promptsSinceHandoffCheck = 0
@@ -1306,6 +1307,8 @@ function coldMinTokens(): number {
  * enough that rereading it matters. Null otherwise, and while the size is not known yet. */
 async function coldWorth($: EngineInterface): Promise<number | null> {
   if ((await read($, cacheLeft)) !== 0 || config.hide.includes('cold') || (await read($, isColdHidden))) return null
+  // Not while a subagent is at work: Compact or Handoff would pull the chat from under it.
+  if (agentsLive > 0) return null
   const tokens = lastContext?.tokens
   if (coldForced) return tokens ?? 0
   return tokens !== undefined && tokens >= coldMinTokens() ? tokens : null
@@ -1518,6 +1521,23 @@ async function setTurnBusy($: EngineInterface, busy: boolean) {
   turnBusyAt = busy ? Date.now() : undefined
   if (was !== busy) $.ui.invalidate('ui.render')
 }
+
+// Subagents still at work, read from $.agent.list() each second. One in the background outlives the turn that started
+// it: Compact or Handoff offered then, and a handoff clearing the chat under it, would leave it nowhere to report to.
+let agentsLive = 0
+const LIVE_AGENT = new Set(['pending', 'running', 'waiting'])
+async function checkAgentsLive($: EngineInterface): Promise<number> {
+  // A list that cannot be read holds nothing back: as if none were at work.
+  const agents = await $.agent.list().catch(() => [])
+  const live = agents.filter(a => LIVE_AGENT.has(a.status)).length
+  if (live !== agentsLive) {
+    agentsLive = live
+    $.ui.invalidate('ui.render')
+  }
+  return live
+}
+/** The main turn or a subagent is still at work. */
+const chatBusy = () => turnBusy() || agentsLive > 0
 
 /** A context share to draw the bars with instead of the real one, from ~/.claude/effortless-preview.json
  * ({"contextPercent": 45}), so how a level looks can be checked on screen without filling a chat. No file, no change. */
@@ -1746,6 +1766,8 @@ let handoffQueued = false
 let handoffFull = false
 // What follows this handoff once it is written (HandoffAfter).
 let handoffThen: HandoffAfter = 'continue'
+// The toast that a handoff waits for subagents was shown: once per wait.
+let handoffWaitSaid = false
 
 async function startHandoff($: EngineInterface, full = false, after: HandoffAfter = config.handoffAfter) {
   if ((await read($, handoffStage)) !== null) return
@@ -1766,7 +1788,20 @@ async function lastHandoffChoice($: EngineInterface): Promise<HandoffChoice> {
 
 /** Opens the handoff bar above the prompt: the footer's ⇥ and the swamp band's Handoff. */
 async function openHandoffBar($: EngineInterface) {
-  if ((await read($, handoffStage)) !== null) return
+  const stage = await read($, handoffStage)
+  // A handoff not begun yet (it waits for a turn or a subagent) is called off by pressing Handoff again. One being
+  // written or cleared runs on.
+  if (stage === 'writing' && !handoffDriving && (handoffQueued || handoffText !== undefined)) {
+    handoffQueued = false
+    handoffText = undefined
+    handoffWaitSaid = false
+    await update($, handoffStage, () => null)
+    await update($, handoffCard, () => null)
+    $.ui.toast('effortless: handoff called off')
+    $.ui.invalidate('ui.render')
+    return
+  }
+  if (stage !== null) return
   const choice = await lastHandoffChoice($)
   await update($, handoffPick, () => choice)
   $.ui.invalidate('ui.render')
@@ -1877,6 +1912,20 @@ async function writeHandoff($: EngineInterface) {
 
 /** Clears the chat and sends the written handoff into it. Runs from the session's timer, when nothing waits on it. */
 export async function finishHandoff($: EngineInterface) {
+  // A handoff asked for while a turn runs waits for it: that turn's answer is not the handoff (see turn.complete).
+  if (handoffQueued && turnBusy()) return
+  // One that clears the chat also waits for the subagents still at work, so they have a chat to report to.
+  if ((handoffQueued || handoffText !== undefined) && !handoffDriving && handoffThen !== 'copy') {
+    const live = await checkAgentsLive($)
+    if (live > 0) {
+      if (!handoffWaitSaid) {
+        handoffWaitSaid = true
+        $.ui.toast(`effortless: the handoff waits for ${live} subagent${live === 1 ? '' : 's'} to finish. Press Handoff again to call it off.`)
+      }
+      return
+    }
+  }
+  handoffWaitSaid = false
   await writeHandoff($)
   if (handoffText === undefined || handoffDriving) return
   handoffDriving = true
@@ -3141,6 +3190,7 @@ function startTimers($: EngineInterface, from: 'start' | 'draw') {
   // A written handoff is cleared and resent from here: a hook the turn waits on may not run commands.
   handoffTimer?.cancel()
   handoffTimer = $.clock.every(HANDOFF_POLL_MS, () => {
+    void checkAgentsLive($).catch(() => undefined)
     void agentWaits($).catch(() => undefined)
     if (redrawsOwed > 0) {
       // Drawn since the ask: the band is up to date, so a redraw would only restart its animations.
@@ -3899,7 +3949,7 @@ async function dashboardBand($: EngineInterface, e: RenderInput<'AbovePrompt'>) 
   const els = themedEls($.ui.resolve(e))
   const { Box, Text, Button } = els
   const v = await snap($)
-  adviceNow = (await read($, handoffAdvice)) ?? null
+  adviceNow = agentsLive > 0 ? null : ((await read($, handoffAdvice)) ?? null)
   await introShows($, 'dash')
   // The first draw since another band stood here.
   const entering = introFresh
@@ -4595,7 +4645,8 @@ export const register: Register = (on, options) => {
     if (!e.agentId) {
       await update($, handoffCard, card => (!card || cardRunning(card.kind) ? card : card.seen ? null : { ...card, seen: true }))
     }
-    if (!e.agentId && (await read($, handoffStage)) === 'writing') {
+    // A handoff still waiting to be sent (asked for during this turn): this turn's answer is not it.
+    if (!e.agentId && !handoffQueued && (await read($, handoffStage)) === 'writing') {
       if (e.reason === 'answer' && e.answer.trim()) handoffText = e.answer
       else {
         await update($, handoffStage, () => null)
@@ -6134,7 +6185,7 @@ Saved to ${out}.md and .json` }
     // The context is swamped: every message re-reads all of it. Compact or hand off, right here.
     const swampTokens = await read($, swamped)
     const hiddenAt = await read($, swampHiddenAt)
-    if (swampTokens !== null && !config.hide.includes('swamp') && !turnBusy() && !compacting && (hiddenAt === null || swampTokens >= hiddenAt + SWAMP_REGROW)) {
+    if (swampTokens !== null && !config.hide.includes('swamp') && !chatBusy() && !compacting && (hiddenAt === null || swampTokens >= hiddenAt + SWAMP_REGROW)) {
       const handing = (await read($, handoffStage)) !== null
       if (e.surface === 'terminal')
         return terminalBand($, e, {

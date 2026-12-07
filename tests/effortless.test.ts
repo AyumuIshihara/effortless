@@ -2227,6 +2227,103 @@ describe('handoff', () => {
     return { forked, ran, submitted }
   }
 
+  /** A subagent in the background, as $.agent.list() reports it: its status can be changed as the test goes. */
+  function oneAgent(on: On) {
+    const agent = { status: 'running' }
+    on('agent.list', () => ({ value: [{ id: 'bg1', description: 'review the diff', type: 'general-purpose', status: agent.status }] }) as never)
+    return agent
+  }
+
+  test('a handoff waits while a subagent runs in the background, and goes once it is done', async ($, on) => {
+    const agent = oneAgent(on)
+    const { forked, ran } = handoffEngine(on)
+    const said: string[] = []
+    on('ui.toast', (_$, e) => {
+      said.push(String((e as { text?: string }).text ?? e))
+      return { value: undefined } as never
+    })
+    const mocked = mock.clock(on)
+    await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
+    const footer = await $.ui.mount(FOOTER)
+    await handOff($, footer, ['handoff-quick'])
+    await mocked.advance(3000)
+    expect(forked).toEqual([])
+    expect(ran).not.toContain('clear')
+    // Said once, not every second it waits.
+    expect(said.filter(t => t.includes('waits for 1 subagent'))).toHaveLength(1)
+    agent.status = 'completed'
+    await mocked.advance(2500)
+    expect(forked).toEqual([HANDOFF_PROMPT])
+    expect(ran).toContain('clear')
+    await footer.unmount()
+  })
+
+  test('pressing Handoff again calls off a handoff that waits', async ($, on) => {
+    const agent = oneAgent(on)
+    const { forked, ran } = handoffEngine(on)
+    const mocked = mock.clock(on)
+    await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
+    const footer = await $.ui.mount(FOOTER)
+    await handOff($, footer, ['handoff-quick'])
+    await mocked.advance(2500)
+    await footer.press({ key: 'handoff' })
+    agent.status = 'completed'
+    await mocked.advance(2500)
+    expect(forked).toEqual([])
+    expect(ran).not.toContain('clear')
+    // Called off, a new handoff can be asked for.
+    await handOff($, footer, ['handoff-quick'])
+    await mocked.advance(2500)
+    expect(ran).toContain('clear')
+    await footer.unmount()
+  })
+
+  test('Keep chat & copy does not wait for a subagent: it clears nothing', async ($, on) => {
+    oneAgent(on)
+    const { forked } = handoffEngine(on)
+    on('ui.copy', () => ({ value: { isCopied: true } }) as never)
+    const mocked = mock.clock(on)
+    await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
+    const footer = await $.ui.mount(FOOTER)
+    await handOff($, footer, ['handoff-quick'], 'copy')
+    await mocked.advance(2500)
+    expect(forked).toEqual([HANDOFF_PROMPT])
+    await footer.unmount()
+  })
+
+  test('a list of agents that cannot be read does not hold the handoff', async ($, on) => {
+    on('agent.list', () => {
+      throw new Error('no agents here')
+    })
+    const { ran } = handoffEngine(on)
+    const mocked = mock.clock(on)
+    await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
+    const footer = await $.ui.mount(FOOTER)
+    await handOff($, footer, ['handoff-quick'])
+    await mocked.advance(2500)
+    expect(ran).toContain('clear')
+    await footer.unmount()
+  })
+
+  test("Full pressed while a turn runs waits for it, and that turn's own answer is not taken for the handoff", async ($, on) => {
+    const { submitted } = handoffEngine(on)
+    const mocked = mock.clock(on)
+    await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
+    const footer = await $.ui.mount(FOOTER)
+    await $.prompt.submit({ text: 'refactor the parser', wait: false, origin: { kind: 'composer' } })
+    await handOff($, footer, ['handoff-full'])
+    await mocked.advance(2500)
+    expect(submitted.some(t => t.includes('Rewrite HANDOFF.md'))).toBe(false)
+    await $.turn.complete({ turnId: 't1', answer: 'The parser is refactored.', durationMs: 1, isAborted: false, reason: 'answer' } as never)
+    await mocked.advance(2500)
+    expect(submitted.some(t => t.includes('Rewrite HANDOFF.md'))).toBe(true)
+    await $.turn.complete({ turnId: 't2', answer: 'Goal: full.', durationMs: 1, isAborted: false, reason: 'answer' } as never)
+    await mocked.advance(2500)
+    expect(submitted.at(-1)).toContain('Goal: full.')
+    expect(submitted.at(-1)).not.toContain('The parser is refactored.')
+    await footer.unmount()
+  })
+
   test('⇥ opens the handoff bar; it says what happens and starts nothing until Go', async ($, on) => {
     const { forked } = handoffEngine(on)
     const mocked = mock.clock(on)
@@ -2679,6 +2776,25 @@ describe('swamp band and setup entry', () => {
     expect(busy ? await drawn(busy) : '').not.toContain('Chat is getting swamped')
     await busy?.unmount()
     await $.turn.complete({ turnId: 't1', answer: 'Done.', durationMs: 1, isAborted: false, reason: 'answer' } as never)
+    const after = await $.ui.mount(DESK_BAND)
+    expect(await drawn(after)).toContain('Chat is getting swamped')
+    await after.unmount()
+  })
+
+  test('the swamp band waits while a subagent runs in the background, and comes back when it is done', async ($, on) => {
+    engine(on)
+    const mocked = mock.clock(on)
+    const agent = { status: 'running' }
+    on('agent.list', () => ({ value: [{ id: 'bg1', description: 'review the diff', type: 'general-purpose', status: agent.status }] }) as never)
+    on('session.usage', () => ({ value: { context: { tokens: 200_000, window: 250_000, percent: 80 } } }) as never)
+    await start($, on)
+    const guide = await $.ui.mount(DESK_BAND)
+    await guide.press({ key: 'setup-close' })
+    await guide.unmount()
+    await mocked.advance(16_000)
+    await drawsNothing($, DESK_BAND)
+    agent.status = 'completed'
+    await mocked.advance(2_000)
     const after = await $.ui.mount(DESK_BAND)
     expect(await drawn(after)).toContain('Chat is getting swamped')
     await after.unmount()
