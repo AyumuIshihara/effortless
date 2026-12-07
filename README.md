@@ -131,13 +131,17 @@ git and saves `HANDOFF.md` (or runs your own skill). Then clear and carry on, cl
 The bar also warns when a chat is getting swamped (each message re-reads a lot of context), when a 5-hour or weekly
 limit passes 80% (with a Save mode that caps effort at Medium), and when your judge stops answering.
 
+How full a chat is counts against the window it compacts at, as `/context` counts it: a 1M chat that compacts near
+400k is 70% full at 280k. "Big" for the cold bar is 400k tokens, or half the compaction window when the chat compacts
+sooner.
+
 ### Settings
 
 <p align="center"><img src="docs/readme/settings.png" alt="The settings panel: Effort, Judge, Handoff, Customize" width="100%"></p>
 
 ## Haiku, and Jev if you add it
 
-Haiku 5.5 runs on your own Claude login and needs no key. It always makes the handoff call: from 30% of context, every second message, it reads what the chat was for, the trail of topics, the last reply and how full the context is, and says a fresh chat would suit only for a clear reason. Then the Compact button turns into a lit Handoff with the reason. Want Handoff on the bar all the time? Settings → Handoff → Handoff button → **Always**.
+Haiku 5.5 runs on your own Claude login and needs no key. It always makes the handoff call: from 30% of context (of the compaction window), every second message, it reads what the chat was for, the trail of topics, the last reply and how full the context is, and says a fresh chat would suit only for a clear reason. Then the Compact button turns into a lit Handoff with the reason. Want Handoff on the bar all the time? Settings → Handoff → Handoff button → **Always**.
 
 Haiku also picks the effort, unless you add Jev, TypeSafe's faster judge (about 0.25 s against about 1 s). With a key, Jev answers the effort first and Haiku steps in whenever Jev is unsure. Run `/plugin configure effortless@effortless-ayumu` in Claude Code, or use the setup guide or the Judge card in Settings.
 

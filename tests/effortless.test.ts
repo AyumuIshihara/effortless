@@ -1,7 +1,7 @@
 import { describe, expect, mock, test as baseTest } from 'claude-code/testing'
 import type { On } from 'claude-code'
 import type { Engine } from 'claude-code/testing'
-import { routeTo, asOffered, modelArg, MODEL_PRICE, MODEL_READ, longPromptFactor, helperFloor, namedEffort, hotVisible, looksLikeRedo, REDO_STAY_PROMPTS, routeWorth, syncPlan, sameFolder, ownEntry, chatEntryOf, asUpdatedEntries, updatedFor, withUpdated, mayCopyIntoRunning, skipsReload, scopeArgs, folderOf, tipped, bounded, ceilingFor, modelCapped, helperCapped, loosestCeiling, heldToModel, judgedWhy, handoffEvidence, parseHandoffAnswer, withJevKey, parseVerdict, capped, resetLabel, HANDOFF_PROMPT, handoffMessage, withAttachments, endsOnQuestion, keepsEffort, benchGrade, benchReport, judgeFailure, failureMessage, failureKind, contextFrom, userText, readConfig, asSpent, cacheColor, cacheLabel, cacheClock, cacheSafe, cacheTtlOf, mostlyCached, isFollowUp, parseJevAnswer, parseJevKey, savedText, forkOutcome, setupNext, setupBack, setupCounter, dashboardLines, flashColor, handoffGlowStep, weighted, handoffLook, isNewer, latestRelease, updateSnoozed, updateFailure, claudeCandidates, noClaudeHint, compactTranscript, judgeGlowSvg, judgeGlowAt, judgeBrightnessAt, JUDGE_RISE_MS, JUDGE_FADE_MS, JUDGE_STEP_MS, JUDGE_PIECE_MS, marketplaceFromRoot, drawLine, drawLogged, updateLine, logDirOf, logFileOf, namedLines, renderLogName, timingLogName, newTimingBuffer, pushTiming } from '../hooks/register'
+import { contextShare, routeTo, asOffered, modelArg, MODEL_PRICE, MODEL_READ, longPromptFactor, helperFloor, namedEffort, hotVisible, looksLikeRedo, REDO_STAY_PROMPTS, routeWorth, syncPlan, sameFolder, ownEntry, chatEntryOf, asUpdatedEntries, updatedFor, withUpdated, mayCopyIntoRunning, skipsReload, scopeArgs, folderOf, tipped, bounded, ceilingFor, modelCapped, helperCapped, loosestCeiling, heldToModel, judgedWhy, handoffEvidence, parseHandoffAnswer, withJevKey, parseVerdict, capped, resetLabel, HANDOFF_PROMPT, handoffMessage, withAttachments, endsOnQuestion, keepsEffort, benchGrade, benchReport, judgeFailure, failureMessage, failureKind, contextFrom, userText, readConfig, asSpent, cacheColor, cacheLabel, cacheClock, cacheSafe, cacheTtlOf, mostlyCached, isFollowUp, parseJevAnswer, parseJevKey, savedText, forkOutcome, setupNext, setupBack, setupCounter, dashboardLines, flashColor, handoffGlowStep, weighted, handoffLook, isNewer, latestRelease, updateSnoozed, updateFailure, claudeCandidates, noClaudeHint, compactTranscript, judgeGlowSvg, judgeGlowAt, judgeBrightnessAt, JUDGE_RISE_MS, JUDGE_FADE_MS, JUDGE_STEP_MS, JUDGE_PIECE_MS, marketplaceFromRoot, drawLine, drawLogged, updateLine, logDirOf, logFileOf, namedLines, renderLogName, timingLogName, newTimingBuffer, pushTiming } from '../hooks/register'
 import { ART_COLUMNS, artFrame, artPixel, MOVING } from '../hooks/art'
 import { isLight, lightHex, lightProps, setLight, setTheme, themedEls, themedSvg, tint, tintHex } from '../hooks/theme'
 import { importsOf, moduleLinks, moduleOf, relPath, withTouch } from '../hooks/agents'
@@ -2535,6 +2535,80 @@ describe('swamp band and setup entry', () => {
     on('command.register', () => ({ value: undefined }) as never)
     await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
   }
+
+  /** The usage as the app gives it: a 1M model whose chat compacts at `compactAt`, told only when a breakdown is asked. */
+  const usageWith = (on: On, tokens: () => number, compactAt: number | undefined) =>
+    on('session.usage', (_$, e) => {
+      const context: Record<string, unknown> = { tokens: tokens(), window: 1_000_000, percent: Math.round(tokens() / 10_000) }
+      if ((e as { breakdown?: unknown }).breakdown && compactAt !== undefined)
+        context.breakdown = { rawMaxTokens: compactAt, maxTokens: compactAt, autocompactSource: 'model-default', totalTokens: tokens(), percentage: 0, categories: [], gridRows: [] }
+      return { value: { context } } as never
+    })
+
+  test('contextShare: the window is the compaction one when it is smaller than the model\'s', () => {
+    expect(contextShare(175_000, 1_000_000, 350_000)).toEqual({ window: 350_000, percent: 50 })
+    expect(contextShare(175_000, 1_000_000, undefined)).toEqual({ window: 1_000_000, percent: 17.5 })
+    expect(contextShare(175_000, 200_000, 350_000)).toEqual({ window: 200_000, percent: 87.5 })
+    // Past the window (a chat about to compact), the share stops at 100.
+    expect(contextShare(400_000, 1_000_000, 350_000)).toEqual({ window: 350_000, percent: 100 })
+    expect(contextShare(0, 0, undefined)).toEqual({ window: 0, percent: 0 })
+  })
+
+  test('a 1M chat that compacts at 350k is swamped at 70% of the 350k, not of the 1M', async ($, on) => {
+    engine(on)
+    const mocked = mock.clock(on)
+    usageWith(on, () => 260_000, 350_000)
+    await start($, on)
+    const guide = await $.ui.mount(DESK_BAND)
+    await guide.press({ key: 'setup-close' })
+    await guide.unmount()
+    await mocked.advance(16_000)
+    const band = await $.ui.mount(DESK_BAND)
+    expect(await drawn(band)).toContain('Chat is getting swamped')
+    await band.unmount()
+  })
+
+  test('with no compaction window told, the share is of the model\'s window as before', async ($, on) => {
+    engine(on)
+    const mocked = mock.clock(on)
+    usageWith(on, () => 260_000, undefined)
+    await start($, on)
+    const guide = await $.ui.mount(DESK_BAND)
+    await guide.press({ key: 'setup-close' })
+    await guide.unmount()
+    await mocked.advance(16_000)
+    await drawsNothing($, DESK_BAND)
+  })
+
+  test('the cold band shows from half the compaction window: 250k of a chat that compacts at 400k', async ($, on) => {
+    engine(on)
+    const mocked = mock.clock(on)
+    on('classic.SessionStart', () => ({}) as never)
+    usageWith(on, () => 250_000, 400_000)
+    await start($, on)
+    const guide = await $.ui.mount(DESK_BAND)
+    await guide.press({ key: 'setup-close' })
+    await guide.unmount()
+    await mocked.advance(16_000)
+    await $.classic.SessionStart({ source: 'resume', seconds_since_last_response: 7200, prompt_cache_likely_expired: true } as never)
+    const band = await $.ui.mount(DESK_BAND)
+    expect(await drawn(band)).toContain('Chat went cold')
+    await band.unmount()
+  })
+
+  test('a chat of 250k on the 1M window with no compaction window told stays below the cold band, as before', async ($, on) => {
+    engine(on)
+    const mocked = mock.clock(on)
+    on('classic.SessionStart', () => ({}) as never)
+    usageWith(on, () => 250_000, undefined)
+    await start($, on)
+    const guide = await $.ui.mount(DESK_BAND)
+    await guide.press({ key: 'setup-close' })
+    await guide.unmount()
+    await mocked.advance(16_000)
+    await $.classic.SessionStart({ source: 'resume', seconds_since_last_response: 7200, prompt_cache_likely_expired: true } as never)
+    await drawsNothing($, DESK_BAND)
+  })
 
   test('the swamp band waits for the threshold set: 21% of a 1M window is not swamped at the default 70%', async ($, on) => {
     engine(on)

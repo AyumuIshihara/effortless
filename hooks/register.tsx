@@ -1294,8 +1294,13 @@ async function toggleSave($: EngineInterface): Promise<string> {
   return saving ? 'save mode off' : 'save mode on, Auto stays at medium or below until the limit resets'
 }
 
-/** Below this a cold cache costs too little to warn about: the next message rereads the chat at full price once. */
+/** Below this a cold cache costs too little to warn about: the next message rereads the chat at full price once. A chat
+ * that compacts sooner (a 1M model near 400k) never gets that far, so there it is half the window it compacts at. */
 const COLD_MIN_TOKENS = 400_000
+function coldMinTokens(): number {
+  const at = compactWindow?.at
+  return at !== undefined && at < compactWindow!.modelWindow ? Math.min(COLD_MIN_TOKENS, Math.floor(at / 2)) : COLD_MIN_TOKENS
+}
 
 /** The context's tokens when the cold band is worth showing: the cache is cold, the band not closed, and the chat big
  * enough that rereading it matters. Null otherwise, and while the size is not known yet. */
@@ -1303,7 +1308,7 @@ async function coldWorth($: EngineInterface): Promise<number | null> {
   if ((await read($, cacheLeft)) !== 0 || config.hide.includes('cold') || (await read($, isColdHidden))) return null
   const tokens = lastContext?.tokens
   if (coldForced) return tokens ?? 0
-  return tokens !== undefined && tokens >= COLD_MIN_TOKENS ? tokens : null
+  return tokens !== undefined && tokens >= coldMinTokens() ? tokens : null
 }
 
 /** The countdown's colour for whole minutes left (rounded up, as cacheMinutes gives): none (grey), yellow or red. */
@@ -1529,15 +1534,44 @@ async function previewPercent($: EngineInterface): Promise<number | undefined> {
   }
 }
 
+/** The window a chat is measured against, and its share of it: the compaction window when it is smaller than the
+ * model's (a 1M chat compacting near 400k), as /context and the status line count it. The share stops at 100. */
+export function contextShare(tokens: number, modelWindow: number, compactAt: number | undefined): { window: number; percent: number } {
+  const window = compactAt !== undefined && compactAt > 0 && (!modelWindow || compactAt < modelWindow) ? compactAt : modelWindow
+  return { window, percent: window ? Math.min(100, (tokens / window) * 100) : 0 }
+}
+
+// The compaction window, by the model's window it was read for: read once per chat and model, as /context counts it
+// (the breakdown's rawMaxTokens). Not told yet: asked again a minute later, the model's window used till then.
+let compactWindow: { modelWindow: number; at: number | undefined; askedAt: number } | undefined
+const COMPACT_WINDOW_RETRY_MS = 60_000
+async function compactWindowFor($: EngineInterface, modelWindow: number): Promise<number | undefined> {
+  if (!modelWindow) return undefined
+  const held = compactWindow?.modelWindow === modelWindow ? compactWindow : undefined
+  if (held && (held.at !== undefined || Date.now() - held.askedAt < COMPACT_WINDOW_RETRY_MS)) return held.at
+  compactWindow = { modelWindow, at: held?.at, askedAt: Date.now() }
+  const told = await $.session.usage({ breakdown: 'summary' }).then(
+    u => u.context.breakdown,
+    () => undefined,
+  )
+  const raw = told?.rawMaxTokens
+  if (typeof raw === 'number' && raw > 0) {
+    compactWindow = { modelWindow, at: raw, askedAt: Date.now() }
+    void proof($, `compaction window ${raw} of ${modelWindow} (${told?.autocompactSource ?? '?'})`)
+  }
+  return compactWindow.at
+}
+
 async function checkSwamp($: EngineInterface) {
   const { context, rateLimits } = await $.session.usage()
   const preview = await previewPercent($)
-  const tokens = preview === undefined ? (context.tokens ?? 0) : Math.round(((context.window || 200_000) * preview) / 100)
-  // The app may leave the percent out (or give 0) while it has the tokens and the window: work it out then.
-  const percent = preview ?? (context.percent || (context.window ? (tokens / context.window) * 100 : 0))
-  if (preview !== undefined && !context.window) context.window = 200_000
+  const modelWindow = context.window || (preview !== undefined ? 200_000 : 0)
+  const share = contextShare(context.tokens ?? 0, modelWindow, await compactWindowFor($, modelWindow))
+  const tokens = preview === undefined ? (context.tokens ?? 0) : Math.round((share.window * preview) / 100)
+  // Before the first response the app has no tokens: its own percent, if any, stands in.
+  const percent = preview ?? (context.tokens ? share.percent : (context.percent ?? 0))
   const wasStep = handoffGlowStep(lastContext?.percent ?? 0)
-  lastContext = { tokens, window: context.window ?? 0, percent }
+  lastContext = { tokens, window: share.window, percent }
   // The Handoff button turns white and glows harder with the context: redraw the band when it crosses a step.
   if (handoffGlowStep(percent) !== wasStep) $.ui.invalidate('ui.render')
   await checkHot($, rateLimits ?? [])
@@ -4468,6 +4502,8 @@ export const register: Register = (on, options) => {
   })
   on('session.start', async ($, e, next) => {
     sessionStarted = Date.now()
+    // Another chat may compact at another size: its window is read afresh.
+    compactWindow = undefined
     // A start may come for each command before a chat's first message: the request it left is read at the next draw.
     settingsAskPending = true
     // Everything the first draw needs, asked for at once: one after the other they held the start (and with it the
