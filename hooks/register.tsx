@@ -5324,7 +5324,15 @@ Saved to ${out}.md and .json` }
   // On desktop nothing is drawn here, except the question when the judge suggests another model.
   // Draws the bands and the settings panel. Counted and guarded so /effortless debug can say whether the app asks
   // for it at all and whether drawing failed: an error here otherwise only leaves the slot empty.
-  on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+  on('ui.render', { component: 'AbovePrompt' }, async ($, e, nextBeneath) => {
+    // Every mod shares this spot: a band drawn without next(e) hid what the mods beneath draw here. Where the band
+    // hands on to them, that is all it draws; where it draws its own tree, theirs goes under it.
+    let handedOn = false
+    const pass: typeof nextBeneath = x => {
+      handedOn = true
+      return nextBeneath(x)
+    }
+    const own = await (async (next: typeof nextBeneath) => {
     // Setup changes a reload cut off are saved from here: the reloaded plugin draws before anything else runs.
     // Timed from the first line, on this call's own clock: draws overlap, and a shared start was overwritten by the next.
     // Per surface: the terminal and the desktop draw on their own beats.
@@ -6308,5 +6316,18 @@ Saved to ${out}.md and .json` }
         }
       }
     }
+    })(pass)
+    if (handedOn) return own
+    if (own === null || own === undefined) return nextBeneath(e)
+    // A failure beneath leaves the band as it is.
+    const below = await nextBeneath(e).catch(() => null)
+    if (below === null || below === undefined) return own
+    const { Box } = $.ui.resolve(e)
+    return (
+      <Box key="effortless-stack" flexDirection="column">
+        {own}
+        {below}
+      </Box>
+    )
   })
 }

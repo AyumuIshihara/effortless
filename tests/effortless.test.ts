@@ -6209,3 +6209,18 @@ describe('timing log', () => {
     expect(f.attempts.every(p => p.startsWith('C:/Users/x/.claude/effortless-'))).toBe(true)
   })
 })
+
+describe('plugins beneath the band', () => {
+  // Every mod shares the spot above the prompt: a band drawn without next(e) hides what the mods beneath draw there.
+  for (const [layout, surface] of [['minimal', 'terminal'], ['default', 'terminal'], ['default', 'desktop']] as const) {
+    test(`a ${layout} band on the ${surface} keeps what the mods beneath it draw`, { options: { layout } } as never, async ($, on) => {
+      engine(on)
+      mock.clock(on)
+      const ui = await $.ui.mount({ plugin: 'effortless', surface, ...BAND } as never)
+      await ui.redraw()
+      expect(await drawn(ui)).toContain('"plugin":"effortless"')
+      expect(await ui.keepsBeneath()).toBe(true)
+      await ui.unmount()
+    })
+  }
+})
