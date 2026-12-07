@@ -1,7 +1,7 @@
 import { describe, expect, mock, test as baseTest } from 'claude-code/testing'
 import type { On } from 'claude-code'
 import type { Engine } from 'claude-code/testing'
-import { contextShare, routeTo, asOffered, modelArg, MODEL_PRICE, MODEL_READ, longPromptFactor, helperFloor, namedEffort, hotVisible, looksLikeRedo, REDO_STAY_PROMPTS, routeWorth, syncPlan, sameFolder, ownEntry, chatEntryOf, asUpdatedEntries, updatedFor, withUpdated, mayCopyIntoRunning, skipsReload, scopeArgs, folderOf, tipped, bounded, ceilingFor, modelCapped, helperCapped, loosestCeiling, heldToModel, judgedWhy, handoffEvidence, parseHandoffAnswer, withJevKey, parseVerdict, capped, resetLabel, HANDOFF_PROMPT, handoffMessage, handoffStart, ownCommand, withAttachments, endsOnQuestion, keepsEffort, benchGrade, benchReport, judgeFailure, failureMessage, failureKind, contextFrom, userText, readConfig, asSpent, cacheColor, cacheLabel, cacheClock, cacheSafe, cacheTtlOf, mostlyCached, isFollowUp, parseJevAnswer, parseJevKey, savedText, forkOutcome, setupNext, setupBack, setupCounter, dashboardLines, flashColor, handoffGlowStep, weighted, handoffLook, isNewer, latestRelease, updateSnoozed, updateFailure, claudeCandidates, noClaudeHint, compactTranscript, judgeGlowSvg, judgeGlowAt, judgeBrightnessAt, JUDGE_RISE_MS, JUDGE_FADE_MS, JUDGE_STEP_MS, JUDGE_PIECE_MS, marketplaceFromRoot, drawLine, drawLogged, updateLine, logDirOf, logFileOf, namedLines, renderLogName, timingLogName, newTimingBuffer, pushTiming } from '../hooks/register'
+import { contextShare, routeTo, asOffered, modelArg, MODEL_PRICE, MODEL_READ, longPromptFactor, helperFloor, namedEffort, hotVisible, looksLikeRedo, REDO_STAY_PROMPTS, routeWorth, syncPlan, sameFolder, ownEntry, chatEntryOf, asUpdatedEntries, updatedFor, withUpdated, mayCopyIntoRunning, skipsReload, scopeArgs, folderOf, tipped, bounded, ceilingFor, modelCapped, helperCapped, loosestCeiling, heldToModel, judgedWhy, handoffEvidence, parseHandoffAnswer, withJevKey, parseVerdict, capped, resetLabel, HANDOFF_PROMPT, HANDOFF_FULL_PROMPT, handoffMessage, handoffStart, ownCommand, withAttachments, endsOnQuestion, keepsEffort, benchGrade, benchReport, judgeFailure, failureMessage, failureKind, contextFrom, userText, readConfig, asSpent, cacheColor, cacheLabel, cacheClock, cacheSafe, cacheTtlOf, mostlyCached, isFollowUp, parseJevAnswer, parseJevKey, savedText, forkOutcome, setupNext, setupBack, setupCounter, dashboardLines, flashColor, handoffGlowStep, weighted, handoffLook, isNewer, latestRelease, updateSnoozed, updateFailure, claudeCandidates, noClaudeHint, compactTranscript, judgeGlowSvg, judgeGlowAt, judgeBrightnessAt, JUDGE_RISE_MS, JUDGE_FADE_MS, JUDGE_STEP_MS, JUDGE_PIECE_MS, marketplaceFromRoot, drawLine, drawLogged, updateLine, logDirOf, logFileOf, namedLines, renderLogName, timingLogName, newTimingBuffer, pushTiming } from '../hooks/register'
 import { ART_COLUMNS, artFrame, artPixel, MOVING } from '../hooks/art'
 import { isLight, lightHex, lightProps, setLight, setTheme, themedEls, themedSvg, tint, tintHex } from '../hooks/theme'
 import { importsOf, moduleLinks, moduleOf, relPath, withTouch } from '../hooks/agents'
@@ -1502,6 +1502,7 @@ describe('judge choice (plugin settings)', () => {
       layout: 'default',
       compactWith: 'haiku',
       handoffButton: 'advised',
+      autoHandoff: 'off',
       modelAuto: 'off',
       helpers: 'off',
       theme: 'violet',
@@ -2202,9 +2203,13 @@ describe('cold band', () => {
 describe('handoff', () => {
   test('the first message carries the handoff and what to do next', () => {
     expect(handoffMessage(' the plan ', 'continue')).toBe(
-      '前の会話からの引き継ぎです。\n\nthe plan\n\n次の手順から続けてください。「needs user」と付いた手順は、要る物を書いて待ってください。',
+      '前の会話からの引き継ぎです。\n\nthe plan\n\n次の手順から続けてください。「needs user」と付いた手順は、要る物を書いて待ってください。日付の付いた事実と Git の状態は、使う前に実物で確かめ直してください。',
     )
     expect(handoffMessage('x', 'confirm')).toContain('私の指示を待ってください')
+    expect(handoffMessage('x', 'confirm')).toContain('日付の付いた事実と Git の状態は、使う前に実物で確かめ直してください。')
+    // The full prompt checks git itself: it is not told it cannot.
+    expect(HANDOFF_FULL_PROMPT).toContain('as checked in step 1.')
+    expect(HANDOFF_FULL_PROMPT).not.toContain('You cannot check now')
     // Full: the skill saved the handoff; its last words may only say so. The new chat reads what it saved first.
     const full = handoffMessage("I've saved the handoff.", 'continue', 'session-handoff')
     expect(full).toContain('/session-handoff を流して')
@@ -2218,6 +2223,15 @@ describe('handoff', () => {
     expect(HANDOFF_PROMPT).toContain('as of last check')
     expect(HANDOFF_PROMPT).toContain('Never present something planned, skipped or untested as done')
     expect(HANDOFF_PROMPT).toContain('Do not use tools')
+    // Dated facts, skipped work and waiting approvals reach the full handoff too, which reuses the prompt's body.
+    for (const p of [HANDOFF_PROMPT, HANDOFF_FULL_PROMPT]) {
+      expect(p).toContain('the date the chat shows each was last checked')
+      expect(p).toContain('"unverified"')
+      expect(p).toContain('"date unknown"')
+      expect(p).toContain('what was skipped')
+      expect(p).toContain('never a step to run')
+    }
+    expect(HANDOFF_FULL_PROMPT).not.toContain('Do not use tools')
   })
 
   /** Presses ⇥ in the footer, makes the choices in the handoff bar, and presses Go. */
@@ -2251,8 +2265,8 @@ describe('handoff', () => {
 
   /** `over` answers in place of the plain mocks (the engine takes one hook per event): a slow fork or /clear, a refused
    * prompt. What it is given is still counted. */
-  function handoffEngine(on: On, said: { role: string; text: string }[] = [], over: { fork?: () => unknown; run?: (command: string) => unknown; submit?: (text: string) => unknown; chat?: () => string } = {}) {
-    mock.store(on)
+  function handoffEngine(on: On, said: { role: string; text: string }[] = [], over: { fork?: () => unknown; run?: (command: string) => unknown; submit?: (text: string) => unknown; chat?: () => string; stored?: Record<string, unknown> } = {}) {
+    mock.store(on, over.stored)
     on('session.id', () => ({ value: over.chat ? over.chat() : 'chat-a' }) as never)
     mock.env(on, { EFFORTLESS_MODEL_UI: '1' })
     on('ui.status', () => ({ value: undefined }))
@@ -2351,6 +2365,398 @@ describe('handoff', () => {
     await footer.unmount()
   })
 
+  describe('auto handoff', () => {
+    const AUTO = { options: { autoHandoff: '40' } } as never
+    /** The context share, the prompt box and the chat id the mod reads, each changeable as the test goes. */
+    /** `agents`: false where the test answers $.agent.list itself; else no subagents, read fine. */
+    function autoWorld(on: On, percent = 45, agents = true) {
+      const world = { percent, draft: '' as string | null, chat: 'chat-a', usageFails: false }
+      if (agents) on('agent.list', () => ({ value: [] }) as never)
+      on('session.usage', () => {
+        if (world.usageFails) throw new Error('no usage')
+        return { value: { context: { tokens: world.percent * 4_000, window: 400_000, percent: world.percent } } } as never
+      })
+      on('prompt.read', () => {
+        if (world.draft === null) throw new Error('no box')
+        return { value: { text: world.draft, cursor: world.draft.length } } as never
+      })
+      return world
+    }
+    async function autoStart($: Engine, on: On) {
+      const mocked = mock.clock(on)
+      await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
+      const guide = await $.ui.mount(DESK_BAND)
+      await guide.press({ key: 'setup-close' })
+      await guide.unmount()
+      return mocked
+    }
+    async function bandSays($: Engine): Promise<string> {
+      const band = await $.ui.mount(DESK_BAND)
+      const shown = await drawn(band)
+      await band.unmount()
+      return shown
+    }
+    /** Steps the clock 5 s at a time (under the 10 s countdown) until the band asks, so the ask is seen before it goes on. */
+    async function untilAsked($: Engine, mocked: { advance: (ms: number) => Promise<unknown> }, most: number): Promise<boolean> {
+      for (let gone = 0; gone < most; gone += 5_000) {
+        await mocked.advance(5_000)
+        if ((await bandSays($)).includes('Auto handoff')) return true
+      }
+      return false
+    }
+    async function pressNotNow($: Engine) {
+      const band = await $.ui.mount(DESK_BAND)
+      await band.press({ key: 'auto-handoff-cancel' })
+      await band.unmount()
+    }
+    const READY = 'Written while you were away'
+
+    test('idle past the share for 3 minutes: a 10 s band, a quick handoff written, and it waits for the press to clear and carry on', AUTO, async ($, on) => {
+      const world = { ...handoffEngine(on, [], { chat: () => w.chat, stored: { handoffChoice: { kind: 'full', after: 'copy' } } }) }
+      const w = autoWorld(on)
+      const mocked = await autoStart($, on)
+      await mocked.advance(170_000)
+      expect(await bandSays($)).not.toContain('Auto handoff')
+      await mocked.advance(15_000)
+      const band = await bandSays($)
+      expect(band).toContain('Auto handoff')
+      expect(band).toContain('At 45%')
+      expect(band).toContain('when you are back')
+      expect(world.forked).toEqual([])
+      await mocked.advance(15_000)
+      expect(world.forked).toEqual([HANDOFF_PROMPT])
+      // Written, and nothing cleared or sent without the person: it waits on the ready band, however long.
+      await mocked.advance(600_000)
+      expect(world.ran).not.toContain('clear')
+      expect(world.submitted).toEqual([])
+      expect(world.forked).toHaveLength(1)
+      const ready = await pressReady($)
+      expect(ready).toContain(READY)
+      expect(ready).toContain('Goal: quick.')
+      await mocked.advance(2_000)
+      expect(world.ran).toContain('clear')
+      const first = world.submitted.at(-1) ?? ''
+      expect(first).toContain('45% になり、離れている間に effortless が自動で書いた引き継ぎです')
+      expect(first).toContain('Goal: quick.')
+      expect(first).toContain('次の手順から続けてください')
+      expect(first).toContain('実行せずに待ってください')
+      // The person's last choice in the handoff bar is theirs alone: the bar still opens on it.
+      const footer = await $.ui.mount(FOOTER)
+      await footer.press({ key: 'handoff' })
+      expect(await bandSays($)).toContain('Full handoff')
+      await footer.press({ key: 'handoff' })
+      await footer.unmount()
+    })
+
+    test('the countdown runs its full 10 s before anything is written', AUTO, async ($, on) => {
+      const { forked } = handoffEngine(on)
+      autoWorld(on)
+      const mocked = await autoStart($, on)
+      expect(await untilAsked($, mocked, 200_000)).toBe(true)
+      // Seen within 5 s of the band going up: 4 s more is still inside its 10 s.
+      await mocked.advance(4_000)
+      expect(forked).toEqual([])
+      await mocked.advance(10_000)
+      expect(forked).toEqual([HANDOFF_PROMPT])
+      expect(await bandSays($)).toContain(READY)
+    })
+
+    test('a written auto handoff passed over (a message sent, or ✕) clears nothing and is not written again till the context grows 10 more', AUTO, async ($, on) => {
+      const { forked, ran, submitted } = handoffEngine(on)
+      const w = autoWorld(on)
+      const mocked = await autoStart($, on)
+      await mocked.advance(200_000)
+      expect(await bandSays($)).toContain(READY)
+      await startTurn($, 't1', 'something else first')
+      await $.turn.complete({ turnId: 't1', answer: 'Done.', durationMs: 1, isAborted: false, reason: 'answer' } as never)
+      expect(await bandSays($)).not.toContain(READY)
+      await mocked.advance(600_000)
+      expect(forked).toHaveLength(1)
+      w.percent = 55
+      await mocked.advance(200_000)
+      expect(forked).toHaveLength(2)
+      const band = await $.ui.mount(DESK_BAND)
+      await band.press({ key: 'handoff-ready-off' })
+      await band.unmount()
+      await mocked.advance(600_000)
+      expect(forked).toHaveLength(2)
+      expect(ran).not.toContain('clear')
+      expect(submitted).toEqual([])
+    })
+
+    test('a written auto handoff is set aside once another chat is open, and clears nothing', AUTO, async ($, on) => {
+      const { ran, submitted } = handoffEngine(on, [], { chat: () => w.chat })
+      const w = autoWorld(on)
+      const mocked = await autoStart($, on)
+      await mocked.advance(200_000)
+      expect(await bandSays($)).toContain(READY)
+      w.chat = 'chat-b'
+      await mocked.advance(2_000)
+      expect(await bandSays($)).not.toContain(READY)
+      await mocked.advance(2_000)
+      expect(ran).not.toContain('clear')
+      expect(submitted).toEqual([])
+    })
+
+    test('a usage or a subagent list that cannot be read asks nothing', AUTO, async ($, on) => {
+      const agents = { fails: false }
+      on('agent.list', () => {
+        if (agents.fails) throw new Error('no list')
+        return { value: [] } as never
+      })
+      const { forked } = handoffEngine(on)
+      const w = autoWorld(on, 90, false)
+      const mocked = await autoStart($, on)
+      w.usageFails = true
+      await mocked.advance(400_000)
+      expect(await bandSays($)).not.toContain('Auto handoff')
+      w.usageFails = false
+      agents.fails = true
+      await mocked.advance(400_000)
+      expect(await bandSays($)).not.toContain('Auto handoff')
+      expect(forked).toEqual([])
+      agents.fails = false
+      expect(await untilAsked($, mocked, 200_000)).toBe(true)
+    })
+
+    test('⇥ pressed during the countdown opens the handoff bar instead, and nothing is written', AUTO, async ($, on) => {
+      const { forked } = handoffEngine(on)
+      autoWorld(on)
+      const mocked = await autoStart($, on)
+      expect(await untilAsked($, mocked, 200_000)).toBe(true)
+      const footer = await $.ui.mount(FOOTER)
+      await footer.press({ key: 'handoff' })
+      const band = await bandSays($)
+      expect(band).not.toContain('Auto handoff')
+      expect(band).toContain('Quick handoff')
+      await mocked.advance(15_000)
+      expect(forked).toEqual([])
+      await footer.press({ key: 'handoff' })
+      await footer.unmount()
+    })
+
+    test('the quiet is counted per chat: another chat starts it afresh', AUTO, async ($, on) => {
+      handoffEngine(on, [], { chat: () => w.chat })
+      const w = autoWorld(on)
+      const mocked = await autoStart($, on)
+      await mocked.advance(170_000)
+      w.chat = 'chat-b'
+      await mocked.advance(15_000)
+      expect(await bandSays($)).not.toContain('Auto handoff')
+      expect(await untilAsked($, mocked, 200_000)).toBe(true)
+    })
+
+    test('Minimal with the context alert hidden still shows the band and its Not now', { options: { autoHandoff: '40', layout: 'minimal', hide: 'swamp' } } as never, async ($, on) => {
+      const { forked } = handoffEngine(on)
+      autoWorld(on)
+      const mocked = await autoStart($, on)
+      await mocked.advance(185_000)
+      const band = await bandSays($)
+      expect(band).toContain('Auto handoff')
+      expect(band).toContain('auto-handoff-cancel')
+      await pressNotNow($)
+      await mocked.advance(15_000)
+      expect(forked).toEqual([])
+    })
+
+    test('pressed, it clears and carries on even when the handoff bar is set to copy', { options: { autoHandoff: '40', handoffAfter: 'copy' } } as never, async ($, on) => {
+      const { ran, submitted } = handoffEngine(on)
+      autoWorld(on)
+      const mocked = await autoStart($, on)
+      await mocked.advance(200_000)
+      await pressReady($)
+      await mocked.advance(2_000)
+      expect(ran).toContain('clear')
+      expect(submitted.at(-1)).toContain('次の手順から続けてください')
+    })
+
+    test('off by default: a full, idle chat is left alone', async ($, on) => {
+      const { forked } = handoffEngine(on)
+      autoWorld(on, 90)
+      const mocked = await autoStart($, on)
+      await mocked.advance(400_000)
+      expect(await bandSays($)).not.toContain('Auto handoff')
+      expect(forked).toEqual([])
+    })
+
+    test('/effortless handoff off during the countdown, or typed with nothing waiting, holds that chat as Not now does', AUTO, async ($, on) => {
+      const { forked } = handoffEngine(on, [], { chat: () => w.chat })
+      const w = autoWorld(on)
+      const mocked = await autoStart($, on)
+      expect(await untilAsked($, mocked, 200_000)).toBe(true)
+      expect(String((await $.command.run({ command: 'effortless', args: 'handoff off' })).text)).toContain('auto handoff is called off')
+      await mocked.advance(400_000)
+      expect(await bandSays($)).not.toContain('Auto handoff')
+      expect(forked).toEqual([])
+      // In another chat, typed while nothing waits (the band went as the box filled): held all the same.
+      w.chat = 'chat-b'
+      expect(String((await $.command.run({ command: 'effortless', args: 'handoff off' })).text)).toContain('until its context reaches 55%')
+      await mocked.advance(400_000)
+      expect(await bandSays($)).not.toContain('Auto handoff')
+      expect(forked).toEqual([])
+    })
+
+    /** An auto handoff whose fork waits until `go` is called: what happens while it is written can be set up. */
+    function heldFork(on: On, over: { chat?: () => string } = {}) {
+      let go: () => void = () => undefined
+      const gate = new Promise<void>(resolve => (go = resolve))
+      const engine = handoffEngine(on, [], { ...over, fork: () => gate.then(() => ({ value: { isAnswered: true, text: 'Goal: quick.', usage: USAGE } })) })
+      return { ...engine, go: () => go() }
+    }
+    async function untilForked(mocked: { advance: (ms: number) => Promise<unknown> }, forked: string[]) {
+      for (let gone = 0; gone < 220_000 && forked.length === 0; gone += 1_000) await mocked.advance(1_000)
+      expect(forked).toHaveLength(1)
+    }
+
+    for (const [what, act] of [
+      ['⇥ pressed', async ($: Engine) => {
+        const footer = await $.ui.mount(FOOTER)
+        await footer.press({ key: 'handoff' })
+        await footer.unmount()
+      }],
+      ['/effortless handoff off', async ($: Engine) => {
+        expect(String((await $.command.run({ command: 'effortless', args: 'handoff off' })).text)).toContain('auto handoff is called off')
+      }],
+    ] as const) {
+      test(`${what} while the auto handoff is written: it is called off and not shown`, AUTO, async ($, on) => {
+        const { forked, go } = heldFork(on)
+        autoWorld(on)
+        const mocked = await autoStart($, on)
+        await untilForked(mocked, forked)
+        await act($)
+        go()
+        await mocked.advance(5_000)
+        expect(await bandSays($)).not.toContain(READY)
+      })
+    }
+
+    test('another chat while the auto handoff is written: it is called off and not shown', AUTO, async ($, on) => {
+      const { forked, go } = heldFork(on, { chat: () => w.chat })
+      const w = autoWorld(on)
+      const mocked = await autoStart($, on)
+      await untilForked(mocked, forked)
+      w.chat = 'chat-b'
+      go()
+      await mocked.advance(5_000)
+      expect(await bandSays($)).not.toContain(READY)
+    })
+
+    test('a subagent begun while the auto handoff is written: it is called off and not shown', AUTO, async ($, on) => {
+      const agent = { status: 'completed' }
+      on('agent.list', () => ({ value: [{ id: 'bg1', description: 'review', type: 'general-purpose', status: agent.status }] }) as never)
+      const { forked, go } = heldFork(on)
+      autoWorld(on, 45, false)
+      const mocked = await autoStart($, on)
+      await untilForked(mocked, forked)
+      agent.status = 'running'
+      go()
+      await mocked.advance(5_000)
+      expect(await bandSays($)).not.toContain(READY)
+    })
+
+    test('/effortless debug says what holds the auto handoff', AUTO, async ($, on) => {
+      handoffEngine(on)
+      const w = autoWorld(on)
+      await autoStart($, on)
+      const line = async () => String((await $.command.run({ command: 'effortless', args: 'debug' })).text).split(' | ').find(l => l.startsWith('auto handoff:')) ?? ''
+      expect(await line()).toContain('held by nothing')
+      w.draft = 'half a thought'
+      expect(await line()).toContain('held by draft')
+    })
+
+    test('a draft in the prompt box, a box that cannot be read, a share under the setting or an open bar holds it', AUTO, async ($, on) => {
+      const { forked } = handoffEngine(on)
+      const w = autoWorld(on, 30)
+      const mocked = await autoStart($, on)
+      await mocked.advance(200_000)
+      expect(await bandSays($)).not.toContain('Auto handoff')
+      w.percent = 45
+      w.draft = 'half a thought'
+      await mocked.advance(200_000)
+      expect(await bandSays($)).not.toContain('Auto handoff')
+      w.draft = null
+      await mocked.advance(200_000)
+      expect(await bandSays($)).not.toContain('Auto handoff')
+      w.draft = ''
+      const footer = await $.ui.mount(FOOTER)
+      await footer.press({ key: 'handoff' })
+      await mocked.advance(200_000)
+      expect(await bandSays($)).not.toContain('Auto handoff')
+      await footer.press({ key: 'handoff' })
+      await footer.unmount()
+      expect(forked).toEqual([])
+      // Nothing holds it any more: it asks once the chat has been quiet for 3 minutes again.
+      await mocked.advance(185_000)
+      expect(await bandSays($)).toContain('Auto handoff')
+    })
+
+    test('a subagent at work or a turn begun holds it; a turn begun during the countdown writes nothing', AUTO, async ($, on) => {
+      const agent = oneAgent(on)
+      const { forked } = handoffEngine(on)
+      autoWorld(on, 45, false)
+      const mocked = await autoStart($, on)
+      await mocked.advance(200_000)
+      expect(await bandSays($)).not.toContain('Auto handoff')
+      agent.status = 'completed'
+      await mocked.advance(185_000)
+      expect(await bandSays($)).toContain('Auto handoff')
+      await startTurn($, 't1', 'one more thing')
+      await mocked.advance(15_000)
+      expect(await bandSays($)).not.toContain('Auto handoff')
+      expect(forked).toEqual([])
+    })
+
+    test('a /clear or another chat during the countdown writes nothing', AUTO, async ($, on) => {
+      const { forked } = handoffEngine(on, [], { chat: () => w.chat })
+      const w = autoWorld(on)
+      const mocked = await autoStart($, on)
+      await mocked.advance(185_000)
+      expect(await bandSays($)).toContain('Auto handoff')
+      w.chat = 'chat-b'
+      await mocked.advance(15_000)
+      expect(forked).toEqual([])
+    })
+
+    test('Not now: no ask in that chat until the context grows 10 more; another chat asks afresh', AUTO, async ($, on) => {
+      const { forked } = handoffEngine(on, [], { chat: () => w.chat })
+      const w = autoWorld(on)
+      const mocked = await autoStart($, on)
+      await mocked.advance(185_000)
+      await pressNotNow($)
+      await mocked.advance(400_000)
+      expect(await bandSays($)).not.toContain('Auto handoff')
+      expect(forked).toEqual([])
+      w.percent = 54
+      await mocked.advance(400_000)
+      expect(await bandSays($)).not.toContain('Auto handoff')
+      w.percent = 55
+      expect(await untilAsked($, mocked, 200_000)).toBe(true)
+      await pressNotNow($)
+      w.chat = 'chat-b'
+      expect(await untilAsked($, mocked, 200_000)).toBe(true)
+      await pressNotNow($)
+      expect(forked).toEqual([])
+    })
+
+    test('a fork that writes nothing: no turn is sent and nothing shown; after 3 such, quiet till the context grows', AUTO, async ($, on) => {
+      const { forked, ran, submitted } = handoffEngine(on, [], { fork: () => ({ value: { isAnswered: false, reason: 'api-error', status: 529, error: 'overloaded' } }) })
+      const w = autoWorld(on)
+      const mocked = await autoStart($, on)
+      for (let i = 1; i <= 3; i++) {
+        await mocked.advance(200_000)
+        expect(forked).toHaveLength(i)
+      }
+      expect(submitted).toEqual([])
+      expect(ran).not.toContain('clear')
+      expect(await bandSays($)).not.toContain(READY)
+      await mocked.advance(600_000)
+      expect(forked).toHaveLength(3)
+      w.percent = 56
+      await mocked.advance(200_000)
+      expect(forked).toHaveLength(4)
+    })
+  })
+
   test('subagents seen at work and then a list that cannot be read: the handoff still waits', async ($, on) => {
     const agent = { status: 'running', fails: false }
     on('agent.list', () => {
@@ -2366,6 +2772,32 @@ describe('handoff', () => {
     agent.fails = true
     await mocked.advance(2500)
     expect(forked).toEqual([])
+    expect(ran).not.toContain('clear')
+    await footer.unmount()
+  })
+
+  test('a Full handoff written to copy stays on its band when another chat is open, and its Copy still copies it', async ($, on) => {
+    const chat = { id: 'chat-a' }
+    const { ran } = handoffEngine(on, [], { chat: () => chat.id })
+    on('agent.list', () => ({ value: [] }) as never)
+    on('ui.toast', () => ({ value: undefined }) as never)
+    const copied: string[] = []
+    on('ui.copy', (_$, e) => {
+      copied.push(String((e as { text?: string }).text))
+      return { value: { isCopied: true } } as never
+    })
+    const mocked = mock.clock(on)
+    await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
+    const footer = await $.ui.mount(FOOTER)
+    await handOff($, footer, ['handoff-full'], 'copy')
+    await mocked.advance(2500)
+    await startTurn($, 't1', 'Rewrite HANDOFF.md')
+    await $.turn.complete({ turnId: 't1', answer: 'Goal: the handoff.', durationMs: 1, isAborted: false, reason: 'answer' } as never)
+    chat.id = 'chat-b'
+    await mocked.advance(3000)
+    expect(await pressReady($)).toContain('Goal: the handoff.')
+    await mocked.advance(2500)
+    expect(copied.at(-1)).toContain('Goal: the handoff.')
     expect(ran).not.toContain('clear')
     await footer.unmount()
   })
@@ -4381,6 +4813,17 @@ describe('dashboard', () => {
     expect(readConfig({ handoffButton: 'sometimes' }).handoffButton).toBe('advised')
   })
 
+  test('readConfig keeps autoHandoff to off or a share from 40 to 80', () => {
+    expect(readConfig({}).autoHandoff).toBe('off')
+    expect(readConfig({ autoHandoff: ' 60 ' }).autoHandoff).toBe('60')
+    expect(readConfig({ autoHandoff: '45' }).autoHandoff).toBe('off')
+    expect(readConfig({ autoHandoff: 'on' }).autoHandoff).toBe('off')
+    expect(readConfig({ autoHandoff: 60 }).autoHandoff).toBe('60')
+    expect(readConfig({ autoHandoff: '60%' }).autoHandoff).toBe('60')
+    expect(readConfig({ autoHandoff: 'OFF' }).autoHandoff).toBe('off')
+    expect(readConfig({ autoHandoff: true }).autoHandoff).toBe('off')
+  })
+
   test('one button: Compact until the Haiku check says a handoff would suit; then Handoff, lit, with the reason', DASH, async ($, on) => {
     engine(on)
     recordSteps(on)
@@ -4427,6 +4870,47 @@ describe('dashboard', () => {
     expect(await band.find({ key: 'dash-glow' })).toBeUndefined()
     expect(await drawn(band)).not.toContain('Handoff would suit')
     await band.unmount()
+  })
+
+  test('minimal: the advice lights ⇥ in the footer and the handoff bar says why', minimal() as never, async ($, on) => {
+    engine(on)
+    recordSteps(on)
+    const mocked = mock.clock(on)
+    on('session.usage', () => ({ value: { context: { tokens: 400_000, window: 1_000_000, percent: 40 } } }) as never)
+    let handoff: string | null = 'Task done, new topic'
+    on('model.complete', (_$, e) => {
+      const text = String((e as { system?: string }).system ?? '').includes('decide whether the person should hand off')
+        ? JSON.stringify({ handoff })
+        : '{"model":"opus","effort":"high","why":"big refactor"}'
+      return { value: { isAnswered: true as const, text, usage: USAGE } }
+    })
+    await start($, on)
+    await closeSetup($, DESK_BAND)
+    await mocked.advance(16_000)
+    let footer = await $.ui.mount(FOOTER)
+    expect((await footer.find({ key: 'handoff' }))?.props).toMatchObject({ label: ' ⇥ ', dimColor: true })
+    await footer.unmount()
+    await $.prompt.submit({ text: 'completely different: help me plan a trip to Lisbon', wait: false, origin: { kind: 'composer' } })
+    await step($)
+    await $.prompt.submit({ text: 'and which neighbourhood should I stay in for the first night', wait: false, origin: { kind: 'composer' } })
+    await step($)
+    footer = await $.ui.mount(FOOTER)
+    expect((await footer.find({ key: 'handoff' }))?.props).toMatchObject({ label: ' ⇥ Handoff ', dimColor: false })
+    await footer.press({ key: 'handoff' })
+    const band = await $.ui.mount(DESK_BAND)
+    expect(await drawn(band)).toContain('Handoff would suit: Task done, new topic')
+    await band.unmount()
+    await footer.press({ key: 'handoff' })
+    // A later check that says no puts ⇥ back to dim.
+    handoff = null
+    await $.prompt.submit({ text: 'now make the Lisbon plan a three day one with a budget', wait: false, origin: { kind: 'composer' } })
+    await step($)
+    await $.prompt.submit({ text: 'add the cost of the tram tickets to the budget as well', wait: false, origin: { kind: 'composer' } })
+    await step($)
+    await footer.unmount()
+    footer = await $.ui.mount(FOOTER)
+    expect((await footer.find({ key: 'handoff' }))?.props).toMatchObject({ label: ' ⇥ ', dimColor: true })
+    await footer.unmount()
   })
 
   test('the handoff check reads the purpose, the trail, the last reply, the fill and the cache; an unclear answer is no', () => {
