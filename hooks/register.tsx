@@ -1582,8 +1582,23 @@ async function compactWindowFor($: EngineInterface, modelWindow: number): Promis
   return compactWindow.at
 }
 
+/** The app's own reading of the prompt cache (Claude Code 2.1.333 and later): when it expires, counted from the last
+ * request or keep-alive, and how long it lives. It moves the countdown once this copy has seen a response; before that
+ * (a reload, a resume) and after a compaction, the countdown keeps its own reading, as does /effortless cold. */
+async function takePromptCache($: EngineInterface, told: unknown) {
+  const c = told as { expiresAt?: unknown; ttl?: unknown } | undefined
+  if (!c || cacheExpires === 0 || coldForced || typeof c.expiresAt !== 'number' || !Number.isFinite(c.expiresAt)) return
+  if (c.ttl === '5m' || c.ttl === '1h') cacheTtl = c.ttl
+  if (c.expiresAt === cacheExpires) return
+  cacheExpires = c.expiresAt
+  await rememberCache($)
+  await showCache($)
+}
+
 async function checkSwamp($: EngineInterface) {
-  const { context, rateLimits } = await $.session.usage()
+  const usage = await $.session.usage()
+  const { context, rateLimits } = usage
+  await takePromptCache($, (usage as { promptCache?: unknown }).promptCache)
   const preview = await previewPercent($)
   const modelWindow = context.window || (preview !== undefined ? 200_000 : 0)
   const share = contextShare(context.tokens ?? 0, modelWindow, await compactWindowFor($, modelWindow))

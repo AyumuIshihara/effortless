@@ -886,6 +886,37 @@ describe('cache countdown', () => {
     expect(mostlyCached({ input_tokens: 90000, cache_read_input_tokens: 10 })).toBe(false)
   })
 
+  test("the app's own reading of the cache (promptCache) moves the countdown once a response was seen", async ($, on) => {
+    engine(on)
+    const mocked = mock.clock(on)
+    answer(on, { ephemeral_1h_input_tokens: 500, ephemeral_5m_input_tokens: 0 })
+    // The app says the cache lives 5 minutes from its last request, 2 minutes in: a shorter life than the mod's guess.
+    let told: Record<string, unknown> | undefined
+    on('session.usage', () => ({ value: { context: { tokens: 10_000, window: 1_000_000, percent: 1 }, ...(told ? { promptCache: told } : {}) } }) as never)
+    await start($, on)
+    const footer = await $.ui.mount(FOOTER)
+    await step($)
+    expect(await drawn(footer)).toContain(shows('59m'))
+    told = { isWarm: true, expiresAt: mocked.now() + 3 * 60_000, ttl: '5m' }
+    await mocked.advance(16_000)
+    // 2 minutes 44 seconds left, drawn as the minutes started, as 60 minutes left reads 59m.
+    expect(await drawn(footer)).toContain(shows('2m'))
+    await mocked.advance(3 * 60_000)
+    expect(await drawn(footer)).toContain(shows('❄ Cold'))
+    await footer.unmount()
+  })
+
+  test('before the first response the countdown stays blank, whatever the app says of the cache', async ($, on) => {
+    engine(on)
+    const mocked = mock.clock(on)
+    on('session.usage', () => ({ value: { context: { tokens: 10_000, window: 1_000_000, percent: 1 }, promptCache: { isWarm: true, expiresAt: 40 * 60_000, ttl: '1h' } } }) as never)
+    await start($, on)
+    const footer = await $.ui.mount(FOOTER)
+    await mocked.advance(16_000)
+    expect(await drawn(footer)).not.toMatch(/"children":\["\d+m"\]/)
+    await footer.unmount()
+  })
+
   test('nothing before the first response; then it counts down with no further response, turns amber, goes cold', LONG, async ($, on) => {
     engine(on)
     const mocked = mock.clock(on)
