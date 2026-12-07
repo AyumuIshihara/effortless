@@ -61,6 +61,8 @@ export type SettingsDraft = {
   compactWith?: string
   /** advised (the slot is Compact until Haiku advises a handoff) or always (the slot is the Handoff button). */
   handoffButton?: string
+  /** off, or 40 to 80: the share of the compaction window from which an idle chat gets a handoff written, to clear and carry on when pressed. */
+  autoHandoff?: string
   /** on: a prompt the judge calls simple runs on a cheaper model than the chat's; off: always the chat's model. */
   modelAuto?: string
   /** on: each subagent gets an effort picked by the judge before it starts; off: it runs at the chat's effort. */
@@ -178,6 +180,8 @@ declare module 'claude-code' {
       swampHiddenAt: number | null
       /** Why Haiku thinks a handoff would suit now, shown with Handoff lit; null when it has no advice. */
       handoffAdvice: string | null
+      /** An auto handoff about to begin: the context share it starts at and when its countdown ends (ms), or null. */
+      autoHandoffAsk: { percent: number; until: number } | null
       /** The first-run setup is not done yet. */
       setupPending: boolean
       /** Where a handoff is: null idle, writing, or clearing and resending. */

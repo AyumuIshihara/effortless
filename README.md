@@ -111,7 +111,7 @@ same folder as that chat, the new version loads in a new chat instead, and the c
 Settings → Effort sets the range Auto picks within: **Min** and **Max** for every model, and **Fable/Mythos max**, a Max for
 Fable and Mythos alone (**same as Max** by default; Mythos 5.2 is the same model as Fable 5.2, so one setting covers both). As with Max, a higher Min wins, except for a subagent whose effort Auto judges on its own (Helpers on), where Max wins as it always has. A level you name in the prompt ("max effort") runs past both.
 
-Prefer it quiet? Settings → Customize has a **Minimal** look with no bar. It also sets the **Appearance** (match Claude Code, dark or light) and the **Theme** (violet, Claude orange or cherry blossom).
+Prefer it quiet? Settings → Customize has a **Minimal** look with no bar: the effort, Auto, ⚙, **⇥** (Handoff) and the cache countdown sit in the footer under the prompt. When Haiku says a fresh chat would pay off, ⇥ is no longer dim and reads **⇥ Handoff**, and the handoff bar it opens says why. It also sets the **Appearance** (match Claude Code, dark or light) and the **Theme** (violet, Claude orange or cherry blossom).
 
 ### When a chat gets heavy
 
@@ -128,6 +128,18 @@ written, and so is any handoff whose chat you leave (`/clear`, `/resume`) before
 a turn (Full, or Quick when the fork writes nothing) is not cleared by itself: a band shows the start of what was
 written, and the chat is cleared only when you press its button (or run `/effortless handoff go`). A turn begun while
 it waits calls it off. The bars, Compact and the handoff advice wait for subagents too.
+
+A handoff tells the next chat to check dated facts and git before it uses them, and lists what was skipped and what
+waits on you as "needs user", never as a step to run.
+
+**Auto handoff** (Settings → Handoff, off by default) writes a handoff by itself once a chat's context reaches the
+share you set (40% to 80% of the compaction window) and it has sat idle for 3 minutes: no answer running, no subagent
+at work, nothing typed in the prompt box and no bar open. A band counts down 10 seconds with **Not now** (⇥ opens the
+handoff bar instead); then a Quick handoff is written (by Haiku if the cache has gone cold), and waits on the ready band. It
+never clears the chat by itself: press **Clear & carry on** when you are back, or ✕, or just send a message, which
+sets it aside. Commands still running in the background are not checked when you press, as with any handoff. **Not
+now**, ⇥, a handoff written and `/effortless handoff off` keep that chat quiet until its context grows 10 points; so
+do three that could not be written. The automatic compaction still runs if the chat reaches it first.
 
 <p align="center"><img src="docs/readme/handoff.png" alt="The Handoff bar with Quick and Full" width="100%"></p>
 
@@ -271,8 +283,8 @@ Tested on Claude Code 2.1.285 (stable), 2.1.286 and 2.1.288 at 80 and 120 column
 | `/effortless setup` | runs the setup again |
 | `/effortless auto` | Auto on or off |
 | `/effortless handoff` / `handoff full` | hands off without the bar, with your last choice of what follows |
-| `/effortless handoff go` | clears the chat and sends a handoff written as a turn, as its band's button does |
-| `/effortless handoff off` | calls off a handoff that has not cleared the chat yet |
+| `/effortless handoff go` | clears the chat and sends a handoff waiting on its band (written as a turn, or by an auto handoff), as the band's button does |
+| `/effortless handoff off` | calls off a handoff that has not cleared the chat yet; with auto handoff on, also holds this chat off |
 | `/effortless stats` | what the prompts Auto steered cost this session, per effort, and what the judge took |
 | `/effortless cold`, `swamp`, `hot`, `down` | shows that bar now, to try it |
 | `/effortless bench` | scores each judge you have on the labelled prompts in [`bench/judge-cases.json`](bench/judge-cases.json) |
