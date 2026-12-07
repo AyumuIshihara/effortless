@@ -122,7 +122,7 @@ When the cache has gone cold on a big chat, the bar turns to ice with **Compact*
 **Handoff** writes a summary of the chat and carries on in a clean one. **Quick** takes a few seconds; **Full** checks
 git and saves `HANDOFF.md` (or runs your own skill). Then clear and carry on, clear and wait, or keep the chat and copy.
 A handoff asked for while Claude is still answering, or that would clear the chat while a subagent works in the
-background, waits for them; press Handoff again to call it off. The bars and the handoff advice wait for subagents too.
+background, waits for them; press Handoff again (or run `/effortless handoff off`) to call it off. The bars and the handoff advice wait for subagents too.
 
 <p align="center"><img src="docs/readme/handoff.png" alt="The Handoff bar with Quick and Full" width="100%"></p>
 
@@ -134,8 +134,7 @@ The bar also warns when a chat is getting swamped (each message re-reads a lot o
 limit passes 80% (with a Save mode that caps effort at Medium), and when your judge stops answering.
 
 How full a chat is counts against the window it compacts at, as `/context` counts it: a 1M chat that compacts near
-400k is 70% full at 280k. "Big" for the cold bar is 400k tokens, or half the compaction window when the chat compacts
-sooner.
+400k is 70% full at 280k. "Big" for the cold bar is 400k tokens, or half the compaction window when that is less.
 
 ### Settings
 

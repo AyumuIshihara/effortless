@@ -1079,14 +1079,13 @@ async function modelIs($: EngineInterface, id: string) {
   // and a model turned down earlier may be suggested again.
   engineEffort = undefined
   declined = null
-  const current = await read($, pick)
-  if (current && current.model !== key) {
-    // Only the model is stamped on: still the pick kept from the last chat, so the app's effort may still win over it
-    // at the first request (see takesApp).
-    const carried = pickCarried
-    await choose($, { ...current, model: key })
-    pickCarried = carried
-  }
+  // Another model may compact at another size: its window is read afresh.
+  compactWindow = undefined
+  // Only the model is stamped on, past choose: still the pick kept from the last chat, so the app's effort may still
+  // win over it at the first request (see takesApp). Stamped on the pick as it is when written, not as read before.
+  let stamped = null as Pick | null
+  await update($, pick, p => (p && p.model !== key ? (stamped = { ...p, model: key }) : p))
+  if (stamped) await $.store.set('pick', stamped).catch(() => undefined)
   if ((await read($, suggestion)) === key) await update($, suggestion, () => null)
 }
 
@@ -1299,8 +1298,10 @@ async function toggleSave($: EngineInterface): Promise<string> {
  * that compacts sooner (a 1M model near 400k) never gets that far, so there it is half the window it compacts at. */
 const COLD_MIN_TOKENS = 400_000
 function coldMinTokens(): number {
-  const at = compactWindow?.at
-  return at !== undefined && at < compactWindow!.modelWindow ? Math.min(COLD_MIN_TOKENS, Math.floor(at / 2)) : COLD_MIN_TOKENS
+  // Only the window read for the model the last usage reading was for.
+  const held = compactWindow && compactWindow.modelWindow === lastModelWindow ? compactWindow : undefined
+  const at = held?.at
+  return held && at !== undefined && at < held.modelWindow ? Math.min(COLD_MIN_TOKENS, Math.floor(at / 2)) : COLD_MIN_TOKENS
 }
 
 /** The context's tokens when the cold band is worth showing: the cache is cold, the band not closed, and the chat big
@@ -1370,8 +1371,14 @@ async function restoreCache($: EngineInterface) {
     $.clock.after(0, () =>
       void (async () => {
         if (cacheExpires !== 0 || coldForced || (await read($, cacheLeft)) !== 0) return
-        await update($, cacheLeft, () => null)
-        $.ui.invalidate('ui.render')
+        // Checked again as it is written: a response or /effortless cold may have come in during the read.
+        let cleared = false
+        await update($, cacheLeft, left => {
+          if (left !== 0 || cacheExpires !== 0 || coldForced) return left
+          cleared = true
+          return null
+        })
+        if (cleared) $.ui.invalidate('ui.render')
       })().catch(() => undefined),
     )
     return
@@ -1516,6 +1523,9 @@ const TURN_STALE_MS = 10 * 60_000
 function turnBusy(): boolean {
   return turnBusyAt !== undefined && Date.now() - turnBusyAt < TURN_STALE_MS
 }
+/** A turn has begun and not been seen to end, however long ago: a handoff that clears the chat waits on this, not on
+ * turnBusy, as a long tool run sends no request for minutes. */
+const turnOpen = () => turnBusyAt !== undefined
 async function setTurnBusy($: EngineInterface, busy: boolean) {
   const was = turnBusyAt !== undefined
   turnBusyAt = busy ? Date.now() : undefined
@@ -1526,9 +1536,16 @@ async function setTurnBusy($: EngineInterface, busy: boolean) {
 // it: Compact or Handoff offered then, and a handoff clearing the chat under it, would leave it nowhere to report to.
 let agentsLive = 0
 const LIVE_AGENT = new Set(['pending', 'running', 'waiting'])
+// The reads asked for and the newest taken: the second's poll and a waiting handoff each read, and an older answer that
+// comes back after a newer one is not taken. (Not one shared read: a read that never answers would hold every later one.)
+let agentsAsked = 0
+let agentsTaken = 0
 async function checkAgentsLive($: EngineInterface): Promise<number> {
-  // A list that cannot be read holds nothing back: as if none were at work.
-  const agents = await $.agent.list().catch(() => [])
+  const asked = ++agentsAsked
+  // A list that cannot be read keeps the count last read: subagents seen at work are not taken as done.
+  const agents = await $.agent.list().catch(() => undefined)
+  if (!Array.isArray(agents) || asked < agentsTaken) return agentsLive
+  agentsTaken = asked
   const live = agents.filter(a => LIVE_AGENT.has(a.status)).length
   if (live !== agentsLive) {
     agentsLive = live
@@ -1569,42 +1586,81 @@ async function compactWindowFor($: EngineInterface, modelWindow: number): Promis
   if (!modelWindow) return undefined
   const held = compactWindow?.modelWindow === modelWindow ? compactWindow : undefined
   if (held && (held.at !== undefined || Date.now() - held.askedAt < COMPACT_WINDOW_RETRY_MS)) return held.at
-  compactWindow = { modelWindow, at: held?.at, askedAt: Date.now() }
+  const asking: NonNullable<typeof compactWindow> = { modelWindow, at: held?.at, askedAt: Date.now() }
+  compactWindow = asking
   const told = await $.session.usage({ breakdown: 'summary' }).then(
-    u => u.context.breakdown,
+    u => u?.context?.breakdown,
     () => undefined,
   )
   const raw = told?.rawMaxTokens
-  if (typeof raw === 'number' && raw > 0) {
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || !(raw > 0)) return asking.at
+  // Kept only if nothing asked again meanwhile (another model, a new chat): this answer is for this ask alone.
+  if (compactWindow === asking) {
     compactWindow = { modelWindow, at: raw, askedAt: Date.now() }
+    // A usage check made while this was read (two at a start) counted without it: count again, and draw again, as the
+    // window may change the share and whether the cold band shows.
+    if (asking.at !== raw) {
+      void checkSwamp($).catch(() => undefined)
+      $.ui.invalidate('ui.render')
+    }
     void proof($, `compaction window ${raw} of ${modelWindow} (${told?.autocompactSource ?? '?'})`)
   }
-  return compactWindow.at
+  return raw
 }
+
+// The countdown runs from a response this copy saw (not one read back after a reload or a resume), and since then no
+// compaction or /effortless cold: only then is the app's reading taken.
+let cacheFromResponse = false
+// The last main reply ran on the chat's own model (not routed to a cheaper one).
+let lastReplyOnChatModel = true
+// Moves on whenever the countdown is set here; a reading asked for before that belongs to the time before, and is dropped.
+let cacheGen = 0
+// The newest usage reading asked for, and the newest whose cache and whose context were taken: an older one that
+// comes back later is dropped.
+let usageAsked = 0
+let usageTaken = 0
+let contextTaken = 0
+// The model's window of the newest usage reading taken (the cold band's minimum goes by its compaction window).
+let lastModelWindow = 0
 
 /** The app's own reading of the prompt cache (Claude Code 2.1.333 and later): when it expires, counted from the last
  * request or keep-alive, and how long it lives. It moves the countdown once this copy has seen a response; before that
  * (a reload, a resume) and after a compaction, the countdown keeps its own reading, as does /effortless cold. */
-async function takePromptCache($: EngineInterface, told: unknown) {
+async function takePromptCache($: EngineInterface, told: unknown, gen: number, asked: number) {
   const c = told as { expiresAt?: unknown; ttl?: unknown } | undefined
-  if (!c || cacheExpires === 0 || coldForced || typeof c.expiresAt !== 'number' || !Number.isFinite(c.expiresAt)) return
-  if (c.ttl === '5m' || c.ttl === '1h') cacheTtl = c.ttl
-  if (c.expiresAt === cacheExpires) return
+  if (!c || !cacheFromResponse || !lastReplyOnChatModel || coldForced || gen !== cacheGen || asked < usageTaken) return
+  // An expiry of 0 or less says nothing usable; isWarm is not read, as an expiry past already shows the cache cold.
+  if (typeof c.expiresAt !== 'number' || !Number.isFinite(c.expiresAt) || c.expiresAt <= 0) return
+  usageTaken = asked
+  const ttl = c.ttl === '5m' || c.ttl === '1h' ? c.ttl : cacheTtl
+  if (c.expiresAt === cacheExpires && ttl === cacheTtl) return
+  cacheTtl = ttl
   cacheExpires = c.expiresAt
+  // The band's countdown is redrawn for the new time, not only when its minute changes.
+  clockMinute = -1
   await rememberCache($)
   await showCache($)
+  $.ui.invalidate('ui.render')
 }
 
 async function checkSwamp($: EngineInterface) {
+  const gen = cacheGen
+  const asked = ++usageAsked
   const usage = await $.session.usage()
   const { context, rateLimits } = usage
-  await takePromptCache($, (usage as { promptCache?: unknown }).promptCache)
+  // The app's reading of the cache is extra: should it fail, the context and the limits are still read.
+  await takePromptCache($, (usage as { promptCache?: unknown }).promptCache, gen, asked).catch(() => undefined)
   const preview = await previewPercent($)
   const modelWindow = context.window || (preview !== undefined ? 200_000 : 0)
-  const share = contextShare(context.tokens ?? 0, modelWindow, await compactWindowFor($, modelWindow))
+  const compactAt = await compactWindowFor($, modelWindow).catch(() => undefined)
+  if (asked < contextTaken) return
+  contextTaken = asked
+  lastModelWindow = modelWindow
+  const share = contextShare(context.tokens ?? 0, modelWindow, compactAt)
   const tokens = preview === undefined ? (context.tokens ?? 0) : Math.round((share.window * preview) / 100)
-  // Before the first response the app has no tokens: its own percent, if any, stands in.
-  const percent = preview ?? (context.tokens ? share.percent : (context.percent ?? 0))
+  // Before the first response the app has no tokens, and without a window none can be counted: the app's own
+  // percent, if any, stands in.
+  const percent = preview ?? (context.tokens && share.window ? share.percent : (context.percent ?? 0))
   const wasStep = handoffGlowStep(lastContext?.percent ?? 0)
   lastContext = { tokens, window: share.window, percent }
   // The Handoff button turns white and glows harder with the context: redraw the band when it crosses a step.
@@ -1680,6 +1736,8 @@ async function cacheTouched($: EngineInterface, usage: unknown) {
     void proof($, `cache lifetime ${ttl}`)
   }
   cacheExpires = now + CACHE_TTL[cacheTtl]
+  cacheFromResponse = true
+  cacheGen++
   await rememberCache($)
   if (await read($, isColdHidden)) await update($, isColdHidden, () => false)
   await showCache($)
@@ -1701,6 +1759,8 @@ async function compactCold($: EngineInterface, note = '') {
     // A note goes after /compact as the app's own instructions for the summary.
     await $.command.run({ command: 'compact', args: note.trim() })
     cacheExpires = 0
+    cacheFromResponse = false
+    cacheGen++
     await rememberCache($)
     await update($, cacheLeft, () => null)
     compacted = true
@@ -1781,11 +1841,16 @@ let handoffQueued = false
 let handoffFull = false
 // What follows this handoff once it is written (HandoffAfter).
 let handoffThen: HandoffAfter = 'continue'
-// The toast that a handoff waits for subagents was shown: once per wait.
-let handoffWaitSaid = false
+// What the handoff was last said to wait for (the answer, or subagents): each said once per wait.
+let handoffWaitSaid: '' | 'turn' | 'agents' = ''
+// The handoff's own turn was sent (Full, or Quick written as a turn): only that turn's answer is the handoff.
+let handoffTurnAsked = false
+// Which handoff this is: a start or a call-off moves it on, so a check begun for one handoff never acts on the next.
+let handoffGen = 0
 
 async function startHandoff($: EngineInterface, full = false, after: HandoffAfter = config.handoffAfter) {
   if ((await read($, handoffStage)) !== null) return
+  handoffGen++
   await update($, handoffStage, () => 'writing')
   handoffFull = full
   handoffThen = after
@@ -1801,21 +1866,25 @@ async function lastHandoffChoice($: EngineInterface): Promise<HandoffChoice> {
   return { kind, after }
 }
 
-/** Opens the handoff bar above the prompt: the footer's ⇥ and the swamp band's Handoff. */
+/** Calls off a handoff not begun yet (it waits for a turn or a subagent). One being written or cleared runs on. */
+async function callOffHandoff($: EngineInterface): Promise<boolean> {
+  if ((await read($, handoffStage)) !== 'writing' || handoffDriving || !(handoffQueued || handoffText !== undefined)) return false
+  handoffGen++
+  handoffQueued = false
+  handoffText = undefined
+  handoffWaitSaid = ''
+  await update($, handoffStage, () => null)
+  await update($, handoffCard, () => null)
+  $.ui.toast('effortless: handoff called off')
+  $.ui.invalidate('ui.render')
+  return true
+}
+
+/** Opens the handoff bar above the prompt: the footer's ⇥ and the swamp band's Handoff. Pressed again while a handoff
+ * waits, it calls that handoff off. */
 async function openHandoffBar($: EngineInterface) {
+  if (await callOffHandoff($)) return
   const stage = await read($, handoffStage)
-  // A handoff not begun yet (it waits for a turn or a subagent) is called off by pressing Handoff again. One being
-  // written or cleared runs on.
-  if (stage === 'writing' && !handoffDriving && (handoffQueued || handoffText !== undefined)) {
-    handoffQueued = false
-    handoffText = undefined
-    handoffWaitSaid = false
-    await update($, handoffStage, () => null)
-    await update($, handoffCard, () => null)
-    $.ui.toast('effortless: handoff called off')
-    $.ui.invalidate('ui.render')
-    return
-  }
   if (stage !== null) return
   const choice = await lastHandoffChoice($)
   await update($, handoffPick, () => choice)
@@ -1836,6 +1905,11 @@ function goPillSvg(): string {
 }
 /** Compact pressed: on desktop a bar asks for an optional note first; the terminal compacts at once. */
 async function openCompact($: EngineInterface, e: { surface: string }) {
+  // A compact under a subagent at work would take the chat it reports to from under it.
+  if ((await checkAgentsLive($)) > 0) {
+    $.ui.toast('effortless: a subagent is still at work. Compact once it is done.')
+    return
+  }
   if (e.surface === 'terminal') return compactCold($)
   compactNote = ''
   compactOpenedAt = await $.clock.now()
@@ -1888,6 +1962,7 @@ async function writeHandoff($: EngineInterface) {
   try {
     if (handoffFull) {
       // The person's skill, or the built-in full prompt as a turn: either way its reply is the handoff.
+      handoffTurnAsked = true
       if (config.handoffSkill) await $.command.run({ command: config.handoffSkill, args: '' })
       else await $.prompt.submit({ text: HANDOFF_FULL_PROMPT })
       return
@@ -1918,31 +1993,48 @@ async function writeHandoff($: EngineInterface) {
     }
     // Nothing to fork (no reply yet) or the fork failed: write it as a turn, as before, and say why.
     if (!outcome.startsWith('nothing-to-fork')) $.ui.toast(`effortless: the fork wrote no handoff (${outcome}); writing it as a turn`)
+    handoffTurnAsked = true
     await $.prompt.submit({ text: HANDOFF_PROMPT })
   } catch (error) {
+    handoffTurnAsked = false
     await update($, handoffStage, () => null)
     $.ui.toast(`effortless: handoff failed: ${(error instanceof Error ? error.message : String(error)).slice(0, 140)}`)
   }
 }
 
+/** Whether the handoff must wait for now. One asked for while a turn runs waits for it: that turn's answer is not the
+ * handoff (see turn.complete). One that clears the chat also waits for the turn and for the subagents still at work,
+ * so the clear cuts nothing off and they have a chat to report to. True too when the handoff changed meanwhile. */
+async function handoffWaits($: EngineInterface, gen: number, clears: boolean): Promise<boolean> {
+  if ((handoffQueued || clears) && turnOpen()) {
+    if (handoffWaitSaid !== 'turn') {
+      handoffWaitSaid = 'turn'
+      $.ui.toast('effortless: the handoff waits for the answer to end. Press Handoff again, or run /effortless handoff off, to call it off.')
+    }
+    return true
+  }
+  if (!clears) return false
+  const live = await checkAgentsLive($)
+  if (gen !== handoffGen) return true
+  if (live === 0) return false
+  if (handoffWaitSaid !== 'agents') {
+    handoffWaitSaid = 'agents'
+    $.ui.toast(`effortless: the handoff waits for ${live} subagent${live === 1 ? '' : 's'} to finish. Press Handoff again, or run /effortless handoff off, to call it off.`)
+  }
+  return true
+}
+
 /** Clears the chat and sends the written handoff into it. Runs from the session's timer, when nothing waits on it. */
 export async function finishHandoff($: EngineInterface) {
-  // A handoff asked for while a turn runs waits for it: that turn's answer is not the handoff (see turn.complete).
-  if (handoffQueued && turnBusy()) return
-  // One that clears the chat also waits for the subagents still at work, so they have a chat to report to.
-  if ((handoffQueued || handoffText !== undefined) && !handoffDriving && handoffThen !== 'copy') {
-    const live = await checkAgentsLive($)
-    if (live > 0) {
-      if (!handoffWaitSaid) {
-        handoffWaitSaid = true
-        $.ui.toast(`effortless: the handoff waits for ${live} subagent${live === 1 ? '' : 's'} to finish. Press Handoff again to call it off.`)
-      }
-      return
-    }
-  }
-  handoffWaitSaid = false
+  if (handoffDriving || !(handoffQueued || handoffText !== undefined)) return
+  const gen = handoffGen
+  const clears = handoffThen !== 'copy'
+  if (await handoffWaits($, gen, clears)) return
+  handoffWaitSaid = ''
   await writeHandoff($)
-  if (handoffText === undefined || handoffDriving) return
+  if (gen !== handoffGen || handoffText === undefined || handoffDriving) return
+  // Writing took seconds (a fork, Haiku): a turn or a subagent begun meanwhile is waited for too.
+  if (clears && (await handoffWaits($, gen, clears))) return
   handoffDriving = true
   const text = handoffText
   handoffText = undefined
@@ -2496,7 +2588,7 @@ function hoverTips(v: Snap): { effort: string; cache: string } {
         ]
           .filter(Boolean)
           .join(' · ')
-  const ctx = lastContext && lastContext.window ? ` · Context ${lastContext.percent}% · ${kTokens(lastContext.tokens)}/${kTokens(lastContext.window)}` : ''
+  const ctx = lastContext && lastContext.window ? ` · Context ${Math.round(lastContext.percent)}% · ${kTokens(lastContext.tokens)}/${kTokens(lastContext.window)}` : ''
   const cacheTip =
     v.cacheNow === 0
       ? `Prompt cache cold: the next message reads the whole chat again at full price. Compact first to save.${ctx}`
@@ -3198,6 +3290,8 @@ function startTimers($: EngineInterface, from: 'start' | 'draw') {
   timersFrom = from
   $.clock.every(UPDATE_CHECK_MS, () => void checkUpdate($).catch(() => undefined))
   // The cache countdown's clock. A timer started inside a request ends with that request, so it lives here.
+  // The usage first, then the minutes: the app's reading of the cache may move the expiry, and the minutes shown from
+  // the one before would flash a wrong figure (or Cold) for a moment.
   $.clock.every(CACHE_TICK_MS, () => void showCache($).catch(() => undefined))
   $.clock.every(CACHE_TICK_MS, () => void checkSwamp($).catch(() => undefined))
   // Read the usage at once too, so the context ring is there from the start rather than a tick later.
@@ -4631,6 +4725,7 @@ export const register: Register = (on, options) => {
       lastResponseAt = now - r.seconds_since_last_response * 1000
       const left = lastResponseAt + CACHE_TTL[cacheTtl]
       cacheExpires = r.prompt_cache_likely_expired || left <= now ? now - 1 : left
+      cacheGen++
       await rememberCache($)
       await checkSwamp($).catch(() => undefined)
       await showCache($).catch(() => undefined)
@@ -4644,9 +4739,17 @@ export const register: Register = (on, options) => {
 
   // The handoff turn ended: keep its text; the session's timer clears the chat and sends it.
   on('turn.complete', async ($, e, next) => {
-    const result = await next(e)
+    // Taken at once, before anything here waits: the handoff's own turn ended, and only its answer is the handoff.
+    const handoffTurn = !e.agentId && handoffTurnAsked
+    if (handoffTurn) handoffTurnAsked = false
+    let result: Awaited<ReturnType<typeof next>>
+    try {
+      result = await next(e)
+    } finally {
+      // The turn is over even when a hook after this one failed: a handoff must not wait on it for good.
+      if (!e.agentId) await setTurnBusy($, false)
+    }
     if (e.agentId) await agentEnded($, e.agentId, e.reason)
-    if (!e.agentId) await setTurnBusy($, false)
     // A lower verdict for a message typed during the turn takes over now, if Auto is still on.
     if (!e.agentId && heldPick) {
       const held = heldPick
@@ -4660,8 +4763,8 @@ export const register: Register = (on, options) => {
     if (!e.agentId) {
       await update($, handoffCard, card => (!card || cardRunning(card.kind) ? card : card.seen ? null : { ...card, seen: true }))
     }
-    // A handoff still waiting to be sent (asked for during this turn): this turn's answer is not it.
-    if (!e.agentId && !handoffQueued && (await read($, handoffStage)) === 'writing') {
+    // Any other turn's answer (one the handoff waited for, or one ended while a written handoff waits) is not it.
+    if (handoffTurn && (await read($, handoffStage)) === 'writing') {
       if (e.reason === 'answer' && e.answer.trim()) handoffText = e.answer
       else {
         await update($, handoffStage, () => null)
@@ -4752,6 +4855,9 @@ export const register: Register = (on, options) => {
       return { text: 'The swamp band is showing now (a test). It goes away at the next check unless the chat really is swamped.' }
     }
     if (arg === 'save') return { text: await toggleSave($) }
+    if (arg === 'handoff off') {
+      return { text: (await callOffHandoff($)) ? 'The handoff is called off.' : 'No handoff is waiting to be called off.' }
+    }
     if (arg === 'handoff' || arg === 'handoff full') {
       const full = arg === 'handoff full'
       const { after } = await lastHandoffChoice($)
@@ -4817,6 +4923,8 @@ Saved to ${out}.md and .json` }
     if (arg === 'cold') {
       coldForced = true
       cacheExpires = await $.clock.now()
+      cacheFromResponse = false
+      cacheGen++
       await update($, cacheLeft, () => 0)
       $.ui.invalidate('ui.render')
       return { text: 'The cache shows as cold now (a test). Compact is in the footer. The next response restarts the countdown.' }
@@ -5002,6 +5110,8 @@ Saved to ${out}.md and .json` }
       if (e.agentId === undefined && answer?.usage) markWarm(request.model, answer.usage, await $.clock.now().catch(() => Date.now()))
       // A prompt run on a cheaper model leaves the chat's own cache as it was: only the chat's model restarts the countdown.
       if (e.agentId === undefined && answer?.usage && request.model === e.model) await cacheTouched($, answer.usage).catch(() => undefined)
+      // The app's reading of the cache counts from its last request: after one on a cheaper model, it is not the chat's.
+      if (e.agentId === undefined && answer?.usage) lastReplyOnChatModel = request.model === e.model
       if (e.agentId === undefined && answer?.usage) turnCost += weighted(answer.usage)
       if (e.agentId !== undefined && answer?.usage) await agentCost($, e.agentId, weighted(answer.usage)).catch(() => undefined)
       return answer
@@ -6213,7 +6323,7 @@ Saved to ${out}.md and .json` }
       if (e.surface === 'terminal')
         return terminalBand($, e, {
           key: 'swamp', kind: 'swamp', color: BOG, bg: BOG_BG, edge: BOG_EDGE, title: 'Chat is getting swamped',
-          detail: `${Math.round(swampTokens / 1000)}k tokens${lastContext && lastContext.window ? ` (${lastContext.percent}% of context)` : ''} re-read every message.`,
+          detail: `${Math.round(swampTokens / 1000)}k tokens${lastContext && lastContext.window ? ` (${Math.round(lastContext.percent)}% of context)` : ''} re-read every message.`,
           buttons: [
             <Button key="swamp-compact" variant="primary" label="Compact" onPress={() => openCompact($, e)} />,
             <Button key="swamp-handoff" label={handing ? 'Handing off…' : 'Handoff'} onPress={() => openHandoffBar($)} />,
@@ -6245,8 +6355,8 @@ Saved to ${out}.md and .json` }
           {/* How full the context is, as a ring and a figure: the tokens alone do not say how close the limit is. */}
           {lastContext && lastContext.window ? (
             <Box key="swamp-ring" flexShrink={0} flexDirection="row" gap={1} alignItems="center">
-              <Svg source={ringSvg(lastContext.percent, BOG)} alt={`${lastContext.percent}% of context`} width={16} height={16} />
-              <Text color={BOG}>{`${lastContext.percent}%`}</Text>
+              <Svg source={ringSvg(lastContext.percent, BOG)} alt={`${Math.round(lastContext.percent)}% of context`} width={16} height={16} />
+              <Text color={BOG}>{`${Math.round(lastContext.percent)}%`}</Text>
             </Box>
           ) : null}
           <Text wrap="truncate">
@@ -6319,15 +6429,21 @@ Saved to ${out}.md and .json` }
     })(pass)
     if (handedOn) return own
     if (own === null || own === undefined) return nextBeneath(e)
-    // A failure beneath leaves the band as it is.
-    const below = await nextBeneath(e).catch(() => null)
-    if (below === null || below === undefined) return own
-    const { Box } = $.ui.resolve(e)
-    return (
-      <Box key="effortless-stack" flexDirection="column">
-        {own}
-        {below}
-      </Box>
-    )
+    // A failure beneath, thrown or refused, leaves the band as it is; so does one in putting the two together.
+    try {
+      const below = await Promise.resolve()
+        .then(() => nextBeneath(e))
+        .catch(() => null)
+      if (below === null || below === undefined) return own
+      const { Box } = $.ui.resolve(e)
+      return (
+        <Box key="effortless-stack" flexDirection="column">
+          {own}
+          {below}
+        </Box>
+      )
+    } catch {
+      return own
+    }
   })
 }

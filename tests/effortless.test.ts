@@ -909,11 +909,11 @@ describe('cache countdown', () => {
   test('before the first response the countdown stays blank, whatever the app says of the cache', async ($, on) => {
     engine(on)
     const mocked = mock.clock(on)
-    on('session.usage', () => ({ value: { context: { tokens: 10_000, window: 1_000_000, percent: 1 }, promptCache: { isWarm: true, expiresAt: 40 * 60_000, ttl: '1h' } } }) as never)
+    on('session.usage', () => ({ value: { context: { tokens: 10_000, window: 1_000_000, percent: 1 }, promptCache: { isWarm: true, expiresAt: mocked.now() + 40 * 60_000, ttl: '1h' } } }) as never)
     await start($, on)
     const footer = await $.ui.mount(FOOTER)
     await mocked.advance(16_000)
-    expect(await drawn(footer)).not.toMatch(/"children":\["\d+m"\]/)
+    expect(await drawn(footer)).not.toMatch(/"children":\["(\d+m|<1m|❄ Cold)"\]/)
     await footer.unmount()
   })
 
@@ -2311,14 +2311,67 @@ describe('handoff', () => {
 
   test('Keep chat & copy does not wait for a subagent: it clears nothing', async ($, on) => {
     oneAgent(on)
-    const { forked } = handoffEngine(on)
-    on('ui.copy', () => ({ value: { isCopied: true } }) as never)
+    const { forked, ran } = handoffEngine(on)
+    const copied: string[] = []
+    on('ui.copy', (_$, e) => {
+      copied.push(String((e as { text?: string }).text))
+      return { value: { isCopied: true } } as never
+    })
     const mocked = mock.clock(on)
     await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
     const footer = await $.ui.mount(FOOTER)
     await handOff($, footer, ['handoff-quick'], 'copy')
     await mocked.advance(2500)
     expect(forked).toEqual([HANDOFF_PROMPT])
+    expect(copied.some(t => t.includes('Goal: quick.'))).toBe(true)
+    expect(ran).not.toContain('clear')
+    await footer.unmount()
+  })
+
+  test('subagents seen at work and then a list that cannot be read: the handoff still waits', async ($, on) => {
+    const agent = { status: 'running', fails: false }
+    on('agent.list', () => {
+      if (agent.fails) throw new Error('no agents here')
+      return { value: [{ id: 'bg1', description: 'review the diff', type: 'general-purpose', status: agent.status }] } as never
+    })
+    const { forked, ran } = handoffEngine(on)
+    const mocked = mock.clock(on)
+    await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
+    const footer = await $.ui.mount(FOOTER)
+    await handOff($, footer, ['handoff-quick'])
+    await mocked.advance(2500)
+    agent.fails = true
+    await mocked.advance(2500)
+    expect(forked).toEqual([])
+    expect(ran).not.toContain('clear')
+    await footer.unmount()
+  })
+
+  test('a written Full handoff waiting for a subagent: a turn ended meanwhile is not taken for it, nor cut off', async ($, on) => {
+    const agent = oneAgent(on)
+    agent.status = 'completed'
+    const { ran, submitted } = handoffEngine(on)
+    const mocked = mock.clock(on)
+    await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
+    const footer = await $.ui.mount(FOOTER)
+    await handOff($, footer, ['handoff-full'])
+    await mocked.advance(2500)
+    expect(submitted.some(t => t.includes('Rewrite HANDOFF.md'))).toBe(true)
+    // The handoff's own turn ends while a subagent has begun: written, it waits.
+    agent.status = 'running'
+    await $.turn.complete({ turnId: 't1', answer: 'Goal: the handoff.', durationMs: 1, isAborted: false, reason: 'answer' } as never)
+    await mocked.advance(2500)
+    expect(ran).not.toContain('clear')
+    // A turn begun now is waited for even once the subagent is done, and its answer is not the handoff.
+    await $.prompt.submit({ text: 'one more thing', wait: false, origin: { kind: 'composer' } })
+    agent.status = 'completed'
+    await mocked.advance(2500)
+    expect(ran).not.toContain('clear')
+    await $.turn.complete({ turnId: 't2', answer: 'Unrelated.', durationMs: 1, isAborted: false, reason: 'answer' } as never)
+    await mocked.advance(2500)
+    expect(ran).toContain('clear')
+    expect(submitted.at(-1)).toContain('Goal: the handoff.')
+    expect(submitted.at(-1)).not.toContain('Unrelated.')
     await footer.unmount()
   })
 
@@ -3346,7 +3399,8 @@ describe('switching parts off', () => {
     on('command.register', () => ({ value: undefined }) as never)
     engine(on)
     const mocked = mock.clock(on)
-    on('session.usage', () => ({ value: { context: { tokens: 600_000, window: 1_000_000, percent: 60 } } }) as never)
+    // Past the swamp band's 70%: switched off, it does not show.
+    on('session.usage', () => ({ value: { context: { tokens: 800_000, window: 1_000_000, percent: 80 } } }) as never)
     await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
     const guide = await $.ui.mount(DESK_BAND)
     await guide.press({ key: 'setup-close' })
@@ -4102,6 +4156,20 @@ describe('a chat opened again', () => {
     await guide.press({ key: 'setup-close' })
     await guide.unmount()
   }
+
+  test("a chat opened again keeps its own countdown till a response, whatever the app says of the cache", async ($, on) => {
+    engine(on)
+    const mocked = mock.clock(on)
+    on('session.usage', () => ({ value: { context: { tokens: 10_000, window: 1_000_000, percent: 1 }, promptCache: { isWarm: true, expiresAt: mocked.now() + 2 * 60_000, ttl: '5m' } } }) as never)
+    await start($, on)
+    await closeSetup($)
+    await $.classic.SessionStart({ source: 'resume', seconds_since_last_response: 60, prompt_cache_likely_expired: false } as never)
+    const footer = await $.ui.mount(FOOTER)
+    await mocked.advance(16_000)
+    const tree = await drawn(footer)
+    expect(tree).toMatch(/"children":\["5\dm"\]/)
+    await footer.unmount()
+  })
 
   test('two hours after its last response: the cache shows cold at once', async ($, on) => {
     engine(on)
