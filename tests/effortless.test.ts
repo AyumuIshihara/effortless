@@ -2230,6 +2230,16 @@ describe('handoff', () => {
     await bar.unmount()
   }
 
+  /** A main turn begins, as the app starts it after a submission. */
+  async function startTurn($: Engine, turnId: string, text = '') {
+    await $.turn.start({ text, turnId } as never)
+  }
+
+  /** The turn of a skill the mod ran with $.command.run: the mod hears only its start, not its submission. */
+  async function skillTurn($: Engine, name: string, turnId: string) {
+    await startTurn($, turnId, `/${name}`)
+  }
+
   function handoffEngine(on: On, said: { role: string; text: string }[] = []) {
     mock.store(on)
     mock.env(on, { EFFORTLESS_MODEL_UI: '1' })
@@ -2255,6 +2265,7 @@ describe('handoff', () => {
       return { text: e.text }
     })
     on('turn.complete', (_$, e) => ({ text: e.answer }))
+    on('turn.start', (_$, e) => ({ turnId: e.turnId }))
     return { forked, ran, submitted }
   }
 
@@ -2357,6 +2368,7 @@ describe('handoff', () => {
     await handOff($, footer, ['handoff-full'])
     await mocked.advance(2500)
     expect(submitted.some(t => t.includes('Rewrite HANDOFF.md'))).toBe(true)
+    await startTurn($, 't1', submitted.at(-1))
     // The handoff's own turn ends while a subagent has begun: written, it waits.
     agent.status = 'running'
     await $.turn.complete({ turnId: 't1', answer: 'Goal: the handoff.', durationMs: 1, isAborted: false, reason: 'answer' } as never)
@@ -2364,6 +2376,7 @@ describe('handoff', () => {
     expect(ran).not.toContain('clear')
     // A turn begun now is waited for even once the subagent is done, and its answer is not the handoff.
     await $.prompt.submit({ text: 'one more thing', wait: false, origin: { kind: 'composer' } })
+    await startTurn($, 't2', 'one more thing')
     agent.status = 'completed'
     await mocked.advance(2500)
     expect(ran).not.toContain('clear')
@@ -2395,16 +2408,61 @@ describe('handoff', () => {
     await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
     const footer = await $.ui.mount(FOOTER)
     await $.prompt.submit({ text: 'refactor the parser', wait: false, origin: { kind: 'composer' } })
+    await startTurn($, 't1', 'refactor the parser')
     await handOff($, footer, ['handoff-full'])
     await mocked.advance(2500)
     expect(submitted.some(t => t.includes('Rewrite HANDOFF.md'))).toBe(false)
     await $.turn.complete({ turnId: 't1', answer: 'The parser is refactored.', durationMs: 1, isAborted: false, reason: 'answer' } as never)
     await mocked.advance(2500)
     expect(submitted.some(t => t.includes('Rewrite HANDOFF.md'))).toBe(true)
+    await startTurn($, 't2', submitted.at(-1))
     await $.turn.complete({ turnId: 't2', answer: 'Goal: full.', durationMs: 1, isAborted: false, reason: 'answer' } as never)
     await mocked.advance(2500)
     expect(submitted.at(-1)).toContain('Goal: full.')
     expect(submitted.at(-1)).not.toContain('The parser is refactored.')
+    await footer.unmount()
+  })
+
+  test('a message sent whose turn has not begun yet is waited for, and its answer is not taken for the handoff', async ($, on) => {
+    const { submitted, ran } = handoffEngine(on)
+    const mocked = mock.clock(on)
+    await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
+    const footer = await $.ui.mount(FOOTER)
+    await $.prompt.submit({ text: 'rename the module', wait: false, origin: { kind: 'composer' } })
+    await handOff($, footer, ['handoff-full'])
+    await mocked.advance(2500)
+    expect(submitted.some(t => t.includes('Rewrite HANDOFF.md'))).toBe(false)
+    await startTurn($, 't1', 'rename the module')
+    await $.turn.complete({ turnId: 't1', answer: 'Renamed.', durationMs: 1, isAborted: false, reason: 'answer' } as never)
+    await mocked.advance(2500)
+    expect(submitted.some(t => t.includes('Rewrite HANDOFF.md'))).toBe(true)
+    await startTurn($, 't2', submitted.at(-1))
+    await $.turn.complete({ turnId: 't2', answer: 'Goal: rename done.', durationMs: 1, isAborted: false, reason: 'answer' } as never)
+    await mocked.advance(2500)
+    expect(ran).toContain('clear')
+    expect(submitted.at(-1)).toContain('Goal: rename done.')
+    expect(submitted.at(-1)).not.toContain('Renamed.')
+    await footer.unmount()
+  })
+
+  test("a turn that begins before the handoff's own is not taken for it: the handoff is called off and nothing is cleared", async ($, on) => {
+    const { submitted, ran } = handoffEngine(on)
+    const mocked = mock.clock(on)
+    await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
+    const footer = await $.ui.mount(FOOTER)
+    await handOff($, footer, ['handoff-full'])
+    await mocked.advance(2500)
+    const sent = submitted.length
+    expect(submitted.at(-1)).toContain('Rewrite HANDOFF.md')
+    await startTurn($, 't1', 'something typed at that moment')
+    await $.turn.complete({ turnId: 't1', answer: 'Other work.', durationMs: 1, isAborted: false, reason: 'answer' } as never)
+    await mocked.advance(2500)
+    // The handoff's own turn, coming after, is not taken either.
+    await startTurn($, 't2', submitted.at(-1))
+    await $.turn.complete({ turnId: 't2', answer: 'Goal: late.', durationMs: 1, isAborted: false, reason: 'answer' } as never)
+    await mocked.advance(2500)
+    expect(ran).not.toContain('clear')
+    expect(submitted).toHaveLength(sent)
     await footer.unmount()
   })
 
@@ -2473,6 +2531,7 @@ describe('handoff', () => {
     await mocked.advance(1000)
     expect(ran).toContain('session-handoff')
     expect(forked).toHaveLength(1)
+    await skillTurn($, 'session-handoff', 't2')
     // The skill's last words only say it saved the handoff: the new chat is told to read what it saved.
     await $.turn.complete({ turnId: 't2', answer: "I've saved the handoff.", durationMs: 1, isAborted: false, reason: 'answer' } as never)
     await mocked.advance(2500)
@@ -2487,6 +2546,7 @@ describe('handoff', () => {
     const footer = await $.ui.mount(FOOTER)
     await handOff($, footer, ['handoff-full'], 'confirm')
     await mocked.advance(1000)
+    await skillTurn($, 'session-handoff', 't1')
     await $.turn.complete({ turnId: 't1', answer: 'Goal: full.', durationMs: 1, isAborted: false, reason: 'answer' } as never)
     await mocked.advance(1500)
     await footer.press({ key: 'handoff' })
@@ -2652,12 +2712,14 @@ describe('handoff', () => {
       return { text: e.text }
     })
     on('turn.complete', (_$, e) => ({ text: e.answer }))
+    on('turn.start', (_$, e) => ({ turnId: e.turnId }))
     const mocked = mock.clock(on)
     await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
     const footer = await $.ui.mount(FOOTER)
     await handOff($, footer)
     await mocked.advance(1000)
     expect(submitted.at(-1)).toBe(HANDOFF_PROMPT)
+    await startTurn($, 't9', HANDOFF_PROMPT)
     await $.turn.complete({ turnId: 't9', answer: 'Goal: ship it. Next: tests.', durationMs: 1, isAborted: false, reason: 'answer' } as never)
     await mocked.advance(1500)
     expect(ran).toContain('clear')
@@ -2925,6 +2987,7 @@ describe('swamp band and setup entry', () => {
     })
     on('session.usage', () => ({ value: { context: { tokens: 200_000, window: 250_000, percent: 80 } } }) as never)
     on('turn.complete', (_$, e) => ({ text: e.answer }))
+    on('turn.start', (_$, e) => ({ turnId: e.turnId }))
     on('ui.render', { component: 'AssistantMessage' }, (h, e) => {
       const { Text } = h.ui.resolve(e)
       return Text({ children: e.props.text } as never) as never
@@ -2961,6 +3024,7 @@ describe('swamp band and setup entry', () => {
     const mocked = mock.clock(on)
     on('session.usage', () => ({ value: { context: { tokens: 200_000, window: 250_000, percent: 80 } } }) as never)
     on('turn.complete', (_$, e) => ({ text: e.answer }))
+    on('turn.start', (_$, e) => ({ turnId: e.turnId }))
     // The app's own drawing of a reply block, beneath the plugin.
     on('ui.render', { component: 'AssistantMessage' }, (h, e) => {
       const { Text } = h.ui.resolve(e)

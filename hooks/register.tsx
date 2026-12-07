@@ -1079,8 +1079,9 @@ async function modelIs($: EngineInterface, id: string) {
   // and a model turned down earlier may be suggested again.
   engineEffort = undefined
   declined = null
-  // Another model may compact at another size: its window is read afresh.
+  // Another model may compact at another size: its window is read afresh, now rather than at the next tick.
   compactWindow = undefined
+  void checkSwamp($).catch(() => undefined)
   // Only the model is stamped on, past choose: still the pick kept from the last chat, so the app's effort may still
   // win over it at the first request (see takesApp). Stamped on the pick as it is when written, not as read before.
   let stamped = null as Pick | null
@@ -1523,9 +1524,6 @@ const TURN_STALE_MS = 10 * 60_000
 function turnBusy(): boolean {
   return turnBusyAt !== undefined && Date.now() - turnBusyAt < TURN_STALE_MS
 }
-/** A turn has begun and not been seen to end, however long ago: a handoff that clears the chat waits on this, not on
- * turnBusy, as a long tool run sends no request for minutes. */
-const turnOpen = () => turnBusyAt !== undefined
 async function setTurnBusy($: EngineInterface, busy: boolean) {
   const was = turnBusyAt !== undefined
   turnBusyAt = busy ? Date.now() : undefined
@@ -1666,6 +1664,7 @@ async function checkSwamp($: EngineInterface) {
   // The Handoff button turns white and glows harder with the context: redraw the band when it crosses a step.
   if (handoffGlowStep(percent) !== wasStep) $.ui.invalidate('ui.render')
   await checkHot($, rateLimits ?? [])
+  if (asked < contextTaken) return
   const over = percent >= config.swampAt
   const next = over ? tokens : null
   if (next !== (await read($, swamped))) {
@@ -1749,6 +1748,12 @@ async function cacheTouched($: EngineInterface, usage: unknown) {
  */
 async function compactCold($: EngineInterface, note = '') {
   if (await read($, isCompacting)) return
+  // A compact under a subagent at work would take the chat it reports to from under it (the note bar's Go comes here
+  // too, and a subagent may have begun since the bar opened).
+  if ((await checkAgentsLive($)) > 0) {
+    $.ui.toast('effortless: a subagent is still at work. Compact once it is done.')
+    return
+  }
   await update($, compactAsk, () => false)
   await update($, isCompacting, () => true)
   await setHandoffCard($, 'compacting', false)
@@ -1829,32 +1834,47 @@ export function handoffMessage(handoff: string, after: HandoffAfter, skill?: str
   return `前の会話からの引き継ぎです。\n\n${handoff.trim()}\n\n${ask}`
 }
 
-// The handoff's text once its turn has ended, waiting for the chat to go idle so it can be cleared and resent.
+/** Where the handoff is. 'queued': asked for and not begun; begun from the session's timer, where a prompt may be sent
+ * (a command or a press may hold the turn, and the app refuses a prompt sent from there). Till then it waits for a
+ * turn to end and, if it clears the chat, for the subagents at work. 'writing': begun (a fork, Haiku, or a turn of its
+ * own). 'written': the text is in; before clearing it waits again, as when queued. 'clearing': the chat is being
+ * cleared and the text sent. One handoff at a time. */
+let handoffPhase: 'idle' | 'queued' | 'writing' | 'written' | 'clearing' = 'idle'
 let handoffText: string | undefined
-let handoffDriving = false
-
-/** Starts a handoff: asks for it (built-in prompt or the person's own skill); the rest follows when it is written. */
-// A handoff asked for and not begun: begun from the session's timer, where a prompt may be sent (a command or a press
-// may hold the turn, and the app refuses a prompt sent from there).
-let handoffQueued = false
 // Quick: a fork with the built-in prompt, seconds. Full: the person's own skill as a turn, which may check and save.
 let handoffFull = false
 // What follows this handoff once it is written (HandoffAfter).
 let handoffThen: HandoffAfter = 'continue'
 // What the handoff was last said to wait for (the answer, or subagents): each said once per wait.
 let handoffWaitSaid: '' | 'turn' | 'agents' = ''
-// The handoff's own turn was sent (Full, or Quick written as a turn): only that turn's answer is the handoff.
-let handoffTurnAsked = false
-// Which handoff this is: a start or a call-off moves it on, so a check begun for one handoff never acts on the next.
-let handoffGen = 0
+// The handoff's own turn: sent by the mod (a plugin's own hooks do not hear its $.prompt.submit, so it is marked here
+// before the send); the text it was sent with, none for a skill; then the id of the first main turn begun after the
+// send. It is sent only when no turn runs or waits to start, so that turn is the handoff's; one that does not begin
+// with the text sent calls the handoff off. Only the handoff's own turn's answer is the handoff.
+let handoffSent = false
+let handoffSentText: string | undefined
+let handoffTurnId: string | undefined
+// finishHandoff runs from the 1 s timer, which does not wait for it: one run at a time.
+let handoffRunning = false
+// Main-loop turns begun and not yet ended, by id: the app follows every turn.start with its turn.complete.
+const openTurns = new Set<string>()
 
+function resetHandoff() {
+  handoffPhase = 'idle'
+  handoffText = undefined
+  handoffWaitSaid = ''
+  handoffSent = false
+  handoffSentText = undefined
+  handoffTurnId = undefined
+}
+
+/** Starts a handoff: asks for it (built-in prompt or the person's own skill); the rest follows from the timer. */
 async function startHandoff($: EngineInterface, full = false, after: HandoffAfter = config.handoffAfter) {
-  if ((await read($, handoffStage)) !== null) return
-  handoffGen++
-  await update($, handoffStage, () => 'writing')
+  if (handoffPhase !== 'idle' || (await read($, handoffStage)) !== null || handoffPhase !== 'idle') return
+  handoffPhase = 'queued'
   handoffFull = full
   handoffThen = after
-  handoffQueued = true
+  await update($, handoffStage, () => 'writing')
   await setHandoffCard($, 'writing', handoffFull)
 }
 
@@ -1866,16 +1886,14 @@ async function lastHandoffChoice($: EngineInterface): Promise<HandoffChoice> {
   return { kind, after }
 }
 
-/** Calls off a handoff not begun yet (it waits for a turn or a subagent). One being written or cleared runs on. */
-async function callOffHandoff($: EngineInterface): Promise<boolean> {
-  if ((await read($, handoffStage)) !== 'writing' || handoffDriving || !(handoffQueued || handoffText !== undefined)) return false
-  handoffGen++
-  handoffQueued = false
-  handoffText = undefined
-  handoffWaitSaid = ''
+/** Calls off a handoff not being cleared yet: waiting, being written, or written. A turn of its own still running
+ * answers on, and its answer is not taken. */
+async function callOffHandoff($: EngineInterface, why = 'called off'): Promise<boolean> {
+  if (handoffPhase === 'idle' || handoffPhase === 'clearing') return false
+  resetHandoff()
   await update($, handoffStage, () => null)
   await update($, handoffCard, () => null)
-  $.ui.toast('effortless: handoff called off')
+  $.ui.toast(`effortless: handoff ${why}`)
   $.ui.invalidate('ui.render')
   return true
 }
@@ -1883,7 +1901,7 @@ async function callOffHandoff($: EngineInterface): Promise<boolean> {
 /** Opens the handoff bar above the prompt: the footer's ⇥ and the swamp band's Handoff. Pressed again while a handoff
  * waits, it calls that handoff off. */
 async function openHandoffBar($: EngineInterface) {
-  if (await callOffHandoff($)) return
+  if (handoffPhase !== 'clearing' && (await callOffHandoff($))) return
   const stage = await read($, handoffStage)
   if (stage !== null) return
   const choice = await lastHandoffChoice($)
@@ -1955,16 +1973,30 @@ export function forkOutcome(result: unknown, ms: number): string {
   return `${r.reason} (${took})`
 }
 
-/** Writes the handoff: quick by a fork with the built-in prompt, full by the person's own skill as a turn. Runs from the timer. */
+/** The handoff's text is in: kept if this handoff is still being written (not called off meanwhile). */
+function handoffWritten(text: string) {
+  if (handoffPhase !== 'writing') return
+  handoffText = text
+  handoffPhase = 'written'
+}
+
+/** Sends the handoff's own turn: the built-in prompt, or the person's skill. */
+async function sendHandoffTurn($: EngineInterface, text: string | undefined) {
+  // Marked before the send: its turn may begin before the send resolves.
+  handoffSent = true
+  handoffSentText = text
+  if (text === undefined) await $.command.run({ command: config.handoffSkill, args: '' })
+  else await $.prompt.submit({ text })
+}
+
+/** Writes the handoff: quick by a fork with the built-in prompt, full by the person's own skill as a turn. Runs from
+ * finishHandoff, one at a time. */
 async function writeHandoff($: EngineInterface) {
-  if (!handoffQueued) return
-  handoffQueued = false
+  handoffPhase = 'writing'
   try {
     if (handoffFull) {
       // The person's skill, or the built-in full prompt as a turn: either way its reply is the handoff.
-      handoffTurnAsked = true
-      if (config.handoffSkill) await $.command.run({ command: config.handoffSkill, args: '' })
-      else await $.prompt.submit({ text: HANDOFF_FULL_PROMPT })
+      await sendHandoffTurn($, config.handoffSkill ? undefined : HANDOFF_FULL_PROMPT)
       return
     }
     // A cold cache: a fork would reread the whole chat at full price and write it to the cache again (one handoff took
@@ -1974,10 +2006,7 @@ async function writeHandoff($: EngineInterface) {
       const messages = await $.session.messages().catch(() => [])
       const got = messages.length ? await haikuHandoff($, messages).catch(() => null) : null
       await $.store.set('lastFork', { at: Date.now(), outcome: got ? 'cold cache: written by Haiku' : 'cold cache: Haiku failed, forked' }).catch(() => undefined)
-      if (got) {
-        handoffText = got
-        return
-      }
+      if (got) return handoffWritten(got)
     }
     // The built-in handoff is written by a fork: the same model over this chat as it stands, its start read from the
     // prompt cache, no tools and no turn in the chat. Much quicker than a turn that may go exploring first.
@@ -1987,83 +2016,97 @@ async function writeHandoff($: EngineInterface) {
     // Kept in the store: before a chat's first message the mod's session may start afresh, and its variables with it.
     await $.store.set('lastFork', { at: Date.now(), outcome }).catch(() => undefined)
     const answered = forked as ModelForkResult
-    if (answered?.isAnswered && answered.text.trim()) {
-      handoffText = answered.text
-      return
-    }
+    if (answered?.isAnswered && answered.text.trim()) return handoffWritten(answered.text)
+    if (handoffPhase !== 'writing') return
     // Nothing to fork (no reply yet) or the fork failed: write it as a turn, as before, and say why.
     if (!outcome.startsWith('nothing-to-fork')) $.ui.toast(`effortless: the fork wrote no handoff (${outcome}); writing it as a turn`)
-    handoffTurnAsked = true
-    await $.prompt.submit({ text: HANDOFF_PROMPT })
+    await sendHandoffTurn($, HANDOFF_PROMPT)
   } catch (error) {
-    handoffTurnAsked = false
+    if (handoffPhase !== 'writing') return
+    resetHandoff()
     await update($, handoffStage, () => null)
     $.ui.toast(`effortless: handoff failed: ${(error instanceof Error ? error.message : String(error)).slice(0, 140)}`)
   }
 }
 
-/** Whether the handoff must wait for now. One asked for while a turn runs waits for it: that turn's answer is not the
- * handoff (see turn.complete). One that clears the chat also waits for the turn and for the subagents still at work,
- * so the clear cuts nothing off and they have a chat to report to. True too when the handoff changed meanwhile. */
-async function handoffWaits($: EngineInterface, gen: number, clears: boolean): Promise<boolean> {
-  if ((handoffQueued || clears) && turnOpen()) {
+function turnRunsOrWaits(): boolean {
+  return openTurns.size > 0 || turnBusy()
+}
+
+/** Whether the handoff waits for now, before it is begun and again before the chat is cleared: for a turn to end (its
+ * answer is not the handoff, and a clear would cut it off), and, if it clears the chat, for the subagents at work, so
+ * they have a chat to report to. */
+async function handoffMustWait($: EngineInterface): Promise<boolean> {
+  const callOff = 'Press Handoff again, or run /effortless handoff off, to call it off.'
+  // A turn running, or a message sent whose turn has not begun yet.
+  if (turnRunsOrWaits()) {
     if (handoffWaitSaid !== 'turn') {
       handoffWaitSaid = 'turn'
-      $.ui.toast('effortless: the handoff waits for the answer to end. Press Handoff again, or run /effortless handoff off, to call it off.')
+      $.ui.toast(`effortless: the handoff waits for the answer to end. ${callOff}`)
     }
     return true
   }
-  if (!clears) return false
+  if (handoffThen === 'copy') return false
   const live = await checkAgentsLive($)
-  if (gen !== handoffGen) return true
   if (live === 0) return false
   if (handoffWaitSaid !== 'agents') {
     handoffWaitSaid = 'agents'
-    $.ui.toast(`effortless: the handoff waits for ${live} subagent${live === 1 ? '' : 's'} to finish. Press Handoff again, or run /effortless handoff off, to call it off.`)
+    $.ui.toast(`effortless: the handoff waits for ${live} subagent${live === 1 ? '' : 's'} to finish. ${callOff}`)
   }
   return true
 }
 
-/** Clears the chat and sends the written handoff into it. Runs from the session's timer, when nothing waits on it. */
+/** Begins a handoff that may begin, and clears the chat and sends the written one. Runs from the session's timer. */
 export async function finishHandoff($: EngineInterface) {
-  if (handoffDriving || !(handoffQueued || handoffText !== undefined)) return
-  const gen = handoffGen
-  const clears = handoffThen !== 'copy'
-  if (await handoffWaits($, gen, clears)) return
-  handoffWaitSaid = ''
-  await writeHandoff($)
-  if (gen !== handoffGen || handoffText === undefined || handoffDriving) return
-  // Writing took seconds (a fork, Haiku): a turn or a subagent begun meanwhile is waited for too.
-  if (clears && (await handoffWaits($, gen, clears))) return
-  handoffDriving = true
-  const text = handoffText
-  handoffText = undefined
+  if (handoffRunning || (handoffPhase !== 'queued' && handoffPhase !== 'written')) return
+  handoffRunning = true
   try {
-    if (handoffThen === 'copy') {
-      // The chat stays: the handoff goes to the clipboard, ready to paste into another chat. Should the clipboard
-      // refuse, it goes in the prompt box instead, to cut from there.
-      const message = handoffMessage(text, 'continue', handoffFull ? config.handoffSkill : undefined)
-      const copied = await $.ui.copy({ text: message }).catch(() => ({ isCopied: false as const }))
-      // Under the reply already there, so the next reply takes it away.
-      await setHandoffCard($, 'copied', handoffFull, true)
-      if (copied.isCopied) $.ui.toast('effortless: handoff copied. Paste it into a new chat.')
-      else {
-        await $.prompt.fill({ text: message, mode: 'replace' })
-        $.ui.toast('effortless: the clipboard refused, so the handoff is in the prompt box')
-      }
-      return
+    if (handoffPhase === 'queued') {
+      if (await handoffMustWait($)) return
+      // Called off, or a message sent, while the subagents were read.
+      if (handoffPhase !== 'queued' || turnRunsOrWaits()) return
+      handoffWaitSaid = ''
+      await writeHandoff($)
+      // A turn of its own answers later (turn.complete); this run ends here.
+      if (handoffPhase !== 'written') return
     }
-    await update($, handoffStage, () => 'clearing')
-    await $.command.run({ command: 'clear', args: '' })
-    // Under the first reply of the cleared chat, gone with the one after it.
-    await setHandoffCard($, 'done', handoffFull)
-    await $.prompt.submit({ text: handoffMessage(text, handoffThen, handoffFull ? config.handoffSkill : undefined) })
-  } catch (error) {
-    await update($, handoffCard, () => null)
-    $.ui.toast(`effortless: handoff failed: ${(error instanceof Error ? error.message : String(error)).slice(0, 140)}`)
+    const clears = handoffThen !== 'copy'
+    // Written: a turn or a subagent begun meanwhile is waited for, as before it was begun.
+    if (await handoffMustWait($)) return
+    // Called off, or a message sent, while the subagents were read.
+    if (handoffPhase !== 'written' || turnRunsOrWaits()) return
+    handoffWaitSaid = ''
+    const text = handoffText ?? ''
+    handoffPhase = 'clearing'
+    try {
+      if (!clears) {
+        // The chat stays: the handoff goes to the clipboard, ready to paste into another chat. Should the clipboard
+        // refuse, it goes in the prompt box instead, to cut from there.
+        const message = handoffMessage(text, 'continue', handoffFull ? config.handoffSkill : undefined)
+        const copied = await $.ui.copy({ text: message }).catch(() => ({ isCopied: false as const }))
+        // Under the reply already there, so the next reply takes it away.
+        await setHandoffCard($, 'copied', handoffFull, true)
+        if (copied.isCopied) $.ui.toast('effortless: handoff copied. Paste it into a new chat.')
+        else {
+          await $.prompt.fill({ text: message, mode: 'replace' })
+          $.ui.toast('effortless: the clipboard refused, so the handoff is in the prompt box')
+        }
+        return
+      }
+      await update($, handoffStage, () => 'clearing')
+      await $.command.run({ command: 'clear', args: '' })
+      // Under the first reply of the cleared chat, gone with the one after it.
+      await setHandoffCard($, 'done', handoffFull)
+      await $.prompt.submit({ text: handoffMessage(text, handoffThen, handoffFull ? config.handoffSkill : undefined) })
+    } catch (error) {
+      await update($, handoffCard, () => null)
+      $.ui.toast(`effortless: handoff failed: ${(error instanceof Error ? error.message : String(error)).slice(0, 140)}`)
+    } finally {
+      resetHandoff()
+      await update($, handoffStage, () => null)
+    }
   } finally {
-    handoffDriving = false
-    await update($, handoffStage, () => null)
+    handoffRunning = false
   }
 }
 
@@ -3290,8 +3333,6 @@ function startTimers($: EngineInterface, from: 'start' | 'draw') {
   timersFrom = from
   $.clock.every(UPDATE_CHECK_MS, () => void checkUpdate($).catch(() => undefined))
   // The cache countdown's clock. A timer started inside a request ends with that request, so it lives here.
-  // The usage first, then the minutes: the app's reading of the cache may move the expiry, and the minutes shown from
-  // the one before would flash a wrong figure (or Cold) for a moment.
   $.clock.every(CACHE_TICK_MS, () => void showCache($).catch(() => undefined))
   $.clock.every(CACHE_TICK_MS, () => void checkSwamp($).catch(() => undefined))
   // Read the usage at once too, so the context ring is there from the start rather than a tick later.
@@ -4637,6 +4678,12 @@ export const register: Register = (on, options) => {
   applyTheme()
   pluginOptions = options
   on('session.compact', async ($, e, next) => {
+    // The chat is compacted (typed, automatic, or the mod's own): the app's reading of the cache is not taken again till
+    // the next response.
+    if (e.agentId === undefined && e.trigger !== 'precompute') {
+      cacheFromResponse = false
+      cacheGen++
+    }
     // A subagent's own compaction, the session's model by choice: Claude Code's own.
     if (e.agentId !== undefined || config.compactWith !== 'haiku') return next(e)
     // Ahead-of-time summaries would be written by the chat's model and then not used: none.
@@ -4663,6 +4710,10 @@ export const register: Register = (on, options) => {
     sessionStarted = Date.now()
     // Another chat may compact at another size: its window is read afresh.
     compactWindow = undefined
+    // A new session has no turn running yet: one whose end was never heard is not waited on. Its subagents are read
+    // afresh within the second.
+    openTurns.clear()
+    agentsLive = 0
     // A start may come for each command before a chat's first message: the request it left is read at the next draw.
     settingsAskPending = true
     // Everything the first draw needs, asked for at once: one after the other they held the start (and with it the
@@ -4737,11 +4788,30 @@ export const register: Register = (on, options) => {
     return result
   })
 
+  // A main turn began: counted open till its turn.complete. The first one after the handoff's own send is the
+  // handoff's: its id is kept, unless it does not begin with the text sent, which calls the handoff off. Any later one
+  // is waited for before the chat is cleared.
+  on('turn.start', async ($, e, next) => {
+    if (e.agentId === undefined) {
+      openTurns.add(e.turnId)
+      if (handoffPhase === 'writing' && handoffSent && handoffTurnId === undefined) {
+        const sent = handoffSentText
+        if (sent === undefined || e.text.includes(sent)) handoffTurnId = e.turnId
+        else void callOffHandoff($, 'called off: another turn began first, so nothing was cleared').catch(() => undefined)
+      }
+    }
+    return next(e)
+  })
+
   // The handoff turn ended: keep its text; the session's timer clears the chat and sends it.
   on('turn.complete', async ($, e, next) => {
-    // Taken at once, before anything here waits: the handoff's own turn ended, and only its answer is the handoff.
-    const handoffTurn = !e.agentId && handoffTurnAsked
-    if (handoffTurn) handoffTurnAsked = false
+    // Taken at once, before anything here waits: only the handoff's own turn's answer is the handoff.
+    if (!e.agentId) openTurns.delete(e.turnId)
+    const handoffTurn = !e.agentId && handoffTurnId !== undefined && e.turnId === handoffTurnId
+    if (handoffTurn) {
+      handoffTurnId = undefined
+      if (e.reason === 'answer' && e.answer.trim()) handoffWritten(e.answer)
+    }
     let result: Awaited<ReturnType<typeof next>>
     try {
       result = await next(e)
@@ -4763,13 +4833,12 @@ export const register: Register = (on, options) => {
     if (!e.agentId) {
       await update($, handoffCard, card => (!card || cardRunning(card.kind) ? card : card.seen ? null : { ...card, seen: true }))
     }
-    // Any other turn's answer (one the handoff waited for, or one ended while a written handoff waits) is not it.
-    if (handoffTurn && (await read($, handoffStage)) === 'writing') {
-      if (e.reason === 'answer' && e.answer.trim()) handoffText = e.answer
-      else {
-        await update($, handoffStage, () => null)
-        $.ui.toast('effortless: the handoff was not written, nothing was cleared')
-      }
+    // Its own turn ended with no answer: nothing to send, nothing cleared.
+    if (handoffTurn && handoffPhase === 'writing') {
+      resetHandoff()
+      await update($, handoffStage, () => null)
+      await update($, handoffCard, () => null)
+      $.ui.toast('effortless: the handoff was not written, nothing was cleared')
     }
     return result
   })
@@ -5105,13 +5174,14 @@ Saved to ${out}.md and .json` }
     // Every main-conversation response, whatever its effort, keeps the cache warm for its lifetime from now.
     const send = async function* (request: typeof e) {
       if (e.agentId === undefined) lastRequest = { index: e.index, appModel: e.model, appEffort: e.effort, model: request.model, effort: request.effort, at: Date.now() }
+      // The app's reading of the cache counts from its last request: while one on a cheaper model runs, and after it, it is
+      // not the chat's.
+      if (e.agentId === undefined) lastReplyOnChatModel = request.model === e.model
       const answer = yield* next(request)
       // Inside the hook ($ calls after it returns are refused), and never allowed to break the request.
       if (e.agentId === undefined && answer?.usage) markWarm(request.model, answer.usage, await $.clock.now().catch(() => Date.now()))
       // A prompt run on a cheaper model leaves the chat's own cache as it was: only the chat's model restarts the countdown.
       if (e.agentId === undefined && answer?.usage && request.model === e.model) await cacheTouched($, answer.usage).catch(() => undefined)
-      // The app's reading of the cache counts from its last request: after one on a cheaper model, it is not the chat's.
-      if (e.agentId === undefined && answer?.usage) lastReplyOnChatModel = request.model === e.model
       if (e.agentId === undefined && answer?.usage) turnCost += weighted(answer.usage)
       if (e.agentId !== undefined && answer?.usage) await agentCost($, e.agentId, weighted(answer.usage)).catch(() => undefined)
       return answer
