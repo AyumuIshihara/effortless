@@ -1537,10 +1537,12 @@ function sentWaits(): boolean {
   if (now - sentAt >= TURN_STALE_MS) return false
   return sentClockAt === undefined || (sentTicksLeft > 0 && now - sentClockAt < SENT_TURN_WAIT_MS)
 }
-/** No turn runs while a submission still waits for its own: its SENT_TURN_WAIT_MS start now (once). */
+/** No turn runs while a submission still waits for its own: its SENT_TURN_WAIT_MS start now (once). The bound for a
+ * submission that never returns restarts here too, so a long turn it waited behind does not use it up. */
 function startSentClock() {
   if (sentAt === undefined || sentClockAt !== undefined) return
-  sentClockAt = Date.now()
+  sentAt = Date.now()
+  sentClockAt = sentAt
   sentTicksLeft = Math.ceil(SENT_TURN_WAIT_MS / HANDOFF_POLL_MS)
 }
 function endSentWait() {
@@ -1549,7 +1551,7 @@ function endSentWait() {
   sentTicksLeft = 0
 }
 function turnBusy(): boolean {
-  return sentWaits() || openTurnsLive() > 0 || (turnBusyAt !== undefined && Date.now() - turnBusyAt < TURN_STALE_MS)
+  return sentWaits() || (turnBusyAt !== undefined && Date.now() - turnBusyAt < TURN_STALE_MS)
 }
 async function setTurnBusy($: EngineInterface, busy: boolean) {
   const was = turnBusyAt !== undefined
@@ -1915,18 +1917,17 @@ async function sameChat($: EngineInterface): Promise<boolean> {
 }
 // The id of the first main turn begun after the handoff's own turn was sent: its answer is the handoff.
 let handoffTurnId: string | undefined
-// Main-loop turns begun and not yet ended, by id, with when each began: the app follows every turn.start with its
-// turn.complete. One with neither its start nor a request for TURN_STALE_MS counts as over, so a missed end never
-// holds the handoff and the bands for good.
-const openTurns = new Map<string, number>()
+// Main-loop turns begun and not yet ended, by id: the app follows every turn.start with its turn.complete. No time
+// bound: a turn may go long with no request (a long tool, a permission asked), and a handoff that took it for over
+// would queue its /clear behind it. A missed end holds the handoff (it can be called off) rather than clear wrongly.
+const openTurns = new Set<string>()
 function openTurnsLive(): number {
-  const now = Date.now()
-  for (const [id, began] of openTurns) if (now - Math.max(began, turnBusyAt ?? 0) >= TURN_STALE_MS) openTurns.delete(id)
   return openTurns.size
 }
-// Main turns begun: a turn that ran between the last look and the handoff's /clear (queued to run once the session
-// is idle) is told by this.
+// Main turns begun and ended: a turn that ran between the last look and the handoff's /clear (queued to run once the
+// session is idle) is told by these.
 let turnsBegun = 0
+let turnsEnded = 0
 // Moves on at every main turn begun and every message sent from elsewhere: a handoff that clears by itself is called
 // off when it moved while the handoff was written.
 let chatMoves = 0
@@ -1963,12 +1964,17 @@ async function startHandoff($: EngineInterface, full = false, after: HandoffAfte
   }
   handoffChat = chat
   await update($, handoffStage, () => 'writing')
-  // Called off meanwhile: its call-off cleared the stage before this wrote it.
+  // Called off meanwhile (its call-off cleared the stage and card before this wrote them): taken back, unless a new
+  // handoff has begun since and drawn its own.
   if (gen !== handoffGen) {
-    await update($, handoffStage, () => null)
+    if (handoffPhase === 'idle') await update($, handoffStage, () => null)
     return false
   }
   await setHandoffCard($, 'writing', handoffFull)
+  if (gen !== handoffGen) {
+    if (handoffPhase === 'idle') await update($, handoffCard, card => (card?.kind === 'writing' ? null : card))
+    return false
+  }
   return true
 }
 
@@ -1980,8 +1986,8 @@ async function lastHandoffChoice($: EngineInterface): Promise<HandoffChoice> {
   return { kind, after }
 }
 
-// /clear is queued with the engine once the handoff is being cleared, and cannot be taken back from there.
-const CLEARING_SAID = 'The chat is being cleared for the handoff (once Claude is idle), so it can no longer be called off.'
+// From its last look on, the handoff goes on: /clear queued with the engine cannot be taken back, nor a copy made.
+const CLEARING_SAID = 'The handoff is going on now (the chat is cleared once Claude is idle, or the handoff is copied), so it can no longer be called off.'
 
 /** Calls off a handoff not being cleared yet: waiting, being written, or written. A turn of its own still running
  * answers on, and its answer is not taken. */
@@ -2043,7 +2049,7 @@ async function goHandoff($: EngineInterface, choice: HandoffChoice) {
   await $.store.set('handoffChoice', choice).catch(() => undefined)
   await closeHandoffBar($)
   if (handoffPhase !== 'idle') {
-    $.ui.toast('effortless: a handoff is already under way. Press Handoff again, or run /effortless handoff off, to call it off first.')
+    $.ui.toast(handoffPhase === 'clearing' ? `effortless: ${CLEARING_SAID}` : 'effortless: a handoff is already under way. Press Handoff again, or run /effortless handoff off, to call it off first.')
     return
   }
   await startHandoff($, choice.kind === 'full', choice.after)
@@ -2260,6 +2266,7 @@ async function goOnHandoff($: EngineInterface) {
 /** The ready band's button (or /effortless handoff go): the person has read the handoff's start. Marks it to go on;
  * the timer does the rest within the second. Says what came of the press. */
 function goReadyHandoff($: EngineInterface): string {
+  if (handoffPhase === 'clearing') return CLEARING_SAID
   if (handoffPhase !== 'ready') return 'No written handoff is waiting.'
   if (turnRunsOrWaits()) return 'Claude is still answering. Press it again once the answer has ended.'
   handoffGoAsked = handoffGen
@@ -2306,12 +2313,21 @@ async function deliverHandoff($: EngineInterface, gen: number, moves: number) {
     // The last look before /clear is queued: the same handoff, the same chat, and nothing begun meanwhile.
     const here = await sameChat($)
     if (gen !== handoffGen || !here || chatMoves !== moves || turnRunsOrWaits()) {
-      if (gen === handoffGen)
-        $.ui.toast(here ? 'effortless: handoff called off: something began just before the chat was cleared, so nothing was cleared' : 'effortless: handoff called off: this is not the chat it was written in, so nothing was cleared')
+      if (gen === handoffGen) {
+        // Written already (a turn's, read by the person, or a fork's): kept on the clipboard rather than thrown away.
+        const copied = await $.ui.copy({ text: message }).catch(() => ({ isCopied: false as const }))
+        const kept = copied.isCopied ? ' The handoff is copied.' : ''
+        $.ui.toast(
+          (here
+            ? 'effortless: handoff called off: something began just before the chat was cleared, so nothing was cleared.'
+            : 'effortless: handoff called off: this is not the chat it was written in, so nothing was cleared.') + kept,
+        )
+      }
       await update($, handoffCard, () => null)
       return
     }
     const turnsSeen = turnsBegun
+    const endsSeen = turnsEnded
     const ran = await $.command.run({ command: 'clear', args: '' }).then(
       () => undefined,
       (error: unknown) => (error instanceof Error ? error.message : String(error)),
@@ -2334,9 +2350,10 @@ async function deliverHandoff($: EngineInterface, gen: number, moves: number) {
       throw new Error(ran)
     }
     cleared = true
-    // /clear waits for the session to be idle: a turn that ran before it (a message on its way at the last look) is
-    // not in the handoff. It is not carried on from by itself: the person reads it first.
-    if (turnsBegun !== turnsSeen) {
+    // /clear waits for the session to be idle: a turn that ran or ended before it (a message on its way at the last
+    // look, a turn whose start went unheard) is not in the handoff. It is not carried on from by itself: the person
+    // reads it first.
+    if (turnsBegun !== turnsSeen || turnsEnded !== endsSeen) {
       await update($, handoffCard, () => null).catch(() => undefined)
       await keepHandoff($, message, 'a turn ran before the chat was cleared and the handoff does not cover it')
       return
@@ -5063,7 +5080,9 @@ export const register: Register = (on, options) => {
   // does one begun while the written handoff waits for the press.
   on('turn.start', async ($, e, next) => {
     if (e.agentId === undefined) {
-      openTurns.set(e.turnId, Date.now())
+      openTurns.add(e.turnId)
+      // Busy from its start (not only from its first request): the bands and Compact wait for it.
+      await setTurnBusy($, true)
       // The submission waited for has its turn now (or went into this one).
       endSentWait()
       turnsBegun++
@@ -5083,6 +5102,7 @@ export const register: Register = (on, options) => {
     // Taken at once, before anything here waits: only the handoff's own turn's answer is the handoff.
     if (!e.agentId) {
       openTurns.delete(e.turnId)
+      turnsEnded++
       // A message sent during this turn may begin one of its own next: it is given SENT_TURN_WAIT_MS to.
       if (openTurnsLive() === 0) startSentClock()
     }
@@ -5321,14 +5341,19 @@ Saved to ${out}.md and .json` }
     $.ui.invalidate('ui.render')
     // Every way on below goes through here: what came of the submission settles the wait.
     const next = async (x: typeof e) => {
-      const entered = await nextRaw(x)
-      if (sentAt === sent) {
-        if ('drop' in entered && entered.drop !== undefined) endSentWait()
-        // Entered with no turn running: it begins one at once, or none at all.
-        else if (openTurnsLive() === 0) startSentClock()
-        $.ui.invalidate('ui.render')
+      let entered: Awaited<ReturnType<typeof nextRaw>> | undefined
+      try {
+        entered = await nextRaw(x)
+        return entered
+      } finally {
+        if (sentAt === sent) {
+          const dropped = entered !== null && typeof entered === 'object' && 'drop' in entered && entered.drop !== undefined
+          if (dropped) endSentWait()
+          // Entered with no turn running (or failed): it begins one at once, or none at all.
+          else if (openTurnsLive() === 0) startSentClock()
+          $.ui.invalidate('ui.render')
+        }
       }
-      return entered
     }
     turnCost = 0
     // A landed handoff's card goes once the next message is sent.

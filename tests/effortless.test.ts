@@ -2505,6 +2505,11 @@ describe('handoff', () => {
       toasts.push(String((e as { text?: string }).text ?? e))
       return { value: undefined } as never
     })
+    const copied: string[] = []
+    on('ui.copy', (_$, e) => {
+      copied.push(e.text)
+      return { value: { isCopied: true } } as never
+    })
     const mocked = mock.clock(on)
     await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
     const footer = await $.ui.mount(FOOTER)
@@ -2517,6 +2522,8 @@ describe('handoff', () => {
     await mocked.advance(1500)
     expect(ran).not.toContain('clear')
     expect(toasts.join(' ')).toContain('not the chat it was written in')
+    // The written handoff the person read is not thrown away.
+    expect(copied.some(t => t.includes('Goal: chat a.'))).toBe(true)
     await footer.unmount()
   })
 
@@ -2908,6 +2915,7 @@ describe('handoff', () => {
     // /clear is queued: the handoff can no longer be called off, and both ways say so.
     expect(String((await $.command.run({ command: 'effortless', args: 'handoff off' })).text)).toContain('can no longer be called off')
     expect(String((await $.command.run({ command: 'effortless', args: 'handoff' })).text)).toContain('can no longer be called off')
+    expect(String((await $.command.run({ command: 'effortless', args: 'handoff go' })).text)).toContain('can no longer be called off')
     // A turn runs before the clear does.
     await startTurn($, 't1', 'late message')
     await $.turn.complete({ turnId: 't1', answer: 'Late work.', durationMs: 1, isAborted: false, reason: 'answer' } as never)
@@ -2917,6 +2925,51 @@ describe('handoff', () => {
     expect(submitted.some(t => t.includes('Goal: quick.'))).toBe(false)
     expect(filled.some(t => t.includes('Goal: quick.'))).toBe(true)
     expect(toasts.join(' ')).toContain('a turn ran before the chat was cleared')
+    await footer.unmount()
+  })
+
+  test('a turn whose start went unheard ends before the queued /clear: the handoff goes in the prompt box, not sent', async ($, on) => {
+    let cleared: (v: unknown) => void = () => undefined
+    const chat = { id: 'chat-a' }
+    const { submitted } = handoffEngine(on, [], {
+      chat: () => chat.id,
+      run: command => (command === 'clear' ? new Promise(r => { cleared = r }) : { text: 'ok' }),
+    })
+    const filled: string[] = []
+    on('prompt.fill', (_$, e) => {
+      filled.push(String((e as { text?: string }).text))
+      return { isFilled: true } as never
+    })
+    const mocked = mock.clock(on)
+    await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
+    const footer = await $.ui.mount(FOOTER)
+    await handOff($, footer, ['handoff-quick'])
+    await mocked.advance(1500)
+    await $.turn.complete({ turnId: 'unheard', answer: 'Work.', durationMs: 1, isAborted: false, reason: 'answer' } as never)
+    chat.id = 'chat-cleared'
+    cleared({ text: 'ok' })
+    await mocked.advance(1500)
+    expect(submitted.some(t => t.includes('Goal: quick.'))).toBe(false)
+    expect(filled.some(t => t.includes('Goal: quick.'))).toBe(true)
+    await footer.unmount()
+  })
+
+  test('a message that went into the running turn holds the handoff for 10 seconds past its end, no longer', async ($, on) => {
+    const { forked, ran } = handoffEngine(on)
+    const mocked = mock.clock(on)
+    await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
+    const footer = await $.ui.mount(FOOTER)
+    await $.prompt.submit({ text: 'refactor the parser', wait: false, origin: { kind: 'composer' } })
+    await startTurn($, 't1', 'refactor the parser')
+    await handOff($, footer, ['handoff-quick'])
+    await $.prompt.submit({ text: 'and keep the old name', wait: false, origin: { kind: 'composer' } })
+    await $.turn.complete({ turnId: 't1', answer: 'Done, old name kept.', durationMs: 1, isAborted: false, reason: 'answer' } as never)
+    await mocked.advance(5000)
+    expect(forked).toEqual([])
+    // No turn of its own began: the wait ends.
+    await mocked.advance(8000)
+    expect(forked).toEqual([HANDOFF_PROMPT])
+    expect(ran.filter(c => c === 'clear')).toHaveLength(1)
     await footer.unmount()
   })
 
