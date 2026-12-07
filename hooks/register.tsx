@@ -1521,24 +1521,39 @@ export function capped(effort: Effort, saving: boolean): Effort {
 // with no request for TURN_STALE_MS counts as over, so a missed end never hides the band for good.
 let turnBusyAt: number | undefined
 const TURN_STALE_MS = 10 * 60_000
-// A slash command sent: many (/context, /cost, /model) answer in place and start no turn, so no turn.complete ends
-// them. One that starts a turn begins it within seconds, and the turn then counts as running; till then it counts
-// for COMMAND_TURN_WAIT_MS only, not TURN_STALE_MS.
-// Counted down by the session's timer as well, which a test's clock drives; either ends the wait.
-let commandSentAt: number | undefined
-let commandTicksLeft = 0
-const COMMAND_TURN_WAIT_MS = 10_000
+// A message or command sent whose turn has not begun: waited for till the next main turn.start. A turn.complete does
+// not end it (a message typed mid-turn may run as a turn of its own right after). Once no turn runs, it is given
+// SENT_TURN_WAIT_MS to begin, since many commands (/context, /cost, /model) and a message that went into the running
+// turn begin none. A dropped submission is no wait at all. TURN_STALE_MS bounds it should the submission never return.
+let sentAt: number | undefined
+// When no turn ran any more with the submission still waiting: its SENT_TURN_WAIT_MS run from here. Counted down by
+// the session's timer as well (sentTicksLeft), which a test's clock drives; either ends the wait.
+let sentClockAt: number | undefined
+let sentTicksLeft = 0
+const SENT_TURN_WAIT_MS = 10_000
+function sentWaits(): boolean {
+  if (sentAt === undefined) return false
+  const now = Date.now()
+  if (now - sentAt >= TURN_STALE_MS) return false
+  return sentClockAt === undefined || (sentTicksLeft > 0 && now - sentClockAt < SENT_TURN_WAIT_MS)
+}
+/** No turn runs while a submission still waits for its own: its SENT_TURN_WAIT_MS start now (once). */
+function startSentClock() {
+  if (sentAt === undefined || sentClockAt !== undefined) return
+  sentClockAt = Date.now()
+  sentTicksLeft = Math.ceil(SENT_TURN_WAIT_MS / HANDOFF_POLL_MS)
+}
+function endSentWait() {
+  sentAt = undefined
+  sentClockAt = undefined
+  sentTicksLeft = 0
+}
 function turnBusy(): boolean {
-  if (commandSentAt !== undefined && commandTicksLeft > 0 && Date.now() - commandSentAt < COMMAND_TURN_WAIT_MS) return true
-  return turnBusyAt !== undefined && Date.now() - turnBusyAt < TURN_STALE_MS
+  return sentWaits() || openTurnsLive() > 0 || (turnBusyAt !== undefined && Date.now() - turnBusyAt < TURN_STALE_MS)
 }
 async function setTurnBusy($: EngineInterface, busy: boolean) {
   const was = turnBusyAt !== undefined
   turnBusyAt = busy ? Date.now() : undefined
-  if (!busy) {
-    commandSentAt = undefined
-    commandTicksLeft = 0
-  }
   if (was !== busy) $.ui.invalidate('ui.render')
 }
 
@@ -1900,8 +1915,18 @@ async function sameChat($: EngineInterface): Promise<boolean> {
 }
 // The id of the first main turn begun after the handoff's own turn was sent: its answer is the handoff.
 let handoffTurnId: string | undefined
-// Main-loop turns begun and not yet ended, by id: the app follows every turn.start with its turn.complete.
-const openTurns = new Set<string>()
+// Main-loop turns begun and not yet ended, by id, with when each began: the app follows every turn.start with its
+// turn.complete. One with neither its start nor a request for TURN_STALE_MS counts as over, so a missed end never
+// holds the handoff and the bands for good.
+const openTurns = new Map<string, number>()
+function openTurnsLive(): number {
+  const now = Date.now()
+  for (const [id, began] of openTurns) if (now - Math.max(began, turnBusyAt ?? 0) >= TURN_STALE_MS) openTurns.delete(id)
+  return openTurns.size
+}
+// Main turns begun: a turn that ran between the last look and the handoff's /clear (queued to run once the session
+// is idle) is told by this.
+let turnsBegun = 0
 // Moves on at every main turn begun and every message sent from elsewhere: a handoff that clears by itself is called
 // off when it moved while the handoff was written.
 let chatMoves = 0
@@ -1938,6 +1963,11 @@ async function startHandoff($: EngineInterface, full = false, after: HandoffAfte
   }
   handoffChat = chat
   await update($, handoffStage, () => 'writing')
+  // Called off meanwhile: its call-off cleared the stage before this wrote it.
+  if (gen !== handoffGen) {
+    await update($, handoffStage, () => null)
+    return false
+  }
   await setHandoffCard($, 'writing', handoffFull)
   return true
 }
@@ -1949,6 +1979,9 @@ async function lastHandoffChoice($: EngineInterface): Promise<HandoffChoice> {
   const after = (['continue', 'confirm', 'copy'] as const).find(a => a === kept?.after) ?? config.handoffAfter
   return { kind, after }
 }
+
+// /clear is queued with the engine once the handoff is being cleared, and cannot be taken back from there.
+const CLEARING_SAID = 'The chat is being cleared for the handoff (once Claude is idle), so it can no longer be called off.'
 
 /** Calls off a handoff not being cleared yet: waiting, being written, or written. A turn of its own still running
  * answers on, and its answer is not taken. */
@@ -1965,7 +1998,11 @@ async function callOffHandoff($: EngineInterface, why = 'called off'): Promise<b
 /** Opens the handoff bar above the prompt: the footer's ⇥ and the swamp band's Handoff. Pressed again while a handoff
  * waits, it calls that handoff off. */
 async function openHandoffBar($: EngineInterface) {
-  if (handoffPhase !== 'clearing' && (await callOffHandoff($))) return
+  if (handoffPhase === 'clearing') {
+    $.ui.toast(`effortless: ${CLEARING_SAID}`)
+    return
+  }
+  if (await callOffHandoff($)) return
   if (handoffPhase !== 'idle') return
   const choice = await lastHandoffChoice($)
   await update($, handoffPick, () => choice)
@@ -2065,6 +2102,11 @@ async function sendHandoffTurn($: EngineInterface, gen: number, text: string | u
 async function checkHandoffTurnBegan($: EngineInterface) {
   if (handoffPhase !== 'turn' || handoffTurnId !== undefined || handoffSentAt === undefined) return
   const now = await $.clock.now().catch(() => Date.now())
+  // Queued behind a turn still running: its minute starts once no turn runs.
+  if (turnRunsOrWaits()) {
+    if (handoffPhase === 'turn' && handoffTurnId === undefined && handoffSentAt !== undefined) handoffSentAt = now
+    return
+  }
   if (handoffPhase === 'turn' && handoffTurnId === undefined && handoffSentAt !== undefined && now - handoffSentAt >= HANDOFF_TURN_WAIT_MS)
     await callOffHandoff($, 'called off: no turn began for it, so nothing was written or cleared')
 }
@@ -2134,7 +2176,7 @@ async function writeHandoff($: EngineInterface, gen: number) {
 }
 
 function turnRunsOrWaits(): boolean {
-  return openTurns.size > 0 || turnBusy()
+  return openTurnsLive() > 0 || turnBusy()
 }
 
 /** Whether the handoff waits for now, before it is begun and again before the chat is cleared: for a turn to end (its
@@ -2269,6 +2311,7 @@ async function deliverHandoff($: EngineInterface, gen: number, moves: number) {
       await update($, handoffCard, () => null)
       return
     }
+    const turnsSeen = turnsBegun
     const ran = await $.command.run({ command: 'clear', args: '' }).then(
       () => undefined,
       (error: unknown) => (error instanceof Error ? error.message : String(error)),
@@ -2291,6 +2334,13 @@ async function deliverHandoff($: EngineInterface, gen: number, moves: number) {
       throw new Error(ran)
     }
     cleared = true
+    // /clear waits for the session to be idle: a turn that ran before it (a message on its way at the last look) is
+    // not in the handoff. It is not carried on from by itself: the person reads it first.
+    if (turnsBegun !== turnsSeen) {
+      await update($, handoffCard, () => null).catch(() => undefined)
+      await keepHandoff($, message, 'a turn ran before the chat was cleared and the handoff does not cover it')
+      return
+    }
     // Under the first reply of the cleared chat, gone with the one after it. Its failure must not lose the handoff.
     await setHandoffCard($, 'done', handoffFull).catch(() => undefined)
     const entered = await $.prompt.submit({ text: message }).catch((error: unknown) => ({ drop: error instanceof Error ? error.message : String(error) }))
@@ -3566,8 +3616,8 @@ function startTimers($: EngineInterface, from: 'start' | 'draw') {
       })
     void writeRenderLog($).catch(() => undefined)
     void writeTimingLog($).catch(() => undefined)
-    // A slash command's wait for its turn (see commandSentAt) ends: the bands it held are drawn again.
-    if (commandTicksLeft > 0 && --commandTicksLeft === 0) $.ui.invalidate('ui.render')
+    // A submission's wait for its turn (see sentAt) ends: the bands it held are drawn again.
+    if (sentClockAt !== undefined && sentTicksLeft > 0 && --sentTicksLeft === 0) $.ui.invalidate('ui.render')
     void finishHandoff($).catch(() => undefined)
   })
 }
@@ -4918,6 +4968,7 @@ export const register: Register = (on, options) => {
     // A new session has no turn running yet: one whose end was never heard is not waited on. Its subagents are read
     // afresh within the second.
     openTurns.clear()
+    endSentWait()
     agentsLive = 0
     // A reload loses the handoff under way (its state lives in this module): what the band kept of it goes too, or it
     // would say a handoff runs that nothing drives.
@@ -5012,7 +5063,10 @@ export const register: Register = (on, options) => {
   // does one begun while the written handoff waits for the press.
   on('turn.start', async ($, e, next) => {
     if (e.agentId === undefined) {
-      openTurns.add(e.turnId)
+      openTurns.set(e.turnId, Date.now())
+      // The submission waited for has its turn now (or went into this one).
+      endSentWait()
+      turnsBegun++
       chatMoves++
       if (handoffPhase === 'turn') {
         if (handoffTurnId === undefined) handoffTurnId = e.turnId
@@ -5027,7 +5081,11 @@ export const register: Register = (on, options) => {
   // The handoff's own turn ended: its answer is kept and shown on the ready band, which waits for the person's press.
   on('turn.complete', async ($, e, next) => {
     // Taken at once, before anything here waits: only the handoff's own turn's answer is the handoff.
-    if (!e.agentId) openTurns.delete(e.turnId)
+    if (!e.agentId) {
+      openTurns.delete(e.turnId)
+      // A message sent during this turn may begin one of its own next: it is given SENT_TURN_WAIT_MS to.
+      if (openTurnsLive() === 0) startSentClock()
+    }
     const handoffTurn = !e.agentId && handoffPhase === 'turn' && handoffTurnId !== undefined && e.turnId === handoffTurnId
     // The handoff this turn answered: what is done below, after the waits, is done to it only.
     const turnGen = handoffGen
@@ -5154,6 +5212,7 @@ export const register: Register = (on, options) => {
     }
     if (arg === 'save') return { text: await toggleSave($) }
     if (arg === 'handoff off') {
+      if (handoffPhase === 'clearing') return { text: CLEARING_SAID }
       return { text: (await callOffHandoff($)) ? 'The handoff is called off.' : 'No handoff is waiting to be called off.' }
     }
     if (arg === 'handoff go') return { text: goReadyHandoff($) }
@@ -5164,7 +5223,11 @@ export const register: Register = (on, options) => {
         return {
           text: handoffPhase === 'ready'
             ? 'A written handoff waits on the band. Run /effortless handoff go to clear the chat and send it, or /effortless handoff off to call it off.'
-            : 'A handoff is already under way. Run /effortless handoff off to call it off.',
+            : handoffPhase === 'clearing'
+              ? CLEARING_SAID
+              : handoffPhase === 'idle'
+                ? 'The handoff did not start: the note above says why.'
+                : 'A handoff is already under way. Run /effortless handoff off to call it off.',
         }
       const what = handoffWhat({ kind: full ? 'full' : 'quick', after }, config.handoffSkill)
       return { text: `Writing the ${full ? 'full' : 'quick'} handoff. ${what.by}. ${what.then}` }
@@ -5244,19 +5307,29 @@ Saved to ${out}.md and .json` }
     return { text: `Keeping the current model.` }
   })
 
-  on('prompt.submit', async ($, e, next) => {
+  on('prompt.submit', async ($, e, nextRaw) => {
     // effortless's own command, typed: it answers in place and starts no turn, so it is no message that a turn would
-    // follow. Counted as one, its turn.complete never came and the handoff (and the bands) waited TURN_STALE_MS.
-    if (ownCommand(e.command?.name, userText(e.text))) return next(e)
+    // follow. Counted as one, the handoff (and the bands) waited for a turn that never came.
+    if (ownCommand(e.command?.name, userText(e.text))) return nextRaw(e)
     // A message from elsewhere (the person, a notification): a handoff written meanwhile is called off.
     chatMoves++
     chatBegun = true
-    // A slash command may start no turn (see commandSentAt); a turn it starts is counted from its first request.
-    if (e.command !== undefined || userText(e.text).trimStart().startsWith('/')) {
-      commandSentAt = Date.now()
-      commandTicksLeft = Math.ceil(COMMAND_TURN_WAIT_MS / HANDOFF_POLL_MS)
-      $.ui.invalidate('ui.render')
-    } else await setTurnBusy($, true)
+    // Waited for till its turn begins (see sentAt), from now: the judge below may take seconds before it is passed on.
+    endSentWait()
+    sentAt = Date.now()
+    const sent = sentAt
+    $.ui.invalidate('ui.render')
+    // Every way on below goes through here: what came of the submission settles the wait.
+    const next = async (x: typeof e) => {
+      const entered = await nextRaw(x)
+      if (sentAt === sent) {
+        if ('drop' in entered && entered.drop !== undefined) endSentWait()
+        // Entered with no turn running: it begins one at once, or none at all.
+        else if (openTurnsLive() === 0) startSentClock()
+        $.ui.invalidate('ui.render')
+      }
+      return entered
+    }
     turnCost = 0
     // A landed handoff's card goes once the next message is sent.
     const card = await read($, handoffCard)

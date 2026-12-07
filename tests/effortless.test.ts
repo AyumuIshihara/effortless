@@ -2782,7 +2782,7 @@ describe('handoff', () => {
     const filled: string[] = []
     on('prompt.fill', (_$, e) => {
       filled.push(String((e as { text?: string }).text))
-      return { value: { isFilled: true } } as never
+      return { isFilled: true } as never
     })
     const toasts = toastsOf(on)
     const mocked = mock.clock(on)
@@ -2825,6 +2825,108 @@ describe('handoff', () => {
     await mocked.advance(1500)
     expect(await pressReady($)).toContain('Goal: once.')
     await footer.unmount()
+  })
+
+  test("a message typed mid-turn holds a Quick handoff past that turn's end, till its own turn has run", async ($, on) => {
+    const { forked, ran } = handoffEngine(on)
+    const mocked = mock.clock(on)
+    await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
+    const footer = await $.ui.mount(FOOTER)
+    await $.prompt.submit({ text: 'refactor the parser', wait: false, origin: { kind: 'composer' } })
+    await startTurn($, 't1', 'refactor the parser')
+    await handOff($, footer, ['handoff-quick'])
+    await $.prompt.submit({ text: 'and add tests', wait: false, origin: { kind: 'composer' } })
+    await $.turn.complete({ turnId: 't1', answer: 'Refactored.', durationMs: 1, isAborted: false, reason: 'answer' } as never)
+    // Its own turn has not begun yet: nothing is written, whatever the gap.
+    await mocked.advance(5000)
+    expect(forked).toEqual([])
+    await startTurn($, 't2', 'and add tests')
+    await mocked.advance(5000)
+    expect(forked).toEqual([])
+    await $.turn.complete({ turnId: 't2', answer: 'Tests added.', durationMs: 1, isAborted: false, reason: 'answer' } as never)
+    await mocked.advance(2500)
+    expect(forked).toEqual([HANDOFF_PROMPT])
+    expect(ran.filter(c => c === 'clear')).toHaveLength(1)
+    await footer.unmount()
+  })
+
+  test('a submission still being passed on (the judge at work) holds the handoff however long it takes', async ($, on) => {
+    let pass: (v: unknown) => void = () => undefined
+    const { forked } = handoffEngine(on, [], {
+      submit: text => (text === '/review' ? new Promise(r => { pass = r }) : { text }),
+    })
+    const mocked = mock.clock(on)
+    await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
+    const footer = await $.ui.mount(FOOTER)
+    const sending = $.prompt.submit({ text: '/review', wait: false, origin: { kind: 'composer' } })
+    await handOff($, footer, ['handoff-quick'])
+    await mocked.advance(20_000)
+    expect(forked).toEqual([])
+    await startTurn($, 't1', '/review')
+    pass({ text: '/review' })
+    await sending
+    await $.turn.complete({ turnId: 't1', answer: 'Reviewed.', durationMs: 1, isAborted: false, reason: 'answer' } as never)
+    await mocked.advance(2500)
+    expect(forked).toEqual([HANDOFF_PROMPT])
+    await footer.unmount()
+  })
+
+  test('a dropped submission does not hold the handoff', async ($, on) => {
+    const { forked, ran } = handoffEngine(on, [], {
+      submit: text => (text === '/blocked' ? { drop: 'blocked by a hook' } : { text }),
+    })
+    const mocked = mock.clock(on)
+    await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
+    const footer = await $.ui.mount(FOOTER)
+    await $.prompt.submit({ text: '/blocked', wait: false, origin: { kind: 'composer' } })
+    await handOff($, footer, ['handoff-quick'])
+    await mocked.advance(2500)
+    expect(forked).toEqual([HANDOFF_PROMPT])
+    expect(ran.filter(c => c === 'clear')).toHaveLength(1)
+    await footer.unmount()
+  })
+
+  test('a turn that ran before the queued /clear: the handoff goes in the prompt box, not sent; it cannot be called off meanwhile', async ($, on) => {
+    let cleared: (v: unknown) => void = () => undefined
+    const chat = { id: 'chat-a' }
+    const { ran, submitted } = handoffEngine(on, [], {
+      chat: () => chat.id,
+      run: command => (command === 'clear' ? new Promise(r => { cleared = r }) : { text: 'ok' }),
+    })
+    const filled: string[] = []
+    on('prompt.fill', (_$, e) => {
+      filled.push(String((e as { text?: string }).text))
+      return { isFilled: true } as never
+    })
+    const toasts = toastsOf(on)
+    const mocked = mock.clock(on)
+    await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
+    const footer = await $.ui.mount(FOOTER)
+    await handOff($, footer, ['handoff-quick'])
+    await mocked.advance(1500)
+    expect(ran).toContain('clear')
+    // /clear is queued: the handoff can no longer be called off, and both ways say so.
+    expect(String((await $.command.run({ command: 'effortless', args: 'handoff off' })).text)).toContain('can no longer be called off')
+    expect(String((await $.command.run({ command: 'effortless', args: 'handoff' })).text)).toContain('can no longer be called off')
+    // A turn runs before the clear does.
+    await startTurn($, 't1', 'late message')
+    await $.turn.complete({ turnId: 't1', answer: 'Late work.', durationMs: 1, isAborted: false, reason: 'answer' } as never)
+    chat.id = 'chat-cleared'
+    cleared({ text: 'ok' })
+    await mocked.advance(1500)
+    expect(submitted.some(t => t.includes('Goal: quick.'))).toBe(false)
+    expect(filled.some(t => t.includes('Goal: quick.'))).toBe(true)
+    expect(toasts.join(' ')).toContain('a turn ran before the chat was cleared')
+    await footer.unmount()
+  })
+
+  test('/effortless handoff in a chat whose id cannot be read says it did not start', async ($, on) => {
+    const { forked } = handoffEngine(on, [], { chat: () => '' })
+    const mocked = mock.clock(on)
+    await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
+    expect(String((await $.command.run({ command: 'effortless', args: 'handoff' })).text)).toContain('did not start')
+    await mocked.advance(2500)
+    expect(forked).toEqual([])
   })
 
   test('⇥ opens the handoff bar; it says what happens and starts nothing until Go', async ($, on) => {
@@ -3382,13 +3484,16 @@ describe('swamp band and setup entry', () => {
     engine(on)
     const mocked = mock.clock(on)
     on('turn.complete', () => ({ text: '' }) as never)
+    on('turn.start', (_$, e) => ({ turnId: e.turnId }) as never)
     on('session.usage', () => ({ value: { context: { tokens: 200_000, window: 250_000, percent: 80 } } }) as never)
     await start($, on)
     const guide = await $.ui.mount(DESK_BAND)
     await guide.press({ key: 'setup-close' })
     await guide.unmount()
     await mocked.advance(16_000)
+    // As in the app: the submission, then its turn's start, and its end.
     await $.prompt.submit({ text: '/status', wait: false, origin: { kind: 'composer' } })
+    await $.turn.start({ text: '/status', turnId: 't1' } as never)
     const busy = await $.ui.mount(DESK_BAND).catch(() => null)
     expect(busy ? await drawn(busy) : '').not.toContain('Chat is getting swamped')
     await busy?.unmount()
