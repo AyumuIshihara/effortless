@@ -2730,6 +2730,58 @@ async function openPluginSettings($: EngineInterface) {
 let settingsAskPending = true
 let settingsAskedAt = Number.NEGATIVE_INFINITY
 const SETTINGS_ASK_MS = 15_000
+// When the read of the settings request under way began (performance.now()): one at a time, and one left unanswered
+// for STORE_READ_STALE_MS no longer holds the next.
+let settingsAskingSince: number | undefined
+const STORE_READ_STALE_MS = 30_000
+// A draw that was due to read came while a read was under way: what that read says may be from before, so one more read
+// follows it. Read, not drawn again: a draw asked for here could be turned away in its turn, and so on without end.
+let settingsAskTurnedAway = false
+
+/**
+ * Looks in the store for a settings request for this chat, when one is due, without holding the draw that asks: the
+ * store is one file every chat shares, and a draw waited seconds for it. A request found opens the panel right after;
+ * a read that fails is made again at the next draw.
+ */
+function askSettingsRequest($: EngineInterface) {
+  const now = performance.now()
+  if (!(!chatBegun || settingsAskPending || now - settingsAskedAt >= SETTINGS_ASK_MS)) return
+  if (settingsAskingSince !== undefined && now - settingsAskingSince < STORE_READ_STALE_MS) {
+    settingsAskTurnedAway = true
+    return
+  }
+  readSettingsRequest($)
+}
+
+/** One read of the settings request (askSettingsRequest), and one more after it where a draw was turned away meanwhile. */
+function readSettingsRequest($: EngineInterface) {
+  const now = performance.now()
+  settingsAskPending = false
+  settingsAskedAt = now
+  settingsAskingSince = now
+  settingsAskTurnedAway = false
+  void (async () => {
+    let asked: unknown
+    try {
+      asked = await $.store.get('openSettingsAt')
+    } catch {
+      settingsAskPending = true
+      return
+    }
+    if (!asked || typeof asked !== 'object') return
+    const { session, at } = asked as { session?: string; at?: number }
+    if (typeof at !== 'number' || session !== (await $.session.id().catch(() => ''))) return
+    await $.store.set('openSettingsAt', null)
+    // Opened by a timer, as the command opens it: no draw is on in this call, and the panel's write draws it.
+    if (Date.now() - at < 60_000 && !(await read($, settingsOpen))) $.clock.after(0, () => void openPluginSettingsHere($).catch(() => undefined))
+  })()
+    .catch(() => undefined)
+    .finally(() => {
+      if (settingsAskingSince !== now) return
+      settingsAskingSince = undefined
+      if (settingsAskTurnedAway) readSettingsRequest($)
+    })
+}
 // Whether this load has seen a prompt or a request of the chat. Before a chat's first message the app may run each
 // command in a session of its own, so a request another load wrote is looked for at every draw until then.
 let chatBegun = false
@@ -2737,6 +2789,53 @@ let chatBegun = false
 let savedHereAt = 0
 // The "Settings saved" card is looked for in the store this long after a load or a save: the save reloads the plugin.
 const SAVED_ASK_MS = 10_000
+// When the settings were last saved, the latest the store or this load said; which card says so (0 for none: each card
+// has its number, so an earlier card's timer does not take a later one away); and when the read of it under way began
+// (performance.now(); one at a time, as the settings request's).
+let savedAtSeen: number | null = null
+let savedCard = 0
+let savedCards = 0
+let savedAskingSince: number | undefined
+let savedAskTurnedAway = false
+
+/** The card for settings saved at `savedAt`, `since` ms ago by the host's clock: shown for what is left of SAVED_CARD_MS,
+ * and drawn away when that is over. */
+function showSavedCard($: EngineInterface, savedAt: number, since: number) {
+  savedAtSeen = savedAt
+  if (since < 0 || since >= SAVED_CARD_MS) return
+  const card = (savedCards += 1)
+  savedCard = card
+  $.clock.after(SAVED_CARD_MS - since, () => {
+    if (savedCard !== card) return
+    savedCard = 0
+    $.ui.invalidate('ui.render')
+  })
+  $.ui.invalidate('ui.render')
+}
+
+/** Reads when the settings were saved without holding the draw (the store is one file every chat shares); a time recent
+ * enough shows the card a draw later. An answer no later than one known here changes nothing. A draw that comes while a
+ * read is under way makes one more read follow it, as for the settings request. */
+function askSavedAt($: EngineInterface) {
+  const now = performance.now()
+  if (savedAskingSince !== undefined && now - savedAskingSince < STORE_READ_STALE_MS) {
+    savedAskTurnedAway = true
+    return
+  }
+  savedAskingSince = now
+  savedAskTurnedAway = false
+  void (async () => {
+    const value = await $.store.get('settingsSavedAt')
+    if (typeof value !== 'number' || (savedAtSeen !== null && value <= savedAtSeen)) return
+    showSavedCard($, value, (await $.clock.now().catch(() => Date.now())) - value)
+  })()
+    .catch(() => undefined)
+    .finally(() => {
+      if (savedAskingSince !== now) return
+      savedAskingSince = undefined
+      if (savedAskTurnedAway) askSavedAt($)
+    })
+}
 
 /** The settings rows the panel changes, by field: saved as the plugin's own setting and used at once. */
 // Small purple marks beside the settings rows' titles: text glyphs, which draw wherever text does (an Svg there did not).
@@ -2830,11 +2929,13 @@ async function saveDraft($: EngineInterface) {
   await update($, settingsDraft, () => ({}))
   await update($, settingsOpen, () => false)
   // Said by a card above the prompt, not a toast. Kept in the store: each setting written reloads the plugin.
-  await $.store.set('settingsSavedAt', await $.clock.now().catch(() => Date.now()))
+  const savedAt = await $.clock.now().catch(() => Date.now())
+  // The card shows once the time is kept: a store that refused it shows no card here.
+  await $.store.set('settingsSavedAt', savedAt)
   savedHereAt = Date.now()
-  $.ui.invalidate('ui.render')
+  showSavedCard($, savedAt, 0)
   await $.store.set('setupSave', changes)
-  await drainSetupSave($)
+  await drainSetupSave($, true)
 }
 
 /** A TYPESAFE_API_KEY line set in an .env file's text: replaced where it is, added where it is not. */
@@ -2958,23 +3059,50 @@ async function flushSetup($: EngineInterface) {
     if (value !== undefined && value.trim() !== saved[field]) changes[field] = value.trim()
   }
   await $.store.set('setupSave', changes)
-  await drainSetupSave($)
+  await drainSetupSave($, true)
 }
 
 let drainingSetup = false
+// A save here wrote the queue while a drain ran: what it read may be from before the write, so it reads once more
+// before it ends. A draw that finds a drain running leaves it alone, so a slow store does not keep one going.
+let drainAgain = false
+// This load has read the queue of setup changes once: the draws stop looking. A save made here drains it itself.
+let setupQueueRead = false
 
 /**
  * Saves the setup's changes one at a time from the store. Each saved setting reloads the plugin, which cuts off a loop
  * here, so a field leaves the store before it is saved and the reloaded plugin carries on with the rest.
  */
-async function drainSetupSave($: EngineInterface) {
-  if (drainingSetup) return
+async function drainSetupSave($: EngineInterface, wrote = false) {
+  if (drainingSetup) {
+    if (wrote) drainAgain = true
+    return
+  }
   drainingSetup = true
+  drainAgain = false
+  // Read through again before the draws stop looking: what this drain was called for may fail on its way.
+  setupQueueRead = false
   try {
     for (;;) {
-      const queue = ((await $.store.get('setupSave').catch(() => null)) ?? {}) as Record<string, string>
+      let held: unknown
+      try {
+        held = await $.store.get('setupSave')
+      } catch {
+        // Unread: the draws look again.
+        return
+      }
+      const queue = (held ?? {}) as Record<string, string>
       const [field] = Object.keys(queue)
-      if (!field) return
+      if (!field) {
+        if (!drainAgain) {
+          // Read through to the end: the draws stop looking. A drain cut short (a write or a save that failed) leaves this
+          // false, so the next draw carries on with the rest.
+          setupQueueRead = true
+          return
+        }
+        drainAgain = false
+        continue
+      }
       const { [field]: value, ...rest } = queue
       await $.store.set('setupSave', Object.keys(rest).length ? rest : null)
       if (field in SETTING_FIELDS) await saveSetting($, field as keyof typeof SETTING_FIELDS, value)
@@ -3383,6 +3511,9 @@ async function writeRenderLog($: EngineInterface) {
 // Per surface: when its last draw was asked (performance.now) and how many it has had in this load.
 const drawAskedAt = new Map<string, number>()
 const drawsBySurface = new Map<string, number>()
+// The draws of this load under way, and how many have begun: a slow draw's line says how many ran beside it.
+let drawsInFlight = 0
+let drawSerial = 0
 /** Whether a draw goes in the timing log: a failed one, the first five of its surface, a slow one (200 ms), or one after a
  * long quiet (5000 ms). */
 export function drawLogged(drawsSoFar: number, tookMs: number, gapMs: number, failed = false): boolean {
@@ -3391,14 +3522,17 @@ export function drawLogged(drawsSoFar: number, tookMs: number, gapMs: number, fa
 /** One timing-log line for a draw: how long it took, how long after the previous ask (-1 for the first), how it ended. */
 export function drawLine(iso: string, session: string, tookMs: number, gapMs: number, failed: boolean, steps?: DrawSteps): string {
   const where = steps
-    ? ` steps restore=${Math.round(steps.restore)} ask=${Math.round(steps.ask)} build=${Math.round(steps.build)} app=${Math.round(steps.app)} ping=${Math.round(steps.ping)}`
+    ? ` steps restore=${Math.round(steps.restore)} ask=${Math.round(steps.ask)} build=${Math.round(steps.build)} app=${Math.round(steps.app)} ping=${Math.round(steps.ping)}` +
+      (steps.bands === undefined ? '' : ` bands=${Math.round(steps.bands)}`) +
+      (steps.overlap === undefined ? '' : ` overlap=${steps.overlap}`)
     : ''
   return `${iso} ${session} draw took ${Math.round(tookMs)} ms gap ${Math.round(gapMs)} ms ${failed ? 'failed' : 'ok'}${where}`
 }
-/** Where a slow draw's time went, in ms: restoring the cache, asking the store for the settings request and the chat's id,
- * the build (all the rest before the hand-on, store reads and writes included), the app's own draw, and one round trip to
- * the host's clock (`$.clock.now()`). */
-export type DrawSteps = { restore: number; ask: number; build: number; app: number; ping: number }
+/** Where a slow draw's time went, in ms: restoring the cache, starting the read of the settings request, the build (all
+ * the rest before the hand-on), the app's own draw, and one round trip to the host's clock (`$.clock.now()`). Of the
+ * build, `bands` is the part before the rows at rest (the bands and cards looked for), where the draw got that far.
+ * `overlap` counts the other draws of this load that ran during this one (begun before it or during it). */
+export type DrawSteps = { restore: number; ask: number; build: number; app: number; ping: number; bands?: number; overlap?: number }
 /** One timing-log line for an update check: how long, and which way the version was found. */
 export function updateLine(iso: string, session: string, ms: number, via: UpdateVia, ok: boolean): string {
   return `${iso} ${session} update check ${Math.round(ms)} ms via ${via} ${ok ? 'ok' : 'failed'}`
@@ -5251,6 +5385,14 @@ export const register: Register = (on, options) => {
   settingsAskedAt = Number.NEGATIVE_INFINITY
   chatBegun = false
   savedHereAt = 0
+  // Reads under way from an earlier load hold nothing here; the card and the setup queue start over with this load.
+  settingsAskingSince = undefined
+  settingsAskTurnedAway = false
+  savedAtSeen = null
+  savedCard = 0
+  savedAskingSince = undefined
+  savedAskTurnedAway = false
+  setupQueueRead = false
   // A load starts its logs over: the chat is not known until a session start or the id is asked for.
   loadedSession = '-'
   sessionAsk = undefined
@@ -6230,8 +6372,15 @@ Saved to ${out}.md and .json` }
     // Where the time of this draw goes, on this call's own variables (draws overlap): shown in the timing log for a slow draw.
     let restoreMs = 0
     let askMs = 0
+    const overlapAtStart = drawsInFlight
+    const serialAtStart = drawSerial
+    drawsInFlight += 1
+    drawSerial += 1
+    // Where the rows at rest began (performance.now()): the build before it went on the bands and cards.
+    let restAt: number | undefined
     try {
-    void drainSetupSave($).catch(() => undefined)
+    // The store is one file every chat shares, and a draw waited seconds for it: the queue is looked at until it is read.
+    if (!setupQueueRead) void drainSetupSave($).catch(() => undefined)
     void afterLoad($).catch(() => undefined)
     const restoreStartedAt = performance.now()
     await restoreCache($).catch(() => undefined)
@@ -6254,32 +6403,10 @@ Saved to ${out}.md and .json` }
       return (handed = next(e))
     }
     const askStartedAt = performance.now()
-    // The store is asked at every draw until the chat begins; after that only where a request may be waiting: one this
-    // load made, the first draw of a load, and else every SETTINGS_ASK_MS.
-    const isAskDue = !chatBegun || settingsAskPending || askStartedAt - settingsAskedAt >= SETTINGS_ASK_MS
-    let asked: unknown = null
-    if (isAskDue) {
-      settingsAskPending = false
-      settingsAskedAt = askStartedAt
-      try {
-        asked = await $.store.get('openSettingsAt')
-      } catch (error) {
-        // Unread: asked again at the next draw, and the draw fails as it did.
-        settingsAskPending = true
-        throw error
-      }
-    }
-    const askedHere =
-      asked && typeof asked === 'object' && (asked as { session?: string }).session === (await $.session.id().catch(() => ''))
-        ? (asked as { at: number }).at
-        : null
+    // The store is looked at every draw until the chat begins; after that only where a request may be waiting: one this
+    // load made, the first draw of a load, and else every SETTINGS_ASK_MS. Not waited for (askSettingsRequest).
+    askSettingsRequest($)
     askMs = performance.now() - askStartedAt
-    if (typeof askedHere === 'number') {
-      await $.store.set('openSettingsAt', null)
-      // The state cannot be written while a draw is on: the panel is opened right after it, and that write draws it.
-      if (Date.now() - askedHere < 60_000 && !(await read($, settingsOpen)))
-        $.clock.after(0, () => void openPluginSettingsHere($).catch(() => undefined))
-    }
     lastRenderBranch = (await read($, settingsOpen)) ? 'drew the settings panel' : 'drew a band or nothing'
     const { Box, Text, Button, Svg, Link } = themedEls($.ui.resolve(e))
     // The settings panel: a branded header bar, then one compact row per setting, a dim hint at the end of each row.
@@ -7076,14 +7203,9 @@ Saved to ${out}.md and .json` }
     // A new version: offered, updating, or just updated (gone after UPDATED_CARD_MS or ✕). Desktop only; the terminal
     // has /effortless update.
     const mayBeSaved = Date.now() - loadedAt < SAVED_ASK_MS || Date.now() - savedHereAt < SAVED_ASK_MS
-    const savedAt = mayBeSaved ? ((await $.store.get('settingsSavedAt').catch(() => null)) as number | null) : null
-    if (typeof savedAt === 'number') {
-      const since = (await $.clock.now().catch(() => Date.now())) - savedAt
-      if (since >= 0 && since < SAVED_CARD_MS) {
-        $.clock.after(SAVED_CARD_MS - since + 50, () => $.ui.invalidate('ui.render'))
-        return savedCardTree($, e)
-      }
-    }
+    // Read only shortly after a load or a save; an answer that comes later still shows the card (showSavedCard).
+    if (mayBeSaved) askSavedAt($)
+    if (savedCard !== 0) return savedCardTree($, e)
     const upd = e.surface === 'terminal' ? null : await read($, updateCard)
     if (upd && !(upd.stage === 'done' && (await $.clock.now()) - upd.at >= UPDATED_CARD_MS)) return updateCardTree($, e, upd)
     const compactNow = e.surface === 'terminal' ? null : await compactCard($, !!e.props.isWorking)
@@ -7203,6 +7325,7 @@ Saved to ${out}.md and .json` }
       )
     }
     // At rest: the dashboard, unless the person picked the minimal look (the footer's buttons, no band).
+    restAt = performance.now()
     if (config.layout === 'default') {
       if (e.surface === 'terminal') return dashboardBand($, e)
       const { question } = await effortRows($, e)
@@ -7237,6 +7360,7 @@ Saved to ${out}.md and .json` }
       // The time includes the app's own draw, where this call handed on to it; its failure is the app's, not rethrown here.
       const builtAt = performance.now()
       if (handed) await handed.catch(() => { drawFailed = true })
+      drawsInFlight -= 1
       // How long the draws take, for the draws a load makes: the timing log says where a slow start goes.
       // Kept: a failed draw, the first five of a surface, any slow draw (200 ms), and any draw after a long quiet.
       const endedAt = performance.now()
@@ -7248,7 +7372,14 @@ Saved to ${out}.md and .json` }
         else {
           // A slow draw also says where its time went (DrawSteps). The ping is not awaited by the draw: a host that never
           // answers must not hold it, and the line is then not written.
-          const steps = { restore: restoreMs, ask: askMs, build: Math.max(0, builtAt - drawStartedAt - restoreMs - askMs), app: endedAt - builtAt }
+          const steps = {
+            restore: restoreMs,
+            ask: askMs,
+            build: Math.max(0, builtAt - drawStartedAt - restoreMs - askMs),
+            app: endedAt - builtAt,
+            ...(restAt === undefined ? {} : { bands: Math.max(0, restAt - drawStartedAt - restoreMs - askMs) }),
+            overlap: overlapAtStart + (drawSerial - serialAtStart - 1),
+          }
           const pingStartedAt = performance.now()
           void (async () => { await $.clock.now() })()
             .catch(() => undefined)

@@ -4349,12 +4349,27 @@ describe('settings panel', () => {
   // The engine beneath, with a store that counts the reads of a key and a list of commands that can stop answering.
   const watched = (on: On) => {
     // The setup is done already, so the footer offers the settings.
-    const w = { reads: {} as Record<string, number>, listHangs: false, lists: 0, held: { setupDone: true } as Record<string, unknown> }
+    // A key in hangs is never answered; one in fails is refused; one in gated answers what it held when asked, once
+    // w.open() is called.
+    let opened: () => void = () => undefined
+    let gate = new Promise<void>(resolve => (opened = resolve))
+    const w = {
+      reads: {} as Record<string, number>, listHangs: false, lists: 0, held: { setupDone: true } as Record<string, unknown>,
+      hangs: new Set<string>(), fails: new Set<string>(), gated: new Set<string>(), refused: new Set<string>(),
+      open: () => {
+        opened()
+        gate = new Promise<void>(resolve => (opened = resolve))
+      },
+    }
     on('store.get', ((_$: unknown, e: { key: string }) => {
       w.reads[e.key] = (w.reads[e.key] ?? 0) + 1
-      return { value: w.held[e.key] }
+      if (w.hangs.has(e.key)) return new Promise(() => undefined)
+      if (w.fails.has(e.key)) throw new Error('store unreadable')
+      const value = w.held[e.key]
+      return w.gated.has(e.key) ? gate.then(() => ({ value })) : { value }
     }) as never)
     on('store.set', ((_$: unknown, e: { key: string; value: unknown }) => {
+      if (w.refused.has(e.key)) throw new Error('store unwritable')
       w.held[e.key] = e.value
       return { value: undefined }
     }) as never)
@@ -4414,8 +4429,8 @@ describe('settings panel', () => {
     const lists = w.lists
     w.held.openSettingsAt = { at: Date.now(), session: '' }
     await panelShown($)
-    expect(w.held.openSettingsAt).toBe(null)
     await clock.advance(1)
+    expect(w.held.openSettingsAt).toBe(null)
     expect(await panelShown($)).toBe(true)
     expect(w.lists - lists).toBe(1)
     await pressFooter($, 'settings')
@@ -4442,6 +4457,177 @@ describe('settings panel', () => {
     expect(w.held.openSettingsAt).toBe(null)
   })
 
+  test('a draw does not wait for the store: a settings request it never answers holds no draw', { options: { layout: 'minimal' }, timeoutMs: 20_000 } as never, async ($, on) => {
+    const w = watched(on)
+    mock.clock(on)
+    await start($, on)
+    w.hangs.add('openSettingsAt')
+    w.hangs.add('settingsSavedAt')
+    const from = { request: w.reads.openSettingsAt ?? 0, saved: w.reads.settingsSavedAt ?? 0 }
+    // Each draw comes back (a draw that waited for the store would never end here).
+    for (let i = 0; i < 3; i += 1) expect(await panelShown($)).toBe(false)
+    // One read at a time: the draws after it do not pile more on the unanswered one.
+    expect((w.reads.openSettingsAt ?? 0) - from.request).toBe(1)
+    expect((w.reads.settingsSavedAt ?? 0) - from.saved).toBe(1)
+    // The footer's button still opens the panel.
+    await pressFooter($, 'settings')
+    expect(await panelShown($)).toBe(true)
+  })
+
+  test('a settings request the store refused to read is read again at the next draw and still opens the panel', { options: { layout: 'minimal' }, timeoutMs: 20_000 } as never, async ($, on) => {
+    const w = watched(on)
+    const clock = mock.clock(on)
+    judgeSays(on, '{"effort":"low","why":"simple"}')
+    await start($, on)
+    // The chat has begun, so only a read still owed is made at a draw (not one at every draw).
+    await $.prompt.submit({ text: 'hej', wait: false, origin: { kind: 'composer' } })
+    w.held.openSettingsAt = { at: Date.now(), session: '' }
+    w.fails.add('openSettingsAt')
+    const from = w.reads.openSettingsAt ?? 0
+    for (let i = 0; i < 3; i += 1) {
+      expect(await panelShown($)).toBe(false)
+      await clock.advance(1)
+    }
+    // Refused each time: each draw reads again.
+    expect((w.reads.openSettingsAt ?? 0) - from).toBe(3)
+    expect(w.held.openSettingsAt).not.toBe(null)
+    w.fails.delete('openSettingsAt')
+    await panelShown($)
+    await clock.advance(1)
+    expect(w.held.openSettingsAt).toBe(null)
+    expect(await panelShown($)).toBe(true)
+  })
+
+  test('a request written while a read was under way is read right after it, though no draw comes', { options: { layout: 'minimal' }, timeoutMs: 20_000 } as never, async ($, on) => {
+    const w = watched(on)
+    const clock = mock.clock(on)
+    await start($, on)
+    w.gated.add('openSettingsAt')
+    // A read begins, and holds what the store said then: no request.
+    await panelShown($)
+    const from = w.reads.openSettingsAt ?? 0
+    // The request comes, and the draw it brings is turned away by the read under way.
+    w.held.openSettingsAt = { at: Date.now(), session: '' }
+    await panelShown($)
+    expect(w.reads.openSettingsAt ?? 0).toBe(from)
+    // The read ends with the old answer; one more read follows it at once and finds the request.
+    w.gated.delete('openSettingsAt')
+    w.open()
+    await clock.advance(1)
+    await clock.advance(1)
+    expect(w.reads.openSettingsAt ?? 0).toBe(from + 1)
+    expect(w.held.openSettingsAt).toBe(null)
+    expect(await panelShown($)).toBe(true)
+  })
+
+  test('the queue of setup changes is read until it is read once, not at every draw', { options: { layout: 'minimal' }, timeoutMs: 20_000 } as never, async ($, on) => {
+    const w = watched(on)
+    const clock = mock.clock(on)
+    w.fails.add('setupSave')
+    await start($, on)
+    await panelShown($)
+    await clock.advance(1)
+    const failed = w.reads.setupSave ?? 0
+    expect(failed).toBeGreaterThan(0)
+    // Refused: looked at again.
+    w.fails.delete('setupSave')
+    await panelShown($)
+    await clock.advance(1)
+    expect(w.reads.setupSave ?? 0).toBeGreaterThan(failed)
+    // Read: the draws stop looking.
+    const read = w.reads.setupSave ?? 0
+    for (let i = 0; i < 3; i += 1) await panelShown($)
+    expect(w.reads.setupSave ?? 0).toBe(read)
+  })
+
+  test('draws during a slow read of the queue of setup changes do not keep the drain reading', { options: { layout: 'minimal' }, timeoutMs: 20_000 } as never, async ($, on) => {
+    const w = watched(on)
+    const clock = mock.clock(on)
+    // The session's start reads the queue, and holds what it said then: nothing.
+    w.gated.add('setupSave')
+    await start($, on)
+    const from = w.reads.setupSave ?? 0
+    expect(from).toBe(1)
+    // Draws come while the read is under way; they leave it alone.
+    for (let i = 0; i < 3; i += 1) await panelShown($)
+    expect(w.reads.setupSave ?? 0).toBe(from)
+    // The read ends empty, and the drain ends with it: no read more.
+    w.gated.delete('setupSave')
+    w.open()
+    await clock.advance(1)
+    await clock.advance(1)
+    expect(w.reads.setupSave ?? 0).toBe(from)
+    for (let i = 0; i < 2; i += 1) await panelShown($)
+    expect(w.reads.setupSave ?? 0).toBe(from)
+  })
+
+  test('a save made while the queue of setup changes was being read is read again before the drain ends', { options: { layout: 'minimal' }, timeoutMs: 20_000 } as never, async ($, on) => {
+    const w = watched(on)
+    const clock = mock.clock(on)
+    const set: { key: string; value: unknown }[] = []
+    on('config.set', (_$, e) => {
+      set.push({ key: e.key, value: e.value })
+      return { value: e.value } as never
+    })
+    // The session's start reads the queue, and holds what it said then: nothing.
+    w.gated.add('setupSave')
+    await start($, on)
+    const from = w.reads.setupSave ?? 0
+    expect(from).toBe(1)
+    // A setting is changed and saved while that read is under way.
+    await pressFooter($, 'settings')
+    const panel = await $.ui.mount(DESK_BAND)
+    await panel.press({ key: 'settings-card-show' })
+    await panel.press({ key: 'show-box-timer' })
+    await panel.press({ key: 'settings-back' })
+    await panel.press({ key: 'settings-save' })
+    await panel.unmount()
+    const queued = w.held.setupSave as { hide?: string }
+    expect(queued.hide?.split(',')).toContain('timer')
+    // The read ends empty; the drain reads once more, finds the change and saves it.
+    w.gated.delete('setupSave')
+    w.open()
+    for (let i = 0; i < 4; i += 1) await clock.advance(1)
+    expect(w.held.setupSave).toBe(null)
+    expect(set).toContainEqual({ key: 'effortless.hide', value: queued.hide })
+  })
+
+  test('a queue of setup changes whose write fails is looked at again by the next draw', { options: { layout: 'minimal' }, timeoutMs: 20_000 } as never, async ($, on) => {
+    const w = watched(on)
+    const clock = mock.clock(on)
+    w.held.setupSave = { unknownField: 'x' }
+    w.refused.add('setupSave')
+    await start($, on)
+    await panelShown($)
+    await clock.advance(1)
+    expect(w.held.setupSave).toEqual({ unknownField: 'x' })
+    w.refused.delete('setupSave')
+    await panelShown($)
+    await clock.advance(1)
+    expect(w.held.setupSave).toBe(null)
+  })
+
+  test('a drain that fails after the queue was read through once still has the draws look again', { options: { layout: 'minimal' }, timeoutMs: 20_000 } as never, async ($, on) => {
+    const w = watched(on)
+    const clock = mock.clock(on)
+    // Read through at the start: the draws stop looking.
+    await start($, on)
+    const read = w.reads.setupSave ?? 0
+    await panelShown($)
+    expect(w.reads.setupSave ?? 0).toBe(read)
+    // A change comes, and the drain called for it cannot write the queue.
+    w.held.setupSave = { unknownField: 'x' }
+    w.refused.add('setupSave')
+    await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
+    await clock.advance(1)
+    expect(w.held.setupSave).toEqual({ unknownField: 'x' })
+    // The next draw looks again and carries it through.
+    w.refused.delete('setupSave')
+    await panelShown($)
+    await clock.advance(1)
+    expect(w.held.setupSave).toBe(null)
+  })
+
   test('the saved card is looked for in the store only shortly after a load or a save', { options: { layout: 'minimal' }, timeoutMs: 20_000 } as never, async ($, on) => {
     const w = watched(on)
     mock.clock(on)
@@ -4451,6 +4637,30 @@ describe('settings panel', () => {
     const from = asks()
     await panelShown($)
     expect(asks() - from).toBe(1)
+  })
+
+  test('the saved card shows once the store says the settings were just saved, without the draw waiting for it', { options: { layout: 'minimal' }, timeoutMs: 20_000 } as never, async ($, on) => {
+    const w = watched(on)
+    const clock = mock.clock(on)
+    const cardShown = async () => {
+      const ui = await $.ui.mount(DESK_BAND)
+      try {
+        return (await drawn(ui)).includes('Settings saved')
+      } finally {
+        await ui.unmount()
+      }
+    }
+    // Saved by the load before this one (each saved setting reloads the plugin).
+    w.held.settingsSavedAt = clock.now()
+    await start($, on)
+    await cardShown()
+    await clock.advance(1)
+    expect(await cardShown()).toBe(true)
+    // An older time read later does not take the card's place back.
+    w.held.settingsSavedAt = clock.now() - 60_000
+    await cardShown()
+    await clock.advance(1)
+    expect(await cardShown()).toBe(true)
   })
 
   test('the slider tips only close calls; floor and ceiling clamp; the key line is set in place', () => {
@@ -7069,12 +7279,10 @@ describe('timing log', () => {
   }
   /** Records every write (path -> last text) and every attempt. `failFirst` makes the first attempts fail, `failing.on`
    * all of them while it is set; `gate` holds the first write of a timing part until it is released. Writes of the
-   * timing log are counted apart from the render log's: each log has one write at a time. `slowId.ms`, while above 0, holds
-   * each answer for the chat's id that long. */
-  function files(on: On, opts: { failFirst?: number; gate?: Promise<void>; noId?: boolean; slowId?: { ms: number } } = {}) {
+   * timing log are counted apart from the render log's: each log has one write at a time. */
+  function files(on: On, opts: { failFirst?: number; gate?: Promise<void>; noId?: boolean } = {}) {
     // A chat the app names, for the file.
     on('session.id', async () => {
-      if (opts.slowId?.ms) await new Promise(resolve => setTimeout(resolve, opts.slowId!.ms))
       return opts.noId ? ({ deny: 'no session' } as never) : ({ value: 'abcdef12-3456-7890-abcd-ef1234567890' } as never)
     })
     const written: Record<string, string> = {}
@@ -7118,7 +7326,7 @@ describe('timing log', () => {
   const allLines = (written: Record<string, string>) => partsOf(written).flatMap(p => p.lines)
   const timed = (lines: string[]) => lines.filter(l => l.includes(' draw took '))
   // A slow draw (200 ms) ends with where its time went, so the steps are an optional tail.
-  const DRAW = new RegExp(String.raw`^\d{4}-\d\d-\d\dT[\d:.]+Z (\S+) draw took (\d+) ms gap (-?\d+) ms (ok|failed)( steps restore=\d+ ask=\d+ build=\d+ app=\d+ ping=\d+)?$`)
+  const DRAW = new RegExp(String.raw`^\d{4}-\d\d-\d\dT[\d:.]+Z (\S+) draw took (\d+) ms gap (-?\d+) ms (ok|failed)( steps restore=\d+ ask=\d+ build=\d+ app=\d+ ping=\d+(?: bands=\d+)?(?: overlap=\d+)?)?$`)
   const TIMING_FILE = /^C:\/Users\/x\/\.claude\/effortless-timing-abcdef12-[0-9a-f]{8}-(\d{3})\.log$/
   const SURVEY = { ...(DESK_BAND as object), props: { ...BAND.props, hasSurvey: true } } as never
   const bandOn = (surface: string) => ({ plugin: 'effortless', surface, ...BAND }) as never
@@ -7146,6 +7354,10 @@ describe('timing log', () => {
     expect(drawLine('2026-11-10T12:00:00.000Z', '69d01d55', 1360, 20, false, steps)).toBe(
       '2026-11-10T12:00:00.000Z 69d01d55 draw took 1360 ms gap 20 ms ok steps restore=12 ask=341 build=0 app=1001 ping=7')
     expect(DRAW.test(drawLine('2026-11-10T12:00:00.000Z', '69d01d55', 1360, 20, true, steps))).toBe(true)
+    // And, where known, the part of the build before the rows at rest and how many draws ran beside it.
+    expect(drawLine('2026-11-10T12:00:00.000Z', '69d01d55', 1360, 20, false, { ...steps, bands: 220.6, overlap: 3 })).toBe(
+      '2026-11-10T12:00:00.000Z 69d01d55 draw took 1360 ms gap 20 ms ok steps restore=12 ask=341 build=0 app=1001 ping=7 bands=221 overlap=3')
+    expect(DRAW.test(drawLine('2026-11-10T12:00:00.000Z', '69d01d55', 1360, 20, false, { ...steps, overlap: 0 }))).toBe(true)
     expect(updateLine('2026-11-10T12:00:00.000Z', '69d01d55', 812.4, 'web', true)).toBe('2026-11-10T12:00:00.000Z 69d01d55 update check 812 ms via web ok')
     expect(updateLine('2026-11-10T12:00:00.000Z', '69d01d55', 3, 'marketplace', false)).toBe('2026-11-10T12:00:00.000Z 69d01d55 update check 3 ms via marketplace failed')
     expect(updateLine('2026-11-10T12:00:00.000Z', '69d01d55', 3, 'none', false)).toBe('2026-11-10T12:00:00.000Z 69d01d55 update check 3 ms via none failed')
@@ -7266,28 +7478,56 @@ describe('timing log', () => {
     expect(lines.length).toBeGreaterThanOrEqual(10)
   })
 
+  /** The settings panel opened, with the key file read 260 ms late while the returned `ms` is set: the panel's draw reads
+   * it each time (no key in the settings or the environment), so that draw is slow then. */
+  const slowPanel = async ($: Engine, on: On) => {
+    const slow = { ms: 0 }
+    on('fs.read', (async () => {
+      if (slow.ms) await new Promise(resolve => setTimeout(resolve, slow.ms))
+      return { value: '' }
+    }) as never)
+    await start($, on)
+    await $.command.run({ command: 'effortless', args: 'settings' } as never)
+    return slow
+  }
+
   test('a slow draw (200 ms) ends with its steps and a ping, and a quick one has none', async ($, on) => {
     engine(on, { USERPROFILE: 'C:/Users/x' })
     const mocked = mock.clock(on)
-    const slowId = { ms: 0 }
-    const f = files(on, { slowId })
-    await start($, on)
+    const f = files(on)
+    const slowKey = await slowPanel($, on)
     await drawOn($, 'desktop', 1)
-    // Settings asked for: the next draw reads the chat's id to see the ask is this chat's, and the id comes 260 ms late.
-    slowId.ms = 260
-    await $.command.run({ command: 'effortless', args: 'settings' } as never)
+    slowKey.ms = 260
     await drawOn($, 'desktop', 1)
-    slowId.ms = 0
+    slowKey.ms = 0
     await seconds(mocked, 1)
     const lines = timed(allLines(f.written))
     const slow = lines.filter(l => Number(DRAW.exec(l)![2]) >= 200)
     expect(slow).toHaveLength(1)
-    const steps = /steps restore=(\d+) ask=(\d+) build=(\d+) app=(\d+) ping=(\d+)$/.exec(slow[0]!)
+    // The panel is drawn before the rows at rest, so the line has no bands= part.
+    const steps = /steps restore=(\d+) ask=(\d+) build=(\d+) app=(\d+) ping=(\d+) overlap=(\d+)$/.exec(slow[0]!)
     expect(steps).not.toBeNull()
-    // The late id is in the ask step; the cache was restored by the first draw.
-    expect(Number(steps![2])).toBeGreaterThanOrEqual(250)
+    // The late key file is in the build step; the cache was restored by the first draw, and the store is not waited for.
+    expect(Number(steps![3])).toBeGreaterThanOrEqual(250)
     expect(Number(steps![1])).toBeLessThan(200)
+    expect(Number(steps![2])).toBeLessThan(200)
+    expect(Number(steps![6])).toBe(0)
     expect(lines.filter(l => Number(DRAW.exec(l)![2]) < 200).every(l => !l.includes(' steps '))).toBe(true)
+  })
+
+  test('two slow draws that run at once each say one other draw ran beside it', async ($, on) => {
+    engine(on, { USERPROFILE: 'C:/Users/x' })
+    const mocked = mock.clock(on)
+    const f = files(on)
+    const slowKey = await slowPanel($, on)
+    await drawOn($, 'desktop', 1)
+    slowKey.ms = 260
+    await Promise.all([drawOn($, 'desktop', 1), drawOn($, 'desktop', 1)])
+    slowKey.ms = 0
+    await seconds(mocked, 1)
+    const slow = timed(allLines(f.written)).filter(l => Number(DRAW.exec(l)![2]) >= 200)
+    expect(slow).toHaveLength(2)
+    expect(slow.map(l => / overlap=(\d+)$/.exec(l)?.[1])).toEqual(['1', '1'])
   })
 
   test('a draw that hands on to the app (a survey) leaves a line', async ($, on) => {
