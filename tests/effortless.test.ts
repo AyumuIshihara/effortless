@@ -4520,6 +4520,33 @@ describe('settings panel', () => {
     expect(await panelShown($)).toBe(true)
   })
 
+  test('a draw asks for what its bands look at all at once, not one read after another', { options: { layout: 'minimal' }, timeoutMs: 20_000 } as never, async ($, on) => {
+    watched(on)
+    const clock = mock.clock(on)
+    // The compact bar's read, the first the bands look at, is held until it is let go.
+    const asked: string[] = []
+    let hold = false
+    let letGo: () => void = () => undefined
+    const held = new Promise<void>(resolve => (letGo = resolve))
+    on('state.get', { plugin: 'effortless' } as never, (async (_$: unknown, e: { key: string }, next: (e: unknown) => unknown) => {
+      asked.push(e.key)
+      if (hold && e.key === 'compactAsk') await held
+      return next(e)
+    }) as never)
+    await start($, on)
+    await panelShown($)
+    hold = true
+    asked.length = 0
+    const drawn = $.ui.mount(DESK_BAND)
+    for (let i = 0; i < 5; i += 1) await clock.advance(1)
+    // The swamp band's reads, the last before the rows at rest, are asked for while the first is still unanswered.
+    expect(asked).toContain('compactAsk')
+    expect(asked).toContain('swamped')
+    expect(asked).toContain('swampHiddenAt')
+    letGo()
+    await (await drawn).unmount()
+  })
+
   test('the queue of setup changes is read until it is read once, not at every draw', { options: { layout: 'minimal' }, timeoutMs: 20_000 } as never, async ($, on) => {
     const w = watched(on)
     const clock = mock.clock(on)
@@ -7326,7 +7353,7 @@ describe('timing log', () => {
   const allLines = (written: Record<string, string>) => partsOf(written).flatMap(p => p.lines)
   const timed = (lines: string[]) => lines.filter(l => l.includes(' draw took '))
   // A slow draw (200 ms) ends with where its time went, so the steps are an optional tail.
-  const DRAW = new RegExp(String.raw`^\d{4}-\d\d-\d\dT[\d:.]+Z (\S+) draw took (\d+) ms gap (-?\d+) ms (ok|failed)( steps restore=\d+ ask=\d+ build=\d+ app=\d+ ping=\d+(?: bands=\d+)?(?: overlap=\d+)?)?$`)
+  const DRAW = new RegExp(String.raw`^\d{4}-\d\d-\d\dT[\d:.]+Z (\S+) draw took (\d+) ms gap (-?\d+) ms (ok|failed)( steps restore=\d+ ask=\d+ build=\d+ app=\d+ ping=\d+(?: bands=\d+)?(?: first=\d+)?(?: overlap=\d+)?)?$`)
   const TIMING_FILE = /^C:\/Users\/x\/\.claude\/effortless-timing-abcdef12-[0-9a-f]{8}-(\d{3})\.log$/
   const SURVEY = { ...(DESK_BAND as object), props: { ...BAND.props, hasSurvey: true } } as never
   const bandOn = (surface: string) => ({ plugin: 'effortless', surface, ...BAND }) as never
@@ -7358,6 +7385,9 @@ describe('timing log', () => {
     expect(drawLine('2026-11-10T12:00:00.000Z', '69d01d55', 1360, 20, false, { ...steps, bands: 220.6, overlap: 3 })).toBe(
       '2026-11-10T12:00:00.000Z 69d01d55 draw took 1360 ms gap 20 ms ok steps restore=12 ask=341 build=0 app=1001 ping=7 bands=221 overlap=3')
     expect(DRAW.test(drawLine('2026-11-10T12:00:00.000Z', '69d01d55', 1360, 20, false, { ...steps, overlap: 0 }))).toBe(true)
+    // And how long the first read of the host's state took.
+    expect(drawLine('2026-11-10T12:00:00.000Z', '69d01d55', 1360, 20, false, { ...steps, bands: 220.6, first: 180.4, overlap: 3 })).toBe(
+      '2026-11-10T12:00:00.000Z 69d01d55 draw took 1360 ms gap 20 ms ok steps restore=12 ask=341 build=0 app=1001 ping=7 bands=221 first=180 overlap=3')
     expect(updateLine('2026-11-10T12:00:00.000Z', '69d01d55', 812.4, 'web', true)).toBe('2026-11-10T12:00:00.000Z 69d01d55 update check 812 ms via web ok')
     expect(updateLine('2026-11-10T12:00:00.000Z', '69d01d55', 3, 'marketplace', false)).toBe('2026-11-10T12:00:00.000Z 69d01d55 update check 3 ms via marketplace failed')
     expect(updateLine('2026-11-10T12:00:00.000Z', '69d01d55', 3, 'none', false)).toBe('2026-11-10T12:00:00.000Z 69d01d55 update check 3 ms via none failed')
@@ -7505,13 +7535,15 @@ describe('timing log', () => {
     const slow = lines.filter(l => Number(DRAW.exec(l)![2]) >= 200)
     expect(slow).toHaveLength(1)
     // The panel is drawn before the rows at rest, so the line has no bands= part.
-    const steps = /steps restore=(\d+) ask=(\d+) build=(\d+) app=(\d+) ping=(\d+) overlap=(\d+)$/.exec(slow[0]!)
+    const steps = /steps restore=(\d+) ask=(\d+) build=(\d+) app=(\d+) ping=(\d+) first=(\d+) overlap=(\d+)$/.exec(slow[0]!)
     expect(steps).not.toBeNull()
     // The late key file is in the build step; the cache was restored by the first draw, and the store is not waited for.
     expect(Number(steps![3])).toBeGreaterThanOrEqual(250)
     expect(Number(steps![1])).toBeLessThan(200)
     expect(Number(steps![2])).toBeLessThan(200)
-    expect(Number(steps![6])).toBe(0)
+    // The first read of the host's state was not the slow part.
+    expect(Number(steps![6])).toBeLessThan(200)
+    expect(Number(steps![7])).toBe(0)
     expect(lines.filter(l => Number(DRAW.exec(l)![2]) < 200).every(l => !l.includes(' steps '))).toBe(true)
   })
 

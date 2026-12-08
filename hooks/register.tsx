@@ -1323,8 +1323,8 @@ function coldMinTokens(): number {
 
 /** The context's tokens when the cold band is worth showing: the cache is cold, the band not closed, and the chat big
  * enough that rereading it matters. Null otherwise, and while the size is not known yet. */
-async function coldWorth($: EngineInterface): Promise<number | null> {
-  if ((await read($, cacheLeft)) !== 0 || config.hide.includes('cold') || (await read($, isColdHidden))) return null
+async function coldWorth($: EngineInterface, left = read($, cacheLeft)): Promise<number | null> {
+  if ((await left) !== 0 || config.hide.includes('cold') || (await read($, isColdHidden))) return null
   // Not while a subagent is at work: Compact or Handoff would pull the chat from under it.
   if (agentsLive > 0) return null
   const tokens = lastContext?.tokens
@@ -3524,15 +3524,17 @@ export function drawLine(iso: string, session: string, tookMs: number, gapMs: nu
   const where = steps
     ? ` steps restore=${Math.round(steps.restore)} ask=${Math.round(steps.ask)} build=${Math.round(steps.build)} app=${Math.round(steps.app)} ping=${Math.round(steps.ping)}` +
       (steps.bands === undefined ? '' : ` bands=${Math.round(steps.bands)}`) +
+      (steps.first === undefined ? '' : ` first=${Math.round(steps.first)}`) +
       (steps.overlap === undefined ? '' : ` overlap=${steps.overlap}`)
     : ''
   return `${iso} ${session} draw took ${Math.round(tookMs)} ms gap ${Math.round(gapMs)} ms ${failed ? 'failed' : 'ok'}${where}`
 }
 /** Where a slow draw's time went, in ms: restoring the cache, starting the read of the settings request, the build (all
  * the rest before the hand-on), the app's own draw, and one round trip to the host's clock (`$.clock.now()`). Of the
- * build, `bands` is the part before the rows at rest (the bands and cards looked for), where the draw got that far.
+ * build, `bands` is the part before the rows at rest (the bands and cards looked for), where the draw got that far, and
+ * `first` the draw's first awaited read of the host's state (whether the settings panel is open).
  * `overlap` counts the other draws of this load that ran during this one (begun before it or during it). */
-export type DrawSteps = { restore: number; ask: number; build: number; app: number; ping: number; bands?: number; overlap?: number }
+export type DrawSteps = { restore: number; ask: number; build: number; app: number; ping: number; bands?: number; first?: number; overlap?: number }
 /** One timing-log line for an update check: how long, and which way the version was found. */
 export function updateLine(iso: string, session: string, ms: number, via: UpdateVia, ok: boolean): string {
   return `${iso} ${session} update check ${Math.round(ms)} ms via ${via} ${ok ? 'ok' : 'failed'}`
@@ -4583,8 +4585,8 @@ const SETTINGS_BODY_H = 56 / 19
 const CARD_CLOSE_HOVER = '#00000040'
 /** A handoff's or compact's card for the band above the prompt: while it runs, and once landed until the next message
  * is sent, the ✕ is pressed or its time has passed (COMPACT_CARD_MS, HANDOFF_CARD_MS). */
-async function compactCard($: EngineInterface, working = false) {
-  const card = await read($, handoffCard)
+async function compactCard($: EngineInterface, working = false, held = read($, handoffCard)) {
+  const card = await held
   if (!card || cardRunning(card.kind)) return card
   const keep = card.kind === 'compacted' ? COMPACT_CARD_MS : HANDOFF_CARD_MS
   if (working || (card.kind === 'compacted' && card.seen) || (await $.clock.now()) - card.at >= keep) return null
@@ -6372,6 +6374,9 @@ Saved to ${out}.md and .json` }
     // Where the time of this draw goes, on this call's own variables (draws overlap): shown in the timing log for a slow draw.
     let restoreMs = 0
     let askMs = 0
+    // The draw's first awaited read of the host's state (whether the settings panel is open), before the bands' reads
+    // are asked for: a wait for the host at the start of a draw shows here.
+    let firstMs: number | undefined
     const overlapAtStart = drawsInFlight
     const serialAtStart = drawSerial
     drawsInFlight += 1
@@ -6407,10 +6412,13 @@ Saved to ${out}.md and .json` }
     // load made, the first draw of a load, and else every SETTINGS_ASK_MS. Not waited for (askSettingsRequest).
     askSettingsRequest($)
     askMs = performance.now() - askStartedAt
-    lastRenderBranch = (await read($, settingsOpen)) ? 'drew the settings panel' : 'drew a band or nothing'
+    const firstStartedAt = performance.now()
+    const panelOpen = await read($, settingsOpen)
+    firstMs = performance.now() - firstStartedAt
+    lastRenderBranch = panelOpen ? 'drew the settings panel' : 'drew a band or nothing'
     const { Box, Text, Button, Svg, Link } = themedEls($.ui.resolve(e))
     // The settings panel: a branded header bar, then one compact row per setting, a dim hint at the end of each row.
-    if (await read($, settingsOpen)) {
+    if (panelOpen) {
       // The app gives this slot maxRows rows and drops a taller tree whole, without a word. With gaps the panel is 12
       // rows (2 border, 2 header, 4 settings, 4 gaps); without, 7.
       const roomy = (typeof e.props.maxRows === 'number' ? e.props.maxRows : 12) >= 12
@@ -6804,7 +6812,27 @@ Saved to ${out}.md and .json` }
     // The handoff bar: quick or full, then what follows, and a line saying what that does. Opened by ⇥ or the swamp
     // band's Handoff; Go keeps the choice for next time. Enter presses Go once the bar holds the keyboard.
     // The compact bar: an optional note for the summary, then Compact (or Enter).
-    if (e.surface !== 'terminal' && (await read($, compactAsk))) {
+    // What the bands and cards below look at, asked for at once: each read is a round trip to the host, and asked one
+    // after another they took most of a slow draw. Conditional reads stay where they are. A band shown higher up leaves
+    // the rest unawaited, so their failures are caught here; the awaits below still see them.
+    const early = <T,>(p: Promise<T>) => (p.catch(() => undefined), p)
+    const desk = e.surface !== 'terminal'
+    const at = {
+      compactAsk: desk ? early(read($, compactAsk)) : null,
+      autoHandoffAsk: early(read($, autoHandoffAsk)),
+      handoffPick: early(read($, handoffPick)),
+      setupStep: early(read($, setupStep)),
+      judgeDown: early(read($, judgeDown)),
+      judgeDownHidden: early(read($, judgeDownHidden)),
+      hot: early(read($, hot)),
+      updateCard: desk ? early(read($, updateCard)) : null,
+      handoffCard: desk ? early(read($, handoffCard)) : null,
+      isCompacting: early(read($, isCompacting)),
+      cacheLeft: early(read($, cacheLeft)),
+      swamped: early(read($, swamped)),
+      swampHiddenAt: early(read($, swampHiddenAt)),
+    }
+    if (at.compactAsk && (await at.compactAsk)) {
       const { Input } = themedEls($.ui.resolve(e))
       const go = () => compactCold($, compactNote)
       const nowCompact = await $.clock.now()
@@ -6872,7 +6900,7 @@ Saved to ${out}.md and .json` }
       )
     }
     // An auto handoff about to begin: what it will do, and a button to call it off before the countdown ends.
-    const autoNow = await read($, autoHandoffAsk)
+    const autoNow = await at.autoHandoffAsk
     if (autoNow) {
       const secs = Math.max(0, Math.ceil((autoNow.until - (await $.clock.now().catch(() => Date.now()))) / 1000))
       const words = `At ${autoNow.percent}% and idle: a quick handoff is written${secs ? ` in ${secs}s` : ''}, to clear and carry on when you are back.`
@@ -6895,7 +6923,7 @@ Saved to ${out}.md and .json` }
         </Box>
       )
     }
-    const choice = await read($, handoffPick)
+    const choice = await at.handoffPick
     if (choice) {
       const setBar = (change: Partial<HandoffChoice>) => async () => {
         if (change.kind && change.kind !== choice.kind) kindFlipAt = await $.clock.now()
@@ -6991,7 +7019,7 @@ Saved to ${out}.md and .json` }
     }
     // The setup guide, one step at a time: the judge (and only what that judge needs), the lean, the handoff, the
     // footer, then a word on what else is there. The choices are saved together at Done or ✕ (see setupDraft).
-    const step = await read($, setupStep)
+    const step = await at.setupStep
     if (step) {
       const { Input, Select } = themedEls($.ui.resolve(e))
       const draft = await read($, setupDraft)
@@ -7122,8 +7150,8 @@ Saved to ${out}.md and .json` }
       ])
     }
     // The judge the person picked is failing: Haiku stands in until it works again.
-    const downReason = await read($, judgeDown)
-    const closedFor = await read($, judgeDownHidden)
+    const downReason = await at.judgeDown
+    const closedFor = await at.judgeDownHidden
     if (downReason && !config.hide.includes('down') && (!closedFor || failureKind(downReason) !== failureKind(closedFor))) {
       if (e.surface === 'terminal')
         return terminalBand($, e, {
@@ -7156,7 +7184,7 @@ Saved to ${out}.md and .json` }
       )
     }
     // A usage limit is close: Save mode keeps Auto at medium or below until it resets.
-    const heat = await read($, hot)
+    const heat = await at.hot
     if (heat && !config.hide.includes('hot') && hotVisible(heat, await hotClosedNow($))) {
       const saving = (await read($, saveUntil)) !== null
       const window = heat.kind === 'five_hour' ? '5h' : 'weekly'
@@ -7206,15 +7234,15 @@ Saved to ${out}.md and .json` }
     // Read only shortly after a load or a save; an answer that comes later still shows the card (showSavedCard).
     if (mayBeSaved) askSavedAt($)
     if (savedCard !== 0) return savedCardTree($, e)
-    const upd = e.surface === 'terminal' ? null : await read($, updateCard)
+    const upd = at.updateCard ? await at.updateCard : null
     if (upd && !(upd.stage === 'done' && (await $.clock.now()) - upd.at >= UPDATED_CARD_MS)) return updateCardTree($, e, upd)
-    const compactNow = e.surface === 'terminal' ? null : await compactCard($, !!e.props.isWorking)
+    const compactNow = at.handoffCard ? await compactCard($, !!e.props.isWorking, at.handoffCard) : null
     if (compactNow)
       return handoffCardTree($, e, compactNow, undefined,
         !cardRunning(compactNow.kind) ? () => update($, handoffCard, card => (card && !cardRunning(card.kind) ? null : card)) : undefined)
     // The cache went cold: the next message rereads the whole chat at full price. Only worth a band on a big chat.
-    const compacting = await read($, isCompacting)
-    const coldTokens = compacting ? null : await coldWorth($)
+    const compacting = await at.isCompacting
+    const coldTokens = compacting ? null : await coldWorth($, at.cacheLeft)
     if (coldTokens !== null) {
       // The slot the app gives the band is narrower than it was (it has a frame of its own now): the long line ended in
       // an ellipsis in front of the buttons, so a narrow band says the same in fewer words.
@@ -7269,8 +7297,8 @@ Saved to ${out}.md and .json` }
       )
     }
     // The context is swamped: every message re-reads all of it. Compact or hand off, right here.
-    const swampTokens = await read($, swamped)
-    const hiddenAt = await read($, swampHiddenAt)
+    const swampTokens = await at.swamped
+    const hiddenAt = await at.swampHiddenAt
     if (swampTokens !== null && !config.hide.includes('swamp') && !chatBusy() && !compacting && (hiddenAt === null || swampTokens >= hiddenAt + SWAMP_REGROW)) {
       const handing = (await read($, handoffStage)) !== null
       if (e.surface === 'terminal')
@@ -7378,6 +7406,7 @@ Saved to ${out}.md and .json` }
             build: Math.max(0, builtAt - drawStartedAt - restoreMs - askMs),
             app: endedAt - builtAt,
             ...(restAt === undefined ? {} : { bands: Math.max(0, restAt - drawStartedAt - restoreMs - askMs) }),
+            ...(firstMs === undefined ? {} : { first: firstMs }),
             overlap: overlapAtStart + (drawSerial - serialAtStart - 1),
           }
           const pingStartedAt = performance.now()
