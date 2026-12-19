@@ -83,6 +83,13 @@ const EFFORT_LABELS: Record<Effort, string> = { low: 'Low', medium: 'Medium', hi
 // `isAutoModel` lets the judge suggest another model and starts off.
 const isAuto = atom({ plugin: 'effortless', key: 'isAuto' } as const, true)
 const JEV_TIMEOUT_MS = 3000
+// The settings panel's Test waits this long for Jev, so a slow answer shows how slow instead of only "in time" failing.
+const JEV_TEST_TIMEOUT_MS = 15_000
+// The request itself is canceled this long after the judge gave up on it, so a stalled one does not run on for 30 s.
+// The margin lets the judge's own wait win the race, so a stall always reads as a timeout.
+const JEV_CANCEL_MARGIN_MS = 500
+// What the judge's own wait throws: a timeout is this value, never an error whose words happen to say "timeout".
+const JEV_TIMED_OUT = Symbol('jev timeout')
 const JEV_URL = 'https://api.typesafe.ai/v1/systemone'
 const EMPTY_SPENT: Spent = { prompts: 0, requests: 0, input: 0, write: 0, read: 0, out: 0, byEffort: {}, judge: { jev: 0, haiku: 0, ms: 0, tokens: 0 }, moved: 0, redone: 0 }
 const SWITCHED_MS = 2500
@@ -216,6 +223,9 @@ const MODEL_CHOICES = [
 const BIAS_WORDS = ['Cheapest', 'Cheaper', 'Balanced', 'Smarter', 'Smartest'] as const
 // The settings panel's judge test: running, or what it found. Null before a test and once the panel closes.
 const judgeTest = atom({ plugin: 'effortless', key: 'judgeTest' } as const, null)
+// Counts the tests started and the panel closings: a test writes its result only while nothing came after it, so a
+// slow one that returns after the panel closed, or after a newer test, does not show its old line.
+let judgeTestRun = 0
 // The judge-down band was closed for this reason; a new kind of failure (failureKind) shows it again.
 const judgeDownHidden = atom({ plugin: 'effortless', key: 'judgeDownHidden' } as const, null)
 // A usage limit is close: which window, how much is used, when it resets. Null below the line.
@@ -589,7 +599,8 @@ async function jevKey($: EngineInterface): Promise<string | undefined> {
   return askJevFile
 }
 
-type Judged = { verdict?: Pick; tokens: number }
+/** A judge's answer. For Jev also how long it took (ms) and the model id the reply named, e.g. jev-1.14.0. */
+type Judged = { verdict?: Pick; tokens: number; ms?: number; model?: string }
 
 /** Why a judge the person picked could not answer, in words: what a status code means for them. */
 export function judgeFailure(name: string, status: number | 'timeout', body?: string, secret?: string): string {
@@ -643,11 +654,6 @@ export function failureKind(reason: string): string {
 const warned = new Set<string>()
 /** Tells the person once per session and kind of failure that their judge failed and Haiku stands in. */
 function warnJudge($: EngineInterface, reason: string) {
-  // A test from the settings panel takes the reason for its own line, with no toast and no judge-down band.
-  if (judgeTesting) {
-    judgeTesting.reason = reason
-    return
-  }
   void proof($, `judge fallback: ${reason}`)
   void update($, judgeDown, () => reason).then(() => $.ui.invalidate('ui.render'))
   if (warned.has(failureKind(reason))) return
@@ -795,13 +801,35 @@ async function haikuAfter($: EngineInterface, jev: Judged, prompt: string, curre
   return haiku.verdict ? { verdict: haiku.verdict, tokens: haiku.tokens + jev.tokens } : jev
 }
 
-/** Jev on TypeSafe: an answer, or nothing when it fails, is unsure of its own format or takes too long. */
-async function askJev($: EngineInterface, key: string, prompt: string, current: Pick | null, context: string): Promise<Judged | undefined> {
+/** The model id a System One reply names (jev-1.14.0), or nothing when it names none that looks like one. */
+export function jevModelOf(text: string): string | undefined {
   try {
-    // A stalled endpoint must not hold the prompt: after JEV_TIMEOUT_MS the judge falls through to Haiku.
+    const model = (JSON.parse(text) as { model?: unknown }).model
+    return typeof model === 'string' && /^[\w.-]{1,40}$/.test(model) ? model : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Jev on TypeSafe: an answer, or nothing when it fails, is unsure of its own format or takes longer than the judge
+ * waits. The answer says how long it took and which model answered. A test from the settings panel passes `test`:
+ * it waits longer, takes the reason of a failure for its own line instead of the toast and the judge-down band, and
+ * clears that band only with an answer the judge itself would have waited for. Only this call's failure lands there,
+ * not one of the judge that runs beside it.
+ */
+async function askJev($: EngineInterface, key: string, prompt: string, current: Pick | null, context: string, test?: { reason?: string }): Promise<Judged | undefined> {
+  const waitMs = test ? JEV_TEST_TIMEOUT_MS : JEV_TIMEOUT_MS
+  const warn = (reason: string) => (test ? (test.reason = reason) : warnJudge($, reason))
+  try {
+    const url = (await envJevUrl($)) ?? JEV_URL
+    // Timed from here, where the wait below starts too.
+    const start = await $.clock.now()
+    // A stalled endpoint must not hold the prompt: after waitMs the judge falls through to Haiku.
     const res = await Promise.race([
-      $.http.fetch((await envJevUrl($)) ?? JEV_URL, {
+      $.http.fetch(url, {
         method: 'POST',
+        timeoutMs: waitMs + JEV_CANCEL_MARGIN_MS,
         headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
         body: JSON.stringify({
           model: 'jev-latest',
@@ -818,11 +846,12 @@ async function askJev($: EngineInterface, key: string, prompt: string, current: 
           },
         }),
       }),
-      $.clock.sleep(JEV_TIMEOUT_MS).then(() => {
-        throw new Error('jev timeout')
+      $.clock.sleep(waitMs).then(() => {
+        throw JEV_TIMED_OUT
       }),
     ])
-    if (!res.ok) warnJudge($, judgeFailure('Jev', res.status, res.text, key))
+    const ms = (await $.clock.now()) - start
+    if (!res.ok) warn(judgeFailure('Jev', res.status, res.text, key))
     const verdict = res.ok ? parseJevAnswer(res.text, current) : undefined
     if (verdict) {
       let used = 0
@@ -832,18 +861,31 @@ async function askJev($: EngineInterface, key: string, prompt: string, current: 
       } catch {
         // No usage in the reply: counted as 0.
       }
-      if (await read($, judgeDown)) await update($, judgeDown, () => null)
-      return { verdict: { ...verdict, by: 'jev' }, tokens: used }
+      // A test answer slower than the judge waits proves nothing about the real judge: the band stays.
+      if ((!test || ms <= JEV_TIMEOUT_MS) && (await read($, judgeDown))) await update($, judgeDown, () => null)
+      return { verdict: { ...verdict, by: 'jev' }, tokens: used, ms, model: jevModelOf(res.text) }
     }
   } catch (error) {
     // Jev down or slow: fall through to Haiku, and say so.
-    warnJudge($, String(error).includes('timeout') ? judgeFailure('Jev', 'timeout') : 'Jev could not be reached')
+    warn(error === JEV_TIMED_OUT ? judgeFailure('Jev', 'timeout') : 'Jev could not be reached')
   }
   return undefined
 }
 
-// Set while the settings panel tests a judge: warnJudge leaves its reason here instead of warning.
-let judgeTesting: { reason?: string } | null = null
+const seconds = (ms: number) => `${(ms / 1000).toFixed(1)} s`
+
+/**
+ * The Test line for an answer from Jev: how long it took and which model answered. An answer slower than the judge
+ * waits is a failure, since the real judge would have given up on it: "Jev answered in 4.2 s (jev-1.14.0), over the 3 s limit".
+ */
+export function jevTested(said: string, j: { ms?: number; model?: string }): { ok: boolean; text: string } {
+  const ms = j.ms ?? 0
+  const model = j.model ? ` (${j.model})` : ''
+  // Rounded up, so an answer just past the limit never reads "3.0 s ... over the 3 s limit".
+  if (ms > JEV_TIMEOUT_MS) return { ok: false, text: `Jev answered in ${seconds(Math.ceil(ms / 100) * 100)}${model}, over the ${JEV_TIMEOUT_MS / 1000} s limit` }
+  return { ok: true, text: `${said} in ${seconds(ms)}${model}` }
+}
+
 /** The prompt a judge test sends: small and plain, so any working judge answers it. */
 const JUDGE_TEST_PROMPT = 'rename one variable in a single file'
 
@@ -854,23 +896,23 @@ async function testJudge($: EngineInterface, judgeKind: string, draftKey: string
   const took = async () => `${(((await $.clock.now()) - start) / 1000).toFixed(1)} s`
   const said = (name: string, j: Judged | undefined) =>
     j?.verdict?.why === UNSURE ? `${name} answered, unsure on the sample` : `${name} answered: ${j?.verdict?.effort}`
-  judgeTesting = {}
   try {
     if (judgeKind === 'jev' || judgeKind === 'auto') {
       const key = parseJevKey(draftKey) ?? (draftKey.trim() || undefined) ?? (await jevKey($).catch(() => undefined)) ?? (await typesafeKeyAnywhere($).catch(() => undefined))
       if (!key && judgeKind === 'jev') return { ok: false, text: 'No TypeSafe key found' }
       if (key) {
-        const j = await askJev($, key, JUDGE_TEST_PROMPT, null, '')
-        if (j?.verdict) return { ok: true, text: `${said('Jev', j)} in ${await took()}` }
-        return { ok: false, text: judgeTesting.reason ?? 'Jev gave no usable answer' }
+        // Waits longer than the judge does, so a slow Jev shows how slow it is and a dead one still says so.
+        const tested: { reason?: string } = {}
+        const j = await askJev($, key, JUDGE_TEST_PROMPT, null, '', tested)
+        if (j?.verdict) return jevTested(said('Jev', j), j)
+        const reason = tested.reason ?? 'Jev gave no usable answer'
+        return { ok: false, text: reason === judgeFailure('Jev', 'timeout') ? `${reason} (waited ${seconds(JEV_TEST_TIMEOUT_MS)})` : reason }
       }
     }
     const h = await askHaiku($, JUDGE_TEST_PROMPT, null, '')
     return h.verdict ? { ok: true, text: `${said('Haiku', h)} in ${await took()}` } : { ok: false, text: 'Haiku gave no answer' }
   } catch (error) {
     return { ok: false, text: String(error).slice(0, 80) }
-  } finally {
-    judgeTesting = null
   }
 }
 
@@ -6432,6 +6474,7 @@ Saved to ${out}.md and .json` }
       const checking = await read($, updateCheck)
       const close = async () => {
         await update($, settingsDraft, () => ({}))
+        judgeTestRun++
         await update($, judgeTest, () => null)
         await update($, settingsCard, () => null)
         await update($, settingsOpen, () => false)
@@ -6732,9 +6775,11 @@ Saved to ${out}.md and .json` }
             <Button key="settings-judge-test" variant="secondary" dimColor={tested?.ok === null} label={tested?.ok === null ? 'Testing…' : 'Test'}
               onPress={async () => {
                 if (tested?.ok === null) return
+                const run = ++judgeTestRun
                 await update($, judgeTest, () => ({ ok: null, text: '' }))
                 $.ui.invalidate('ui.render')
                 const result = await testJudge($, shown.judge, draft.key ?? '')
+                if (run !== judgeTestRun) return
                 await update($, judgeTest, () => result)
                 $.ui.invalidate('ui.render')
               }} />,

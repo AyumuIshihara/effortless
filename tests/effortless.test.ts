@@ -1,7 +1,7 @@
 import { describe, expect, mock, test as baseTest } from 'claude-code/testing'
 import type { On } from 'claude-code'
 import type { Engine } from 'claude-code/testing'
-import { contextShare, routeTo, asOffered, modelArg, MODEL_PRICE, MODEL_READ, longPromptFactor, helperFloor, namedEffort, hotVisible, looksLikeRedo, REDO_STAY_PROMPTS, routeWorth, syncPlan, sameFolder, ownEntry, chatEntryOf, asUpdatedEntries, updatedFor, withUpdated, mayCopyIntoRunning, skipsReload, scopeArgs, folderOf, tipped, bounded, ceilingFor, modelCapped, helperCapped, loosestCeiling, heldToModel, judgedWhy, handoffEvidence, parseHandoffAnswer, withJevKey, parseVerdict, capped, resetLabel, HANDOFF_PROMPT, HANDOFF_FULL_PROMPT, handoffMessage, handoffStart, ownCommand, withAttachments, endsOnQuestion, keepsEffort, benchGrade, benchReport, judgeFailure, failureMessage, failureKind, contextFrom, userText, readConfig, asSpent, cacheColor, cacheLabel, cacheClock, cacheSafe, cacheTtlOf, mostlyCached, isFollowUp, parseJevAnswer, parseJevKey, savedText, forkOutcome, setupNext, setupBack, setupCounter, dashboardLines, flashColor, handoffGlowStep, weighted, handoffLook, isNewer, latestRelease, updateSnoozed, updateFailure, claudeCandidates, noClaudeHint, compactTranscript, judgeGlowSvg, judgeGlowAt, judgeBrightnessAt, JUDGE_RISE_MS, JUDGE_FADE_MS, JUDGE_STEP_MS, JUDGE_PIECE_MS, marketplaceFromRoot, drawLine, drawLogged, updateLine, logDirOf, logFileOf, namedLines, renderLogName, timingLogName, newTimingBuffer, pushTiming } from '../hooks/register'
+import { contextShare, routeTo, asOffered, modelArg, MODEL_PRICE, MODEL_READ, longPromptFactor, helperFloor, namedEffort, hotVisible, looksLikeRedo, REDO_STAY_PROMPTS, routeWorth, syncPlan, sameFolder, ownEntry, chatEntryOf, asUpdatedEntries, updatedFor, withUpdated, mayCopyIntoRunning, skipsReload, scopeArgs, folderOf, tipped, bounded, ceilingFor, modelCapped, helperCapped, loosestCeiling, heldToModel, judgedWhy, handoffEvidence, parseHandoffAnswer, withJevKey, parseVerdict, capped, resetLabel, HANDOFF_PROMPT, HANDOFF_FULL_PROMPT, handoffMessage, handoffStart, ownCommand, withAttachments, endsOnQuestion, keepsEffort, benchGrade, benchReport, judgeFailure, failureMessage, failureKind, jevModelOf, jevTested, contextFrom, userText, readConfig, asSpent, cacheColor, cacheLabel, cacheClock, cacheSafe, cacheTtlOf, mostlyCached, isFollowUp, parseJevAnswer, parseJevKey, savedText, forkOutcome, setupNext, setupBack, setupCounter, dashboardLines, flashColor, handoffGlowStep, weighted, handoffLook, isNewer, latestRelease, updateSnoozed, updateFailure, claudeCandidates, noClaudeHint, compactTranscript, judgeGlowSvg, judgeGlowAt, judgeBrightnessAt, JUDGE_RISE_MS, JUDGE_FADE_MS, JUDGE_STEP_MS, JUDGE_PIECE_MS, marketplaceFromRoot, drawLine, drawLogged, updateLine, logDirOf, logFileOf, namedLines, renderLogName, timingLogName, newTimingBuffer, pushTiming } from '../hooks/register'
 import { ART_COLUMNS, artFrame, artPixel, MOVING } from '../hooks/art'
 import { isLight, lightHex, lightProps, setLight, setTheme, themedEls, themedSvg, tint, tintHex } from '../hooks/theme'
 import { importsOf, moduleLinks, moduleOf, relPath, withTouch } from '../hooks/agents'
@@ -1968,6 +1968,67 @@ describe('judge failures are said', () => {
     expect(asked.length).toBe(2)
     expect(said.filter(t => t.includes('out of credits')).length).toBe(1)
     expect(said[0]).toContain('Haiku judges for now')
+  })
+
+  test('the Jev request is canceled shortly after the judge gives up on it', async ($, on) => {
+    engine(on, { TYPESAFE_API_KEY: 'k' })
+    mock.clock(on)
+    judgeSays(on, '{"model":"sonnet","effort":"low","why":"x"}')
+    const timeouts: unknown[] = []
+    on('http.fetch', (_$, e) => {
+      timeouts.push(e.init?.timeoutMs)
+      return { value: { status: 200, ok: true, headers: {}, text: jevReply('low') } }
+    })
+    await $.prompt.submit({ text: 'fix the bug', wait: false, origin: { kind: 'composer' } })
+    expect(timeouts).toEqual([3500])
+  })
+
+  const toasts = (on: On) => {
+    const said: string[] = []
+    on('ui.toast', (_$, e) => {
+      said.push(String((e as { text?: string }).text ?? e))
+      return { value: undefined } as never
+    })
+    return said
+  }
+
+  test('a stalled Jev is told as a timeout', async ($, on) => {
+    engine(on, { TYPESAFE_API_KEY: 'k' })
+    const mocked = mock.clock(on)
+    judgeSays(on, '{"model":"sonnet","effort":"low","why":"x"}')
+    on('http.fetch', () => new Promise(() => undefined) as never)
+    const said = toasts(on)
+    const submitted = $.prompt.submit({ text: 'fix the bug', wait: false, origin: { kind: 'composer' } })
+    await mocked.advance(3000)
+    await submitted
+    expect(said).toEqual(['effortless: Jev did not answer in time. Haiku judges for now.'])
+  })
+
+  test('a failed request whose words say timeout is not taken for the judge giving up', async ($, on) => {
+    engine(on, { TYPESAFE_API_KEY: 'k' })
+    mock.clock(on)
+    judgeSays(on, '{"model":"sonnet","effort":"low","why":"x"}')
+    on('http.fetch', () => {
+      throw new Error('connect timeout: proxy refused')
+    })
+    const said = toasts(on)
+    await $.prompt.submit({ text: 'fix the bug', wait: false, origin: { kind: 'composer' } })
+    expect(said).toEqual(['effortless: Jev could not be reached. Haiku judges for now.'])
+  })
+
+  test('jevModelOf reads the model id a reply names, and only one that looks like an id', () => {
+    expect(jevModelOf('{"model":"jev-1.14.0","answers":{}}')).toBe('jev-1.14.0')
+    expect(jevModelOf('{"answers":{}}')).toBeUndefined()
+    expect(jevModelOf('{"model":"<b>x</b>"}')).toBeUndefined()
+    expect(jevModelOf('{"model":42}')).toBeUndefined()
+    expect(jevModelOf('not json')).toBeUndefined()
+  })
+
+  test('jevTested: an answer within the limit passes with its time and model, a slower one fails', () => {
+    expect(jevTested('Jev answered: low', { ms: 420, model: 'jev-1.14.0' })).toEqual({ ok: true, text: 'Jev answered: low in 0.4 s (jev-1.14.0)' })
+    expect(jevTested('Jev answered: low', { ms: 3000 })).toEqual({ ok: true, text: 'Jev answered: low in 3.0 s' })
+    expect(jevTested('Jev answered: low', { ms: 4200, model: 'jev-1.14.0' })).toEqual({ ok: false, text: 'Jev answered in 4.2 s (jev-1.14.0), over the 3 s limit' })
+    expect(jevTested('Jev answered: low', { ms: 3001 }).text).toBe('Jev answered in 3.1 s, over the 3 s limit')
   })
 })
 
@@ -4289,6 +4350,62 @@ describe('running hot and judge down', () => {
     await $.prompt.submit({ text: 'now write tests for the queue module', wait: false, origin: { kind: 'composer' } })
     await drawsNothing($, DESK_BAND)
   })
+
+  test('a Test slower than the judge leaves the judge-down band, a quick one clears it, and the judge failing during a Test is still told', { options: { layout: 'default' } } as never, async ($, on) => {
+    engine(on, { TYPESAFE_API_KEY: 'k' })
+    const mocked = mock.clock(on)
+    judgeSays(on, '{"model":"sonnet","effort":"low","why":"x"}')
+    let status = 402
+    let answer = () => undefined as void
+    const sample = { value: { status: 200, ok: true, headers: {}, text: jevReply('low') } }
+    on('http.fetch', (_$, e) => {
+      if (!e.url.includes('typesafe')) return { value: { status: 404, ok: false, headers: {}, text: '' } }
+      // The settings Test's sample waits until the test lets it go; the judge's own requests fail with `status`.
+      if (JSON.parse(String(e.init?.body)).state.next_message === 'rename one variable in a single file')
+        return new Promise(resolve => (answer = () => resolve(sample))) as never
+      return { value: { status, ok: false, headers: {}, text: 'no' } }
+    })
+    const said: string[] = []
+    on('ui.toast', (_$, e) => {
+      said.push(String((e as { text?: string }).text ?? e))
+      return { value: undefined } as never
+    })
+    await start($, on)
+    const guide = await $.ui.mount(DESK_BAND)
+    await guide.press({ key: 'setup-close' })
+    await guide.unmount()
+    await $.prompt.submit({ text: 'refactor the sync engine end to end', wait: false, origin: { kind: 'composer' } })
+
+    const runTest = async (ms: number, meanwhile?: () => Promise<void>) => {
+      // Opened from the judge-down band's own Settings button: the band stands where the dashboard would.
+      const band = await $.ui.mount(DESK_BAND)
+      await band.press({ key: 'down-settings' })
+      await band.press({ key: 'settings-card-judge' })
+      await band.select({ key: 'settings-judge-pick', value: 'jev' })
+      const pressed = band.press({ key: 'settings-judge-test' })
+      await meanwhile?.()
+      await mocked.advance(ms)
+      answer()
+      await pressed
+      const line = (await band.findAll({ type: 'Text' })).map(t => t.text).find(t => /^[✓✗]/.test(t))
+      await band.press({ key: 'settings-close' })
+      await band.unmount()
+      return line
+    }
+    // While the Test waits, the judge fails for another reason: that is told, and not taken for the Test's result.
+    status = 429
+    const slow = await runTest(4200, () => $.prompt.submit({ text: 'now write tests for the queue module', wait: false, origin: { kind: 'composer' } }))
+    expect(slow).toBe('✗ Jev answered in 4.2 s, over the 3 s limit')
+    expect(said.some(t => t.includes('rate limited (429)'))).toBe(true)
+    const band = await $.ui.mount(DESK_BAND)
+    expect(await drawn(band)).toContain('Judge down')
+    await band.unmount()
+
+    expect(await runTest(400)).toBe('✓ Jev answered: low in 0.4 s')
+    const after = await $.ui.mount(DESK_BAND)
+    expect(await drawn(after)).not.toContain('Judge down')
+    await after.unmount()
+  })
 })
 
 describe('settings panel', () => {
@@ -4318,6 +4435,54 @@ describe('settings panel', () => {
     expect(await result()).toBe('✗ Jev rejected the key (401)')
     // A test warns nobody: no toast, no judge-down band.
     expect(toasts).toEqual([])
+    await band.unmount()
+  })
+
+  test('Test waits longer than the judge, and says how slow Jev was, which model answered, or how long it waited', { options: { layout: 'default' } } as never, async ($, on) => {
+    engine(on, { TYPESAFE_API_KEY: 'k' })
+    const mocked = mock.clock(on)
+    // The reply waits until the test lets it go, after moving the clock on; a stalled one is never let go.
+    let stalled = false
+    let answer = () => undefined as void
+    const timeouts: unknown[] = []
+    const reply = { value: { status: 200, ok: true, headers: {}, text: JSON.stringify({ ...JSON.parse(jevReply('low')), model: 'jev-1.14.0' }) } }
+    on('http.fetch', (_$, e) => {
+      // Only the Jev request: the update check asks too.
+      if (!e.url.includes('typesafe')) return { value: { status: 404, ok: false, headers: {}, text: '' } }
+      timeouts.push(e.init?.timeoutMs)
+      return new Promise(resolve => {
+        if (!stalled) answer = () => resolve(reply)
+      }) as never
+    })
+    await start($, on)
+    const guide = await $.ui.mount(DESK_BAND)
+    await guide.press({ key: 'setup-close' })
+    await guide.unmount()
+    const band = await $.ui.mount(DESK_BAND)
+    await band.press({ key: 'dash-settings' })
+    await band.press({ key: 'settings-card-judge' })
+    await band.select({ key: 'settings-judge-pick', value: 'jev' })
+    const result = async () => (await band.findAll({ type: 'Text' })).map(t => t.text).find(t => /^[✓✗]/.test(t))
+    const test = async (ms: number) => {
+      const pressed = band.press({ key: 'settings-judge-test' })
+      await mocked.advance(ms)
+      answer()
+      await pressed
+      return result()
+    }
+    expect(await test(4200)).toBe('✗ Jev answered in 4.2 s (jev-1.14.0), over the 3 s limit')
+    expect(timeouts).toEqual([15_500])
+    expect(await test(400)).toBe('✓ Jev answered: low in 0.4 s (jev-1.14.0)')
+    stalled = true
+    expect(await test(15_000)).toBe('✗ Jev did not answer in time (waited 15.0 s)')
+    // A test still waiting when the panel closes does not bring its line back when the panel opens again.
+    const pressed = band.press({ key: 'settings-judge-test' })
+    await band.press({ key: 'settings-close' })
+    await mocked.advance(15_000)
+    await pressed
+    await band.press({ key: 'dash-settings' })
+    await band.press({ key: 'settings-card-judge' })
+    expect(await result()).toBeUndefined()
     await band.unmount()
   })
 
