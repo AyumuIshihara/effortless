@@ -1,5 +1,20 @@
 [
   {
+    "version": "1.72.31",
+    "date": "2026-12-21",
+    "note": "Judge down の帯を判定が使うキーだけで消すようにし、更新の写しを短くする",
+    "detail": [
+      "設定の画面の Test は、判定が使うキーで成功したときだけ Judge down の帯を消す。貼って保存していないキーや、TYPESAFE_API_KEY が優先されて判定が使わないキーで成功したときは帯を残し、結果の行の末尾に「not the key the judge uses」と出す。判定がまだキーを使っていないとき（Jev を足すところ）は出さない。",
+      "/effortless bench の Jev の問い合わせは、Judge down の帯を出しも消しもしない。設定の画面でキーを保存しても、TYPESAFE_API_KEY が別のキーで設定されているときは帯を消さず、そのことを通知する。",
+      "判定を Haiku だけにすると Judge down の帯を消す。/config で変えた場合も、次の読み込みで消す。",
+      "設定の画面に .env の行（TYPESAFE_API_KEY=…）を貼って保存したときは、Test と同じくキーだけを書く。保存したキーは、/reload-plugins などの読み込み直しの後も、/plugin configure で入れたキーより優先する。",
+      "Update で新しい版を今の会話のフォルダへ写すとき、Claude の使用中の印（.in_use）と、実行時に読まない docs・site・textless・tests を写さない。写すファイルが約 1000 から約 75 に減る（手元の試しで 8.1 秒から 0.24 秒）。使用中の印が、会話が使っていないフォルダに写ることもなくなる。写しは mod の保存先への書込みを待たずに始める。",
+      "計測ログに、読み込みごとに plugin.json の版と動いているフォルダの名前を 1 行（例: loaded with plugin.json v1.72.31 in folder 1.72.30）出す。Update の写しの所要時間と結果は、Update の後の次の読み込みが 1 行に書く。",
+      "/effortless bench は、Haiku に回った件数を表の後の Fallbacks に出す。"
+    ],
+    "public": true
+  },
+  {
     "version": "1.72.30",
     "date": "2026-12-19",
     "note": "Jev の時間切れで要求を取り消し、設定の画面の Test で Jev の応答時間と版を出す",

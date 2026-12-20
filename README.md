@@ -170,7 +170,7 @@ Haiku also picks the effort, unless you add Jev, TypeSafe's faster judge (about 
 | `haiku` | Haiku only, a key is never used |
 | `jev` | Haiku and Jev, and the key may also come from `~/.config/jev/.env` |
 
-A key set with `/plugin configure` is kept in Claude Code's secure storage. A key pasted in the setup guide or the Judge card is written in plain text to `~/.config/jev/.env` (the file the jev skills read), never to a file of this repo. If Jev fails or takes longer than 3 seconds, Haiku judges that prompt and effortless tells you why once per session for each kind of failure (out of credits, key rejected, no answer), with the reason the server gave when it sent one (a key echoed in it is masked). Test on the Judge card waits up to 15 seconds for Jev and says how long it took and, when the reply names it, which Jev version answered; an answer slower than 3 seconds counts as a failure there, since the judge would not have waited for it.
+A key set with `/plugin configure` is kept in Claude Code's secure storage. A key pasted in the setup guide or the Judge card is written in plain text to `~/.config/jev/.env` (the file the jev skills read), never to a file of this repo. If Jev fails or takes longer than 3 seconds, Haiku judges that prompt and effortless tells you why once per session for each kind of failure (out of credits, key rejected, no answer), with the reason the server gave when it sent one (a key echoed in it is masked). Test on the Judge card waits up to 15 seconds for Jev and says how long it took and, when the reply names it, which Jev version answered; an answer slower than 3 seconds counts as a failure there, since the judge would not have waited for it. A Test clears the Judge down band only when it answered with the key the judge itself uses; when the judge uses another key (this one is pasted and not saved, or TYPESAFE_API_KEY overrides it) the line ends with "not the key the judge uses" and the band stays.
 
 Short follow-ups such as "go", "ok" or "yes" keep the effort already picked and ask no judge.
 
@@ -221,7 +221,9 @@ size before the prompt goes out, so a moved prompt whose tool calls grow it past
 
 `/effortless bench` runs labelled prompts through each judge you have set up, using the same code a real prompt goes
 through, and scores them against a fixed effort. Each case lists the efforts a careful person would accept for that
-message on that model. The cases are in [`bench/judge-cases.json`](bench/judge-cases.json); run it yourself.
+message on that model. A judge that fell back to Haiku (it failed or was unsure) is scored on Haiku's answers, and
+the report says how often under Fallbacks. The cases are in [`bench/judge-cases.json`](bench/judge-cases.json); run it
+yourself.
 
 Two runs on version 1.5.1, 73 cases, Sonnet and Opus 5.5:
 
@@ -320,7 +322,7 @@ claude --plugin-dir .
 
 `tools/render-band` draws the bar the way the desktop app does, without opening it; the images in this README come from it.
 
-effortless keeps two logs in `~/.claude` (or `CLAUDE_CONFIG_DIR`). `effortless-render-<chat>.log` holds the last 300 draw requests of a chat. `effortless-timing-<chat>-<load>-<part>.log` holds how long draws and update checks took: the first five draws on each surface, slow ones (200 ms or more), ones after a pause of 5 seconds or more, and failed ones. A draw of 200 ms or more also says where its time went (`steps restore= ask= build= app=`, in ms; `build` is the rest of the time before the app's own draw) and how long one round trip to the host takes (`ping=`). Where known, it adds the part of `build` spent looking for bands and cards before the rows at rest (`bands=`), the draw's first awaited read of the host's state, whether the settings panel is open (`first=`), and how many other draws ran beside it (`overlap=`). A timing file goes on in the next part after 500 lines, and none is deleted; remove old ones by hand when you no longer need them.
+effortless keeps two logs in `~/.claude` (or `CLAUDE_CONFIG_DIR`). `effortless-render-<chat>.log` holds the last 300 draw requests of a chat. Each load first writes to `effortless-timing-<chat>-<load>-<part>.log` the version its `plugin.json` names and the name of its folder; the load after an Update also says how long the copy into that folder took and how it ended. The same file holds how long draws and update checks took: the first five draws on each surface, slow ones (200 ms or more), ones after a pause of 5 seconds or more, and failed ones. A draw of 200 ms or more also says where its time went (`steps restore= ask= build= app=`, in ms; `build` is the rest of the time before the app's own draw) and how long one round trip to the host takes (`ping=`). Where known, it adds the part of `build` spent looking for bands and cards before the rows at rest (`bands=`), the draw's first awaited read of the host's state, whether the settings panel is open (`first=`), and how many other draws ran beside it (`overlap=`). A timing file goes on in the next part after 500 lines, and none is deleted; remove old ones by hand when you no longer need them.
 
 ## License
 

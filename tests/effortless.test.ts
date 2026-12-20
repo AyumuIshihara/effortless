@@ -49,8 +49,15 @@ function judgeSays(on: On, text: string) {
 }
 
 /** What sits beneath the plugins in a session: the prompt goes through, the status line takes text. */
-function engine(on: On, env: Record<string, string> = {}, sessionModel = 'claude-opus-5-5', said: { role: string; text: string }[] = [], stored?: Record<string, unknown>) {
-  mock.store(on, stored)
+/** With `live`, the store is `stored` itself, so the test reads what was written. */
+function engine(on: On, env: Record<string, string> = {}, sessionModel = 'claude-opus-5-5', said: { role: string; text: string }[] = [], stored?: Record<string, unknown>, live = false) {
+  if (live && stored) {
+    on('store.get', ((_$: unknown, e: { key: string }) => ({ value: stored[e.key] ?? null })) as never)
+    on('store.set', ((_$: unknown, e: { key: string; value: unknown }) => {
+      stored[e.key] = e.value
+      return { value: undefined }
+    }) as never)
+  } else mock.store(on, stored)
   mock.env(on, { EFFORTLESS_MODEL_UI: '1', ...env })
   on('prompt.submit', (_$, e) => ({ text: e.text }))
   on('ui.status', () => ({ value: undefined }))
@@ -2051,6 +2058,13 @@ describe('judge benchmark', () => {
     ])
     expect(report).toContain('| haiku | 50% | 1 | 0 | 0 | 500 |')
     expect(report).toContain('haiku b: said medium, wanted high')
+    expect(report).not.toContain('Fallbacks:')
+    // A judge that fell back to Haiku says how often, even where Haiku's answers were right.
+    const fell = benchReport(cases, [
+      { id: 'a', judge: 'jev', effort: 'low', by: 'haiku', ms: 300, tokens: 10 },
+      { id: 'b', judge: 'jev', effort: 'high', by: 'jev', ms: 200, tokens: 10 },
+    ])
+    expect(fell).toContain('Fallbacks:\n- jev: 1 of 2 answers came from haiku')
   })
 
   test('/effortless bench runs every case through Haiku, keeps follow-ups, and writes the report', async ($, on) => {
@@ -4406,6 +4420,164 @@ describe('running hot and judge down', () => {
     expect(await drawn(after)).not.toContain('Judge down')
     await after.unmount()
   })
+
+  test('a Test with a key the judge does not use leaves the judge-down band; one with the judge key clears it', { options: { layout: 'default' } } as never, async ($, on) => {
+    engine(on, { TYPESAFE_API_KEY: 'k' })
+    mock.clock(on)
+    judgeSays(on, '{"model":"sonnet","effort":"low","why":"x"}')
+    // The judge's key is rejected; any other key answers.
+    on('http.fetch', (_$, e) => {
+      if (!e.url.includes('typesafe')) return { value: { status: 404, ok: false, headers: {}, text: '' } }
+      const used = String((e.init?.headers as Record<string, string>).authorization)
+      return { value: used === 'Bearer k' && JSON.parse(String(e.init?.body)).state.next_message !== 'rename one variable in a single file'
+        ? { status: 401, ok: false, headers: {}, text: 'no' }
+        : { status: 200, ok: true, headers: {}, text: jevReply('low') } }
+    })
+    on('ui.toast', () => ({ value: undefined }) as never)
+    await start($, on)
+    const guide = await $.ui.mount(DESK_BAND)
+    await guide.press({ key: 'setup-close' })
+    await guide.unmount()
+    await $.prompt.submit({ text: 'refactor the sync engine end to end', wait: false, origin: { kind: 'composer' } })
+
+    const runTest = async (draftKey?: string) => {
+      const band = await $.ui.mount(DESK_BAND)
+      await band.press({ key: 'down-settings' })
+      await band.press({ key: 'settings-card-judge' })
+      if (draftKey) await band.input({ key: 'settings-key', text: draftKey })
+      await band.press({ key: 'settings-judge-test' })
+      const line = (await band.findAll({ type: 'Text' })).map(t => t.text).find(t => /^[✓✗]/.test(t))
+      await band.press({ key: 'settings-close' })
+      await band.unmount()
+      return line
+    }
+    // A new key pasted and tested, not saved: the judge still uses the rejected one, so the band stays, and the line says so.
+    expect(await runTest('tk-new')).toMatch(/^✓ Jev answered: low in .* · not the key the judge uses$/)
+    const still = await $.ui.mount(DESK_BAND)
+    expect(await drawn(still)).toContain('Judge down')
+    await still.unmount()
+    // The judge's own key answering the Test clears it.
+    expect(await runTest()).toMatch(/^✓ Jev answered: low in [\d.]+ s$/)
+    const after = await $.ui.mount(DESK_BAND)
+    expect(await drawn(after)).not.toContain('Judge down')
+    await after.unmount()
+  })
+
+  test('a Test while Jev is being added (the saved judge is Haiku only) says nothing about the judge using another key', { options: { layout: 'default', judge: 'haiku' } } as never, async ($, on) => {
+    engine(on)
+    mock.clock(on)
+    on('http.fetch', (_$, e) => ({ value: e.url.includes('typesafe') ? { status: 200, ok: true, headers: {}, text: jevReply('low') } : { status: 404, ok: false, headers: {}, text: '' } }))
+    on('ui.toast', () => ({ value: undefined }) as never)
+    await start($, on)
+    const guide = await $.ui.mount(DESK_BAND)
+    await guide.press({ key: 'setup-close' })
+    await guide.unmount()
+    const band = await $.ui.mount(DESK_BAND)
+    await band.press({ key: 'dash-settings' })
+    await band.press({ key: 'settings-card-judge' })
+    await band.select({ key: 'settings-judge-pick', value: 'auto' })
+    await band.input({ key: 'settings-key', text: 'tk-new' })
+    await band.press({ key: 'settings-judge-test' })
+    const line = (await band.findAll({ type: 'Text' })).map(t => t.text).find(t => /^[✓✗]/.test(t))
+    await band.unmount()
+    expect(line).toMatch(/^✓ Jev answered: low in [\d.]+ s$/)
+  })
+
+  // The judge's key is rejected; a panel opened from the band, then `act` and Save. Says what was toasted and whether
+  // the band still shows.
+  // With `judgeWriteHangs`, writing the judge setting never comes back, as when the write reloads the plugin and cuts
+  // off the save.
+  const failingJudgeThenSave = async ($: Engine, on: On, act: (panel: Awaited<ReturnType<Engine['ui']['mount']>>) => Promise<void>, judgeWriteHangs = false) => {
+    engine(on, { TYPESAFE_API_KEY: 'k', USERPROFILE: 'C:/Users/x' })
+    mock.clock(on)
+    judgeSays(on, '{"model":"sonnet","effort":"low","why":"x"}')
+    let judgeWritten = () => {}
+    const judgeWrite = new Promise<void>(resolve => (judgeWritten = resolve))
+    on('config.set', (_$, e) => {
+      if (!judgeWriteHangs || !String(e.key).endsWith('.judge')) return { value: e.value } as never
+      judgeWritten()
+      return new Promise(() => undefined) as never
+    })
+    const files: Record<string, string> = {}
+    const at = (path: string) => path.split('\\').join('/')
+    on('fs.read', (_$, e) => ({ value: files[at(e.path)] ?? '' }) as never)
+    on('fs.write', (_$, e) => {
+      files[at(e.path)] = e.text
+      return { value: undefined } as never
+    })
+    on('http.fetch', (_$, e) => ({ value: e.url.includes('typesafe') ? { status: 401, ok: false, headers: {}, text: 'no' } : { status: 404, ok: false, headers: {}, text: '' } }))
+    const said: string[] = []
+    on('ui.toast', (_$, e) => {
+      said.push(String((e as { text?: string }).text ?? e))
+      return { value: undefined } as never
+    })
+    await start($, on)
+    const guide = await $.ui.mount(DESK_BAND)
+    await guide.press({ key: 'setup-close' })
+    await guide.unmount()
+    await $.prompt.submit({ text: 'refactor the sync engine end to end', wait: false, origin: { kind: 'composer' } })
+    const panel = await $.ui.mount(DESK_BAND)
+    expect(await drawn(panel)).toContain('Judge down')
+    await panel.press({ key: 'down-settings' })
+    await panel.press({ key: 'settings-card-judge' })
+    await act(panel)
+    if (judgeWriteHangs) {
+      void panel.press({ key: 'settings-save' })
+      await judgeWrite
+    } else await panel.press({ key: 'settings-save' })
+    await panel.unmount()
+    const after = await $.ui.mount(DESK_BAND)
+    const shows = (await drawn(after)).includes('Judge down')
+    await after.unmount()
+    return { said: said.join(' | '), shows, envFile: files['C:/Users/x/.config/jev/.env'] }
+  }
+
+  test('a key saved while TYPESAFE_API_KEY is set leaves the judge-down band, and says the judge uses the variable', { options: { layout: 'default' } } as never, async ($, on) => {
+    const r = await failingJudgeThenSave($, on, panel => panel.input({ key: 'settings-key', text: 'tk-new' }))
+    expect(r.envFile).toBe('TYPESAFE_API_KEY=tk-new\n')
+    expect(r.said).toContain('key saved, but the judge uses TYPESAFE_API_KEY while it is set')
+    expect(r.said).not.toContain('Jev judges from the next message')
+    expect(r.shows).toBe(true)
+  })
+
+  test('picking Haiku only and saving takes the judge-down band away', { options: { layout: 'default' } } as never, async ($, on) => {
+    const r = await failingJudgeThenSave($, on, panel => panel.select({ key: 'settings-judge-pick', value: 'haiku' }))
+    expect(r.shows).toBe(false)
+  })
+
+  test('the band goes before the judge setting is written, as the write may reload the plugin and end the save', { options: { layout: 'default' } } as never, async ($, on) => {
+    const r = await failingJudgeThenSave($, on, panel => panel.select({ key: 'settings-judge-pick', value: 'haiku' }), true)
+    expect(r.shows).toBe(false)
+  })
+
+  test('a load with the judge set to Haiku elsewhere takes a judge-down band left from before away', { options: { layout: 'default', judge: 'haiku' } } as never, async ($, on) => {
+    engine(on)
+    mock.clock(on)
+    on('ui.toast', () => ({ value: undefined }) as never)
+    on('session.start', (_$, e) => ({ cwd: e.cwd }) as never)
+    on('command.register', () => ({ value: undefined }) as never)
+    // Raised before this load starts, as a band kept in the state from the load before is.
+    await $.command.run({ command: 'effortless', args: 'down' } as never)
+    await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
+    const guide = await $.ui.mount(DESK_BAND)
+    await guide.press({ key: 'setup-close' })
+    await guide.unmount()
+    const after = await $.ui.mount(DESK_BAND)
+    expect(await drawn(after)).not.toContain('Judge down')
+    await after.unmount()
+    // The try-out still shows it once the load has started.
+    await $.command.run({ command: 'effortless', args: 'down' } as never)
+    const tried = await $.ui.mount(DESK_BAND)
+    expect(await drawn(tried)).toContain('Judge down')
+    await tried.unmount()
+  })
+
+  test('a pasted .env line is saved as the key alone, as the Test reads it', { options: { layout: 'default' } } as never, async ($, on) => {
+    const r = await failingJudgeThenSave($, on, panel => panel.input({ key: 'settings-key', text: 'TYPESAFE_API_KEY="k"' }))
+    expect(r.envFile).toBe('TYPESAFE_API_KEY=k\n')
+    // The same key as TYPESAFE_API_KEY: the judge uses it, so nothing says otherwise.
+    expect(r.said).not.toContain('the judge uses TYPESAFE_API_KEY')
+  })
 })
 
 describe('settings panel', () => {
@@ -5950,8 +6122,8 @@ describe('updates', () => {
   const DESK = { options: { layout: 'default' } } as never
   /** A session with `installed` on disk and `latest` on main; records what the mod runs. */
   type OtherInstall = { scope: string; projectPath?: string; installPath: string; version: string }
-  function world(on: On, v: { installed: string; latest: string; fails?: string; git?: string; noRepo?: boolean; installPath?: string; noCli?: (bin: string) => boolean; env?: Record<string, string>; webDown?: boolean; noMarketplaceCopy?: boolean; installsTo?: string; installedList?: string; marketplaceFails?: boolean; others?: OtherInstall[]; othersFirst?: boolean; mineAt?: string; root?: string; showMissing?: boolean; brokenAfterUpdate?: boolean; fetchFails?: string }) {
-    engine(on, v.env)
+  function world(on: On, v: { installed: string; latest: string; fails?: string; git?: string; noRepo?: boolean; installPath?: string; noCli?: (bin: string) => boolean; env?: Record<string, string>; webDown?: boolean; noMarketplaceCopy?: boolean; installsTo?: string; installedList?: string; marketplaceFails?: boolean; others?: OtherInstall[]; othersFirst?: boolean; mineAt?: string; root?: string; showMissing?: boolean; brokenAfterUpdate?: boolean; fetchFails?: string; stored?: Record<string, unknown> }) {
+    engine(on, v.env, undefined, [], v.stored, true)
     const clock = mock.clock(on)
     on('session.start', (_$, e) => ({ cwd: e.cwd }) as never)
     if (v.root) on('session.root', () => ({ value: v.root }) as never)
@@ -6235,6 +6407,33 @@ describe('updates', () => {
     expect(lines.length).toBeGreaterThan(0)
     expect(lines.every(l => UPDATE_LINE.test(l))).toBe(true)
     expect(lines[0]).toMatch(/ via git ok$/)
+  })
+
+  const COPY_LINE = /^\d{4}-\d\d-\d\dT[\d:.]+Z \S+ update copy \d+ ms skipped$/
+
+  test('how the Update copy went is kept with the version for the next load, as the reload drops unwritten lines', DESK, async ($, on) => {
+    const held: Record<string, unknown> = {}
+    const w = world(on, { installed: '1.0.0', latest: '1.0.1', env: { USERPROFILE: 'C:/Users/x' }, stored: held })
+    const read = await renderLogAfter(w, on)
+    await start($)
+    await settle()
+    const ui = await $.ui.mount({ plugin: 'effortless', surface: 'desktop', ...BAND })
+    await pastSetup(ui)
+    await ui.press({ key: 'update-go' })
+    await settle()
+    await ui.unmount()
+    // This test's chat runs outside the plugin cache, so there is nothing to copy over.
+    expect((held.updatedTo as { copy?: string } | undefined)?.copy).toMatch(COPY_LINE)
+    expect(await read()).not.toContain(' update copy ')
+  })
+
+  test('a load writes the Update copy line kept with the version into its timing log', DESK, async ($, on) => {
+    const copy = '2026-12-20T00:00:00.000Z abcdef12 update copy 240 ms ok'
+    const w = world(on, { installed: '1.0.1', latest: '1.0.1', env: { USERPROFILE: 'C:/Users/x' }, stored: { updatedTo: { version: '1.0.1', note: '', at: 0, copy } } })
+    const read = await renderLogAfter(w, on)
+    await start($)
+    await settle()
+    expect(await read()).toContain(copy)
   })
 
   test('the update check says web when git fails and the web answers', DESK, async ($, on) => {
@@ -6789,7 +6988,18 @@ describe('updates', () => {
     const oldDir = 'C:\\Users\\x\\.claude\\plugins\\cache\\effortless-dev\\effortless\\1.57.0'
     const newDir = 'C:\\Users\\x\\.claude\\plugins\\cache\\effortless-dev\\effortless\\1.59.0'
     expect(syncPlan(oldDir, newDir)?.slice(0, 3)).toEqual(['robocopy', newDir, oldDir])
-    expect(syncPlan('/h/.claude/plugins/cache/m/effortless/1.0.0', '/h/.claude/plugins/cache/m/effortless/1.0.1')).toEqual(['cp', '-R', '/h/.claude/plugins/cache/m/effortless/1.0.1/.', '/h/.claude/plugins/cache/m/effortless/1.0.0'])
+    // Neither the host's in-use marks nor the large folders the running code never reads: fewer files to copy, and the
+    // marks keep naming the folder each chat really uses.
+    const skipped = syncPlan(oldDir, `${newDir}\\`)!
+    expect(skipped.slice(skipped.indexOf('/XD'))).toEqual(['/XD', ...['.in_use', 'docs', 'site', 'textless', 'tests'].map(n => `${newDir}\\${n}`)])
+    // Written with forward slashes: one kind of separator throughout, or robocopy would not match the left-out folders.
+    expect(syncPlan(oldDir, `${newDir.split('\\').join('/')}/`)).toEqual(skipped)
+    expect(syncPlan('/h/.claude/plugins/cache/m/effortless/1.0.0', '/h/.claude/plugins/cache/m/effortless/1.0.1', ['.claude-plugin', '.in_use', 'docs', 'hooks', 'my file.md', 'site', 'tests', 'textless'])).toEqual(['cp', '-R', '/h/.claude/plugins/cache/m/effortless/1.0.1/.claude-plugin', '/h/.claude/plugins/cache/m/effortless/1.0.1/hooks', '/h/.claude/plugins/cache/m/effortless/1.0.1/my file.md', '/h/.claude/plugins/cache/m/effortless/1.0.0'])
+    // No plugin.json's folder among the names (the list is not the folder's whole content): no command.
+    expect(syncPlan('/h/.claude/plugins/cache/m/effortless/1.0.0', '/h/.claude/plugins/cache/m/effortless/1.0.1', ['.in_use'])).toEqual([])
+    expect(syncPlan('/h/.claude/plugins/cache/m/effortless/1.0.0', '/h/.claude/plugins/cache/m/effortless/1.0.1', ['hooks', 'README.md'])).toEqual([])
+    // A running folder written with a separator at the end is passed to robocopy without it.
+    expect(syncPlan(`${oldDir}\\`, newDir)?.slice(0, 3)).toEqual(['robocopy', newDir, oldDir])
     // The same folder, nothing installed, or a working copy outside the cache: nothing is written.
     expect(syncPlan(newDir, newDir)).toBeUndefined()
     expect(syncPlan(oldDir, undefined)).toBeUndefined()
@@ -7744,19 +7954,23 @@ describe('timing log', () => {
     engine(on, { USERPROFILE: 'C:/Users/x' })
     const mocked = mock.clock(on)
     const f = files(on)
+    on('fs.read', (_$, e) => ({ value: String(e.path).replaceAll('\\', '/').endsWith('/.claude-plugin/plugin.json') ? '{"version":"9.9.9"}' : '' }) as never)
     await start($, on)
     await drawOn($, 'desktop', 3)
     await seconds(mocked, 2)
     const render = renderLogOf(f.written)
     expect(render).toContain('session.start')
     expect(render).toContain('first draw asked')
+    expect(render).not.toContain(' loaded with plugin.json ')
     expect(render).not.toContain(' draw took ')
     expect(render).not.toContain(' update check ')
     const parts = partsOf(f.written)
     expect(parts.length).toBe(1)
     expect(parts[0]!.path).toMatch(TIMING_FILE)
     expect(parts[0]!.path.endsWith('-001.log')).toBe(true)
-    expect(parts[0]!.lines.every(l => / (draw took|update check) /.test(l))).toBe(true)
+    expect(parts[0]!.lines.every(l => / (draw took|update check|loaded with plugin\.json) /.test(l))).toBe(true)
+    // Which version plugin.json names where the load runs, and that folder: a chat left on an older folder shows.
+    expect(parts[0]!.lines.filter(l => / loaded with plugin\.json v9\.9\.9 in folder [^\s\\/]+$/.test(l)).length).toBe(1)
     expect(timed(parts[0]!.lines).length).toBe(3)
     // Nothing is written under a name shared by the chats or the loads.
     expect(Object.keys(f.written).every(p => /effortless-(render-abcdef12|timing-abcdef12-[0-9a-f]{8}-\d{3})\.log$/.test(p))).toBe(true)
@@ -7787,7 +8001,9 @@ describe('timing log', () => {
     expect(parts.map(p => TIMING_FILE.exec(p.path)![1])).toEqual(parts.map((_, i) => String(i + 1).padStart(3, '0')))
     expect(parts[0]!.lines.length).toBe(500)
     expect(parts[1]!.lines.length).toBeGreaterThan(0)
-    expect(parts[0]!.lines[0]).toMatch(/^\d{4}-\d\d-\d\dT[\d:.]+Z abcdef12 (draw took|update check) /)
+    // The load's own line comes first; the rest are draws and update checks.
+    expect(parts[0]!.lines[0]).toMatch(/^\d{4}-\d\d-\d\dT[\d:.]+Z abcdef12 loaded with plugin\.json /)
+    expect(parts[0]!.lines[1]).toMatch(/^\d{4}-\d\d-\d\dT[\d:.]+Z abcdef12 (draw took|update check) /)
     expect(parts.flatMap(p => p.lines).filter(l => / update check /.test(l)).length).toBeGreaterThanOrEqual(600)
     expect(f.most()).toBe(1)
   })

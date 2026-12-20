@@ -787,12 +787,17 @@ function judgeQuestion(prompt: string, current: Pick | null, context: string): s
  */
 async function judge($: EngineInterface, prompt: string, current: Pick | null): Promise<Judged> {
   const context = await recentContext($).catch(() => '')
-  const key = config.judge !== 'haiku' ? await jevKey($).catch(() => undefined) : undefined
+  const key = await judgeJevKey($)
   if (key) {
     const jev = await askJev($, key, prompt, current, context)
     if (jev) return jev.verdict?.why === UNSURE ? haikuAfter($, jev, prompt, current, context) : jev
   }
   return askHaiku($, prompt, current, context)
+}
+
+/** The key the judge sends Jev, or nothing when the judge asks Haiku alone. */
+async function judgeJevKey($: EngineInterface): Promise<string | undefined> {
+  return config.judge !== 'haiku' ? await jevKey($).catch(() => undefined) : undefined
 }
 
 /** Jev was unsure: Haiku makes the call, and both judges' tokens count. */
@@ -815,11 +820,11 @@ export function jevModelOf(text: string): string | undefined {
  * Jev on TypeSafe: an answer, or nothing when it fails, is unsure of its own format or takes longer than the judge
  * waits. The answer says how long it took and which model answered. A test from the settings panel passes `test`:
  * it waits longer, takes the reason of a failure for its own line instead of the toast and the judge-down band, and
- * clears that band only with an answer the judge itself would have waited for. Only this call's failure lands there,
- * not one of the judge that runs beside it.
+ * clears that band only with an answer the judge itself would have waited for, to the key the judge uses (`isJudgeKey`).
+ * Only this call's failure lands there, not one of the judge that runs beside it. `waitMs` replaces the test's longer wait.
  */
-async function askJev($: EngineInterface, key: string, prompt: string, current: Pick | null, context: string, test?: { reason?: string }): Promise<Judged | undefined> {
-  const waitMs = test ? JEV_TEST_TIMEOUT_MS : JEV_TIMEOUT_MS
+async function askJev($: EngineInterface, key: string, prompt: string, current: Pick | null, context: string, test?: { reason?: string; isJudgeKey?: boolean; waitMs?: number }): Promise<Judged | undefined> {
+  const waitMs = test ? (test.waitMs ?? JEV_TEST_TIMEOUT_MS) : JEV_TIMEOUT_MS
   const warn = (reason: string) => (test ? (test.reason = reason) : warnJudge($, reason))
   try {
     const url = (await envJevUrl($)) ?? JEV_URL
@@ -861,8 +866,9 @@ async function askJev($: EngineInterface, key: string, prompt: string, current: 
       } catch {
         // No usage in the reply: counted as 0.
       }
-      // A test answer slower than the judge waits proves nothing about the real judge: the band stays.
-      if ((!test || ms <= JEV_TIMEOUT_MS) && (await read($, judgeDown))) await update($, judgeDown, () => null)
+      // A test answer proves nothing about the real judge when it was slower than the judge waits, or came with a key
+      // the judge does not use (one pasted and not saved): the band stays.
+      if ((!test || (test.isJudgeKey && ms <= JEV_TIMEOUT_MS)) && (await read($, judgeDown))) await update($, judgeDown, () => null)
       return { verdict: { ...verdict, by: 'jev' }, tokens: used, ms, model: jevModelOf(res.text) }
     }
   } catch (error) {
@@ -902,9 +908,17 @@ async function testJudge($: EngineInterface, judgeKind: string, draftKey: string
       if (!key && judgeKind === 'jev') return { ok: false, text: 'No TypeSafe key found' }
       if (key) {
         // Waits longer than the judge does, so a slow Jev shows how slow it is and a dead one still says so.
-        const tested: { reason?: string } = {}
+        // The key the judge itself would send: only an answer to that one may clear the judge-down band.
+        const judgeKey = await judgeJevKey($)
+        const isJudgeKey = key === judgeKey
+        const tested: { reason?: string; isJudgeKey?: boolean } = { isJudgeKey }
         const j = await askJev($, key, JUDGE_TEST_PROMPT, null, '', tested)
-        if (j?.verdict) return jevTested(said('Jev', j), j)
+        if (j?.verdict) {
+          const result = jevTested(said('Jev', j), j)
+          // Answered, but the judge sends another key (this one is pasted and not saved, or another one wins): the band
+          // stays, and the line says why. Not said where the judge has no key yet, as when Jev is being added.
+          return result.ok && judgeKey !== undefined && !isJudgeKey ? { ok: true, text: `${result.text} · not the key the judge uses` } : result
+        }
         const reason = tested.reason ?? 'Jev gave no usable answer'
         return { ok: false, text: reason === judgeFailure('Jev', 'timeout') ? `${reason} (waited ${seconds(JEV_TEST_TIMEOUT_MS)})` : reason }
       }
@@ -1078,6 +1092,13 @@ export function benchReport(cases: BenchCase[], answers: BenchAnswer[]): string 
     pickLines.push(`| ${j} | ${n('haiku')} | ${n('sonnet')} | ${n('opus')} | ${mine.length - n('haiku') - n('sonnet') - n('opus')} |`)
   }
   lines.push(...(sureLines.length > 3 ? sureLines : []), ...(pickLines.length > 3 ? pickLines : []))
+  // A judge that fell back to Haiku (it failed, or was unsure) is scored on Haiku's answers: said, so a dead key shows.
+  const via = judged.flatMap(j => {
+    const mine = answers.filter(a => a.judge === j && a.ms > 0)
+    const other = mine.filter(a => a.by && a.by !== j).length
+    return other ? [`- ${j}: ${other} of ${mine.length} answers came from ${[...new Set(mine.filter(a => a.by && a.by !== j).map(a => a.by))].join('/')}`] : []
+  })
+  if (via.length) lines.push('', 'Fallbacks:', ...via)
   const misses = answers
     .filter(a => !a.judge.startsWith('always') && benchGrade(byId.get(a.id)!, a.effort) !== 'hit')
     .map(a => `- ${a.judge}${a.by && a.by !== a.judge ? ` (via ${a.by})` : ''} ${a.id}: said ${a.effort ?? 'nothing'}${a.why ? ` (${a.why})` : ''}, wanted ${byId.get(a.id)!.ok.join('/')}: "${byId.get(a.id)!.message.slice(0, 60)}"`)
@@ -1094,7 +1115,9 @@ async function runBench($: EngineInterface, cases: BenchCase[]): Promise<BenchAn
     judges.push([
       'jev',
       async c => {
-        const jev = await askJev($, key, c.message, c.current, c.context ?? '')
+        // The judge's wait, and its outcome stays in the bench: a key the judge may not use neither raises nor clears the
+        // judge-down band.
+        const jev = await askJev($, key, c.message, c.current, c.context ?? '', { waitMs: JEV_TIMEOUT_MS })
         if (!jev) return askHaiku($, c.message, c.current, c.context ?? '')
         return jev.verdict?.why === UNSURE ? haikuAfter($, jev, c.message, c.current, c.context ?? '') : jev
       },
@@ -2906,6 +2929,9 @@ const SETTING_FIELDS = {
 } as const
 
 async function saveSetting($: EngineInterface, field: keyof typeof SETTING_FIELDS, value: string) {
+  // Haiku alone from now on: a Jev failure is no longer news. Cleared before the write, which reloads the plugin and
+  // cuts off what comes after it here; afterLoad clears it too, for a judge set to Haiku elsewhere.
+  if (field === 'judge' && value === 'haiku') await update($, judgeDown, () => null).catch(() => undefined)
   const { deny } = await $.config
     .set({ key: `effortless.${SETTING_FIELDS[field]}`, value })
     .catch((error: unknown) => ({ deny: error instanceof Error ? error.message : String(error) }))
@@ -2992,7 +3018,8 @@ export function withJevKey(text: string, key: string): string {
  * app's secret settings. From then on that file wins over an older key in the settings.
  */
 async function saveJevKey($: EngineInterface, key: string, setJudge = true) {
-  const clean = key.trim()
+  // A pasted .env line is read the way the Test reads it, so what is saved is what was tested.
+  const clean = parseJevKey(key) ?? key.trim()
   if (!clean) return
   const home = (await envUserProfile($)) ?? (await envHome($))
   if (!home) {
@@ -3011,6 +3038,13 @@ async function saveJevKey($: EngineInterface, key: string, setJudge = true) {
   keyFromFile = true
   askJevFile = undefined
   if (setJudge && config.judge !== 'jev') await saveSetting($, 'judge', 'jev')
+  // TYPESAFE_API_KEY comes before the file: then the judge goes on with that key, and its failure band stays.
+  const env = await envJevKey($).catch(() => undefined)
+  if (env && env !== clean) {
+    $.ui.toast('effortless: key saved, but the judge uses TYPESAFE_API_KEY while it is set.')
+    $.ui.invalidate('ui.render')
+    return
+  }
   await update($, judgeDown, () => null)
   warned.clear()
   $.ui.toast('effortless: key saved. Jev judges from the next message.')
@@ -4142,10 +4176,26 @@ let loadChecked = false
 async function afterLoad($: EngineInterface) {
   if (loadChecked) return
   loadChecked = true
+  // The judge is Haiku alone (set here or in /config): a judge-down band left from before is no longer news.
+  if (config.judge === 'haiku') void update($, judgeDown, () => null).catch(() => undefined)
+  // A key saved in the panel goes on winning after a reload, which has no session start to read this back.
+  void $.store
+    .get('keyFromFile')
+    .then(v => {
+      if (v === true && !keyFromFile) {
+        keyFromFile = true
+        askJevFile = undefined
+      }
+    })
+    .catch(() => undefined)
   // A reload has no session start, so this load reads its own version here too.
   ownVersion = (await installedVersion($)) ?? ownVersion
+  // The version plugin.json names in the folder this load runs from: a chat can run from an older version's folder after
+  // an update. Kept in the timing log, which each load writes to files of its own.
+  timingAdd(`${new Date().toISOString()} ${loadedSession} loaded with plugin.json v${ownVersion || '?'} in folder ${$.plugin.root.replace(/[\\/]+$/, '').split(/[\\/]/).pop()}`)
   startTimers($, 'draw')
-  const updatedTo = (await $.store.get('updatedTo').catch(() => null)) as { version: string; note: string; at: number } | null
+  const updatedTo = (await $.store.get('updatedTo').catch(() => null)) as { version: string; note: string; at: number; copy?: string } | null
+  if (typeof updatedTo?.copy === 'string') timingAdd(updatedTo.copy)
   // A "Loading it…" left by the copy before this load is over either way.
   await update($, updateCard, c => (c && c.detail === UPDATE_LOADING ? { ...c, detail: NEW_CHAT } : c))
   if (updatedTo) {
@@ -4315,6 +4365,9 @@ async function runUpdateOnce($: EngineInterface, card: UpdateCard) {
   let installed: string | undefined
   let got: string | undefined
   let mayCopy = false
+  // The store write below is not waited for before the copy: the store can be slow, and the copy should be done before
+  // the app reloads the plugin by itself. It is waited for before this code reloads it.
+  let kept: Promise<unknown> = Promise.resolve()
   try {
     // This chat's install, before the update moves it: the CLI updates one scope (and project), and other scopes keep
     // their own folders and versions. Its scope is named, and a project's own scope updated from that project, so the
@@ -4343,11 +4396,13 @@ async function runUpdateOnce($: EngineInterface, card: UpdateCard) {
     mayCopy = mayCopyIntoRunning(after ?? [], entryKey(own), $.plugin.root)
     // The next Update or Uninstall in a chat of this project runs from the same folder, which this entry no longer
     // names: it is kept for that one, with the version it put in.
-    const root = await chatRoot($)
-    if (root && got) {
-      const entry: UpdatedEntry = { running: $.plugin.root, root, key: entryKey(own), version: got }
-      await $.store.set('updatedEntries', withUpdated(await keptUpdated($), entry)).catch(() => undefined)
-    }
+    const version = got
+    kept = (async () => {
+      const root = await chatRoot($)
+      if (!root || !version) return
+      const entry: UpdatedEntry = { running: $.plugin.root, root, key: entryKey(own), version }
+      await $.store.set('updatedEntries', withUpdated(await keptUpdated($), entry))
+    })().catch(() => undefined)
   } catch (error) {
     const message = String(error instanceof Error ? error.message : error)
     // No CLI anywhere (a desktop-only install): say what to install, not the engine's ENOENT.
@@ -4358,7 +4413,18 @@ async function runUpdateOnce($: EngineInterface, card: UpdateCard) {
   // The desktop app keeps this chat on the folder it started with, and a reload reads that folder again: so the new
   // version's files go into it, or the reload would bring back the old code. Not where another install still uses that
   // folder: then nothing is reloaded, and the card says to open a new chat.
-  if (mayCopy) await syncRunningCopy($, installed).catch(() => undefined)
+  // How the copy went, for the timing log: kept with the version for the next load to write, as the reload below drops
+  // this load's unwritten lines. A failure still goes on to the reload.
+  let copyLine: string | undefined
+  if (mayCopy) {
+    const copyStarted = performance.now()
+    const copied = await syncRunningCopy($, installed).then(
+      did => (did ? 'ok' : 'skipped'),
+      (error: unknown) => `failed: ${String(error instanceof Error ? error.message : error).slice(0, 80)}`,
+    )
+    copyLine = `${new Date().toISOString()} ${loadedSession} update copy ${Math.round(performance.now() - copyStarted)} ms ${copied}`
+  }
+  await kept
   const now = await $.clock.now()
   // The version that went in, which may be newer than the one offered.
   const done = { ...card, version: got ?? card.version }
@@ -4368,7 +4434,7 @@ async function runUpdateOnce($: EngineInterface, card: UpdateCard) {
     await update($, updateCard, () => ({ ...done, stage: 'done', at: now, detail: NEW_CHAT }))
     return
   }
-  await $.store.set('updatedTo', { version: done.version, note: done.note, at: now })
+  await $.store.set('updatedTo', { version: done.version, note: done.note, at: now, ...(copyLine ? { copy: copyLine } : {}) })
   // Installed, not yet running: only the new code, once loaded, says "Loaded in this chat" (afterLoad).
   await update($, updateCard, () => ({ ...done, stage: 'done', at: now, detail: UPDATE_LOADING }))
   // The reload loads the new version here; where the app takes no command from a plugin, it is typed for Enter.
@@ -4383,15 +4449,29 @@ async function runUpdateOnce($: EngineInterface, card: UpdateCard) {
 export function skipsReload(mayCopy: boolean, running: string, installed: string | undefined): boolean {
   return !mayCopy && syncPlan(running, installed) !== undefined
 }
+/** A Windows path: a drive letter, or a backslash anywhere. */
+const isWindowsPath = (x: string) => /^[A-Za-z]:|\\/.test(x)
+/** What the copy into the running folder leaves out: the host's in-use marks (each names the folder a chat really loaded,
+ * and copied they named one it did not) and the large folders the running code never reads (about 925 of 1000 files),
+ * so the copy is a few dozen files and over quickly. */
+const COPY_SKIPS = ['.in_use', 'docs', 'site', 'textless', 'tests']
 /** The command that puts the installed version's files over the running copy, or nothing when they are the same folder or
- * either is not a plugin cache folder (a working copy is never written over). */
-export function syncPlan(running: string, installed: string | undefined): string[] | undefined {
+ * either is not a plugin cache folder (a working copy is never written over). `names`: the installed folder's entries,
+ * which cp names one by one (robocopy leaves COPY_SKIPS out by itself); without plugin.json's folder among them, the
+ * command is empty. */
+export function syncPlan(running: string, installed: string | undefined, names: readonly string[] = []): string[] | undefined {
   const norm = (x: string) => x.replace(/[\\/]+$/, '').replaceAll('\\', '/')
   const cached = (x: string) => /\/cache\//.test(norm(x))
   if (!installed || sameFolder(installed, running) || !cached(installed) || !cached(running)) return undefined
-  return /^[A-Za-z]:|\\/.test(running)
-    ? ['robocopy', installed, running, '/E', '/NFL', '/NDL', '/NJH', '/NJS', '/NP']
-    : ['cp', '-R', `${installed}/.`, running]
+  if (isWindowsPath(running)) {
+    // One kind of separator, none at the end, so the left-out folders match robocopy's own names for them.
+    const from = installed.replaceAll('/', '\\').replace(/\\+$/, '')
+    return ['robocopy', from, running.replace(/[\\/]+$/, ''), '/E', '/NFL', '/NDL', '/NJH', '/NJS', '/NP', '/XD', ...COPY_SKIPS.map(n => `${from}\\${n}`)]
+  }
+  const from = installed.replace(/\/+$/, '')
+  const copied = names.filter(n => !COPY_SKIPS.includes(n))
+  // No plugin.json among them: the list is not the folder's whole content, so nothing is copied.
+  return copied.includes('.claude-plugin') ? ['cp', '-R', ...copied.map(n => `${from}/${n}`), running] : []
 }
 type InstallEntry = { installPath?: unknown; scope?: unknown; projectPath?: unknown }
 /** This plugin's entries in installed_plugins.json (one per scope and project), or nothing when it cannot be read. */
@@ -4408,7 +4488,7 @@ async function installEntries($: EngineInterface): Promise<InstallEntry[] | unde
 /** Whether two folders are the same, written with either slash or a trailing one; a Windows path (a drive or a
  * backslash in either) in any case, as Windows folders are. */
 export function sameFolder(a: string, b: string): boolean {
-  const win = [a, b].some(x => /^[A-Za-z]:|\\/.test(x))
+  const win = [a, b].some(isWindowsPath)
   const norm = (x: string) => {
     const y = x.replaceAll('\\', '/').replace(/\/+$/, '')
     return win ? y.toLowerCase() : y
@@ -4420,7 +4500,7 @@ const SCOPE_ORDER = ['local', 'project', 'user', 'managed']
 /** A folder written one way, each path on its own: one slash, none at the end, and a Windows path in lower case. */
 const folderKey = (x: string) => {
   const y = x.replaceAll('\\', '/').replace(/\/+$/, '')
-  return /^[A-Za-z]:|\\/.test(x) ? y.toLowerCase() : y
+  return isWindowsPath(x) ? y.toLowerCase() : y
 }
 /** An entry's scope and project, the project written as `sameFolder` compares it. */
 const entryKey = (e: InstallEntry) => `${String(e.scope ?? '')}|${typeof e.projectPath === 'string' ? folderKey(e.projectPath) : String(e.projectPath ?? '')}`
@@ -4500,14 +4580,19 @@ export function folderOf(entries: readonly InstallEntry[], key: string): string 
   const found = entries.filter(e => entryKey(e) === key)
   return found.length === 1 && typeof found[0]!.installPath === 'string' ? found[0]!.installPath : undefined
 }
-/** Copies the files of the version just installed into the folder this chat runs from, when the two differ. A failed
- * copy leaves the reload as it was. */
-async function syncRunningCopy($: EngineInterface, installed: string | undefined) {
-  const argv = syncPlan($.plugin.root, installed)
-  if (!argv) return
+/** Copies the installed version into the folder this chat runs from. False, with nothing copied, where it is that same
+ * folder or either is outside the plugin cache. */
+async function syncRunningCopy($: EngineInterface, installed: string | undefined): Promise<boolean> {
+  if (!syncPlan($.plugin.root, installed)) return false
+  // cp is given the entries by name; robocopy needs no list.
+  const names = installed && !isWindowsPath($.plugin.root) ? (await $.fs.list(installed)).map(e => e.name) : []
+  const argv = syncPlan($.plugin.root, installed, names)
+  if (!argv) return false
+  if (!argv.length) throw new Error('folder list incomplete')
   const r = await $.process.run(argv, { timeoutMs: 120_000 })
   // robocopy answers below 8 when it copied (1 = files copied).
   if (argv[0] === 'robocopy' ? r.exitCode >= 8 : r.exitCode !== 0) throw new Error(`copy failed (${r.exitCode})`)
+  return true
 }
 // The reload is queued until Claude is idle: pressed mid-reply, it waits for the reply to finish.
 const UPDATE_LOADING = 'Installed. Loads as soon as Claude is idle.'
