@@ -1927,9 +1927,11 @@ describe('judge failures are said', () => {
     })
     await $.prompt.submit({ text: 'first question here', wait: false, origin: { kind: 'composer' } })
     await $.prompt.submit({ text: 'second question here', wait: false, origin: { kind: 'composer' } })
-    expect(calls).toBeGreaterThanOrEqual(2)
+    await $.prompt.submit({ text: 'third question here', wait: false, origin: { kind: 'composer' } })
+    expect(calls).toBeGreaterThanOrEqual(3)
+    // Told at the second failure in a row, and not again for the third's new words.
     const told = said.filter(t => t.includes('Jev failed (400)'))
-    expect(told).toEqual(['effortless: Jev failed (400): Unknown model: jev-latest (request 1, key …). Haiku judges for now.'])
+    expect(told).toEqual(['effortless: Jev failed (400): Unknown model: jev-latest (request 2, key …). Haiku judges for now.'])
     expect(said.join(' ')).not.toContain(key)
   })
 
@@ -1944,18 +1946,19 @@ describe('judge failures are said', () => {
       return { value: { status, ok: false, headers: {}, text: JSON.stringify({ detail: `Unknown model, try ${calls}` }) } }
     })
     await $.prompt.submit({ text: 'first question here', wait: false, origin: { kind: 'composer' } })
+    await $.prompt.submit({ text: 'second question here', wait: false, origin: { kind: 'composer' } })
     const band = await $.ui.mount(DESK_BAND)
     if (await band.find({ key: 'setup-haiku' })) {
       await band.press({ key: 'setup-haiku' })
       await band.press({ key: 'setup-close' })
     }
-    expect(await drawn(band)).toContain('Jev failed (400): Unknown model, try 1. Haiku stands in.')
+    expect(await drawn(band)).toContain('Jev failed (400): Unknown model, try 2. Haiku stands in.')
     await band.press({ key: 'down-close' })
-    await $.prompt.submit({ text: 'second question here', wait: false, origin: { kind: 'composer' } })
-    expect(calls).toBeGreaterThanOrEqual(2)
+    await $.prompt.submit({ text: 'third question here', wait: false, origin: { kind: 'composer' } })
+    expect(calls).toBeGreaterThanOrEqual(3)
     expect(await drawn(band)).not.toContain('Haiku stands in')
     status = 402
-    await $.prompt.submit({ text: 'third question here', wait: false, origin: { kind: 'composer' } })
+    await $.prompt.submit({ text: 'fourth question here', wait: false, origin: { kind: 'composer' } })
     expect(await drawn(band)).toContain('Jev is out of credits (402): Unknown model, try')
     await band.unmount()
   })
@@ -2005,10 +2008,51 @@ describe('judge failures are said', () => {
     judgeSays(on, '{"model":"sonnet","effort":"low","why":"x"}')
     on('http.fetch', () => new Promise(() => undefined) as never)
     const said = toasts(on)
+    for (const text of ['fix the bug', 'fix the other bug']) {
+      const submitted = $.prompt.submit({ text, wait: false, origin: { kind: 'composer' } })
+      await mocked.advance(3000)
+      await submitted
+    }
+    expect(said).toEqual(['effortless: Jev did not answer in time. Haiku judges for now.'])
+  })
+
+  test('one Jev timeout alone is not told', async ($, on) => {
+    engine(on, { TYPESAFE_API_KEY: 'k' })
+    const mocked = mock.clock(on)
+    const asked = judgeSays(on, '{"model":"sonnet","effort":"low","why":"x"}')
+    let calls = 0
+    on('http.fetch', (_$, e) => {
+      if (!e.url.includes('typesafe')) return { value: { status: 404, ok: false, headers: {}, text: '' } }
+      calls++
+      return new Promise(() => undefined) as never
+    })
+    const said = toasts(on)
     const submitted = $.prompt.submit({ text: 'fix the bug', wait: false, origin: { kind: 'composer' } })
     await mocked.advance(3000)
     await submitted
-    expect(said).toEqual(['effortless: Jev did not answer in time. Haiku judges for now.'])
+    expect(said).toEqual([])
+    // Jev was asked and gave no answer in time, and Haiku made the call.
+    expect(calls).toBe(1)
+    expect(asked.length).toBe(1)
+  })
+
+  test('an answer between two Jev failures starts the count over', async ($, on) => {
+    engine(on, { TYPESAFE_API_KEY: 'k' })
+    mock.clock(on)
+    judgeSays(on, '{"model":"sonnet","effort":"low","why":"x"}')
+    const replies = [false, true, false, false]
+    on('http.fetch', (_$, e) => {
+      if (!e.url.includes('typesafe')) return { value: { status: 404, ok: false, headers: {}, text: '' } }
+      if (replies.shift()) return { value: { status: 200, ok: true, headers: {}, text: jevReply('low') } }
+      throw new Error('connection reset')
+    })
+    const said = toasts(on)
+    await $.prompt.submit({ text: 'fix the bug', wait: false, origin: { kind: 'composer' } })
+    await $.prompt.submit({ text: 'fix the second bug', wait: false, origin: { kind: 'composer' } })
+    await $.prompt.submit({ text: 'fix the third bug', wait: false, origin: { kind: 'composer' } })
+    expect(said).toEqual([])
+    await $.prompt.submit({ text: 'fix the fourth bug', wait: false, origin: { kind: 'composer' } })
+    expect(said).toEqual(['effortless: Jev could not be reached. Haiku judges for now.'])
   })
 
   test('a failed request whose words say timeout is not taken for the judge giving up', async ($, on) => {
@@ -2020,6 +2064,7 @@ describe('judge failures are said', () => {
     })
     const said = toasts(on)
     await $.prompt.submit({ text: 'fix the bug', wait: false, origin: { kind: 'composer' } })
+    await $.prompt.submit({ text: 'fix the other bug', wait: false, origin: { kind: 'composer' } })
     expect(said).toEqual(['effortless: Jev could not be reached. Haiku judges for now.'])
   })
 
@@ -4356,6 +4401,7 @@ describe('running hot and judge down', () => {
     await guide.press({ key: 'setup-close' })
     await guide.unmount()
     await $.prompt.submit({ text: 'refactor the sync engine end to end', wait: false, origin: { kind: 'composer' } })
+    await $.prompt.submit({ text: 'then split the sync engine into modules', wait: false, origin: { kind: 'composer' } })
     const band = await $.ui.mount(DESK_BAND)
     expect(await drawn(band)).toContain('Judge down')
     expect(await drawn(band)).toContain('out of credits')
@@ -4363,6 +4409,134 @@ describe('running hot and judge down', () => {
     status = 200
     await $.prompt.submit({ text: 'now write tests for the queue module', wait: false, origin: { kind: 'composer' } })
     await drawsNothing($, DESK_BAND)
+  })
+
+  test('one failing judge call alone shows no judge-down band', async ($, on) => {
+    engine(on, { TYPESAFE_API_KEY: 'k' })
+    mock.clock(on)
+    const asked = judgeSays(on, '{"model":"sonnet","effort":"low","why":"x"}')
+    let calls = 0
+    on('http.fetch', (_$, e) => {
+      if (e.url.includes('typesafe')) calls++
+      return { value: { status: 402, ok: false, headers: {}, text: 'payment required' } }
+    })
+    const said: string[] = []
+    on('ui.toast', (_$, e) => {
+      said.push(String((e as { text?: string }).text ?? e))
+      return { value: undefined } as never
+    })
+    await start($, on)
+    const guide = await $.ui.mount(DESK_BAND)
+    await guide.press({ key: 'setup-close' })
+    await guide.unmount()
+    await $.prompt.submit({ text: 'refactor the sync engine end to end', wait: false, origin: { kind: 'composer' } })
+    // Jev was asked and failed, and Haiku made the call.
+    expect(calls).toBe(1)
+    expect(asked.length).toBe(1)
+    expect(said.filter(t => t.includes('out of credits'))).toEqual([])
+    await drawsNothing($, DESK_BAND)
+  })
+
+  test('the count of Jev failures: a slow Test keeps it, a quick Test and a saved key start it over', { options: { layout: 'default' } } as never, async ($, on) => {
+    engine(on, { TYPESAFE_API_KEY: 'k', USERPROFILE: 'C:/Users/x' })
+    const mocked = mock.clock(on)
+    judgeSays(on, '{"model":"sonnet","effort":"low","why":"x"}')
+    let answer = () => undefined as void
+    const sample = { value: { status: 200, ok: true, headers: {}, text: jevReply('low') } }
+    on('http.fetch', (_$, e) => {
+      if (!e.url.includes('typesafe')) return { value: { status: 404, ok: false, headers: {}, text: '' } }
+      // The settings Test's sample waits until the test lets it go; the judge's own requests fail.
+      if (JSON.parse(String(e.init?.body)).state.next_message === 'rename one variable in a single file')
+        return new Promise(resolve => (answer = () => resolve(sample))) as never
+      return { value: { status: 429, ok: false, headers: {}, text: 'no' } }
+    })
+    on('config.set', (_$, e) => ({ value: e.value }) as never)
+    const files: Record<string, string> = {}
+    const at = (path: string) => path.split('\\').join('/')
+    on('fs.read', (_$, e) => ({ value: files[at(e.path)] ?? '' }) as never)
+    on('fs.write', (_$, e) => {
+      files[at(e.path)] = e.text
+      return { value: undefined } as never
+    })
+    on('ui.toast', () => ({ value: undefined }) as never)
+    await start($, on)
+    const guide = await $.ui.mount(DESK_BAND)
+    await guide.press({ key: 'setup-close' })
+    await guide.unmount()
+    let n = 0
+    const fail = () => $.prompt.submit({ text: `fix bug number ${++n} in the parser`, wait: false, origin: { kind: 'composer' } })
+    const shows = async () => {
+      const band = await $.ui.mount(DESK_BAND)
+      const text = await drawn(band)
+      await band.unmount()
+      return text.includes('Judge down')
+    }
+    const runTest = async (opener: string, ms: number) => {
+      const band = await $.ui.mount(DESK_BAND)
+      await band.press({ key: opener })
+      await band.press({ key: 'settings-card-judge' })
+      await band.select({ key: 'settings-judge-pick', value: 'jev' })
+      const pressed = band.press({ key: 'settings-judge-test' })
+      await mocked.advance(ms)
+      answer()
+      await pressed
+      await band.press({ key: 'settings-close' })
+      await band.unmount()
+    }
+    await fail()
+    expect(await shows()).toBe(false)
+    // A Test slower than the judge waits proves nothing: the failure before it still counts.
+    await runTest('dash-settings', 4200)
+    await fail()
+    expect(await shows()).toBe(true)
+    // A quick Test clears the band and starts the count over: one more failure alone shows nothing.
+    await runTest('down-settings', 400)
+    await fail()
+    expect(await shows()).toBe(false)
+    // Saving the key the judge uses (the same as TYPESAFE_API_KEY) starts the count over too.
+    const panel = await $.ui.mount(DESK_BAND)
+    await panel.press({ key: 'dash-settings' })
+    await panel.press({ key: 'settings-card-judge' })
+    await panel.input({ key: 'settings-key', text: 'k' })
+    await panel.press({ key: 'settings-save' })
+    await panel.unmount()
+    expect(Object.values(files).join('')).toContain('TYPESAFE_API_KEY=k')
+    await fail()
+    expect(await shows()).toBe(false)
+    await fail()
+    expect(await shows()).toBe(true)
+  })
+
+  test('switching to Haiku only starts the count of Jev failures over', { options: { layout: 'default' } } as never, async ($, on) => {
+    engine(on, { TYPESAFE_API_KEY: 'k', USERPROFILE: 'C:/Users/x' })
+    const mocked = mock.clock(on)
+    judgeSays(on, '{"model":"sonnet","effort":"low","why":"x"}')
+    on('config.set', (_$, e) => ({ value: e.value }) as never)
+    on('http.fetch', (_$, e) => ({ value: e.url.includes('typesafe') ? { status: 429, ok: false, headers: {}, text: 'no' } : { status: 404, ok: false, headers: {}, text: '' } }))
+    on('ui.toast', () => ({ value: undefined }) as never)
+    await start($, on)
+    const guide = await $.ui.mount(DESK_BAND)
+    await guide.press({ key: 'setup-close' })
+    await guide.unmount()
+    const pickJudge = async (value: string) => {
+      const panel = await $.ui.mount(DESK_BAND)
+      await panel.press({ key: 'dash-settings' })
+      // The panel opens again on the card that was open last.
+      if (await panel.find({ key: 'settings-card-judge' })) await panel.press({ key: 'settings-card-judge' })
+      await panel.select({ key: 'settings-judge-pick', value })
+      await panel.press({ key: 'settings-save' })
+      await panel.unmount()
+      // The card that says the settings were saved goes after a while, and the dashboard comes back.
+      await mocked.advance(3000)
+    }
+    await $.prompt.submit({ text: 'refactor the sync engine end to end', wait: false, origin: { kind: 'composer' } })
+    await pickJudge('haiku')
+    await pickJudge('auto')
+    // Jev is asked again and fails once: the failure from before Haiku only does not count.
+    await $.prompt.submit({ text: 'then split the sync engine into modules', wait: false, origin: { kind: 'composer' } })
+    const band = await $.ui.mount(DESK_BAND)
+    expect(await drawn(band)).not.toContain('Judge down')
+    await band.unmount()
   })
 
   test('a Test slower than the judge leaves the judge-down band, a quick one clears it, and the judge failing during a Test is still told', { options: { layout: 'default' } } as never, async ($, on) => {
@@ -4389,6 +4563,7 @@ describe('running hot and judge down', () => {
     await guide.press({ key: 'setup-close' })
     await guide.unmount()
     await $.prompt.submit({ text: 'refactor the sync engine end to end', wait: false, origin: { kind: 'composer' } })
+    await $.prompt.submit({ text: 'then split the sync engine into modules', wait: false, origin: { kind: 'composer' } })
 
     const runTest = async (ms: number, meanwhile?: () => Promise<void>) => {
       // Opened from the judge-down band's own Settings button: the band stands where the dashboard would.
@@ -4439,6 +4614,7 @@ describe('running hot and judge down', () => {
     await guide.press({ key: 'setup-close' })
     await guide.unmount()
     await $.prompt.submit({ text: 'refactor the sync engine end to end', wait: false, origin: { kind: 'composer' } })
+    await $.prompt.submit({ text: 'then split the sync engine into modules', wait: false, origin: { kind: 'composer' } })
 
     const runTest = async (draftKey?: string) => {
       const band = await $.ui.mount(DESK_BAND)
@@ -4516,6 +4692,7 @@ describe('running hot and judge down', () => {
     await guide.press({ key: 'setup-close' })
     await guide.unmount()
     await $.prompt.submit({ text: 'refactor the sync engine end to end', wait: false, origin: { kind: 'composer' } })
+    await $.prompt.submit({ text: 'then split the sync engine into modules', wait: false, origin: { kind: 'composer' } })
     const panel = await $.ui.mount(DESK_BAND)
     expect(await drawn(panel)).toContain('Judge down')
     await panel.press({ key: 'down-settings' })

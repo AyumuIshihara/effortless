@@ -652,9 +652,19 @@ export function failureKind(reason: string): string {
   return reason.split(': ')[0]
 }
 const warned = new Set<string>()
-/** Tells the person once per session and kind of failure that their judge failed and Haiku stands in. */
+// Jev failures in a row. One slow or failed answer is often a passing network hiccup, so the band and the toast wait
+// for the second failure in a row; an answer the judge waited for starts the count over.
+// A reload (a saved setting, an update) starts the count over too; a band already up stays until Jev answers.
+let jevFailedInRow = 0
+const JUDGE_DOWN_AFTER = 2
+/**
+ * Once Jev has failed twice in a row, shows the judge-down band, and tells the person once per session and kind of
+ * failure that their judge failed and Haiku stands in.
+ */
 function warnJudge($: EngineInterface, reason: string) {
   void proof($, `judge fallback: ${reason}`)
+  jevFailedInRow += 1
+  if (jevFailedInRow < JUDGE_DOWN_AFTER) return
   void update($, judgeDown, () => reason).then(() => $.ui.invalidate('ui.render'))
   if (warned.has(failureKind(reason))) return
   warned.add(failureKind(reason))
@@ -867,8 +877,11 @@ async function askJev($: EngineInterface, key: string, prompt: string, current: 
         // No usage in the reply: counted as 0.
       }
       // A test answer proves nothing about the real judge when it was slower than the judge waits, or came with a key
-      // the judge does not use (one pasted and not saved): the band stays.
-      if ((!test || (test.isJudgeKey && ms <= JEV_TIMEOUT_MS)) && (await read($, judgeDown))) await update($, judgeDown, () => null)
+      // the judge does not use (one pasted and not saved): the band and the count stay.
+      if (!test || (test.isJudgeKey && ms <= JEV_TIMEOUT_MS)) {
+        jevFailedInRow = 0
+        if (await read($, judgeDown)) await update($, judgeDown, () => null)
+      }
       return { verdict: { ...verdict, by: 'jev' }, tokens: used, ms, model: jevModelOf(res.text) }
     }
   } catch (error) {
@@ -2931,7 +2944,11 @@ const SETTING_FIELDS = {
 async function saveSetting($: EngineInterface, field: keyof typeof SETTING_FIELDS, value: string) {
   // Haiku alone from now on: a Jev failure is no longer news. Cleared before the write, which reloads the plugin and
   // cuts off what comes after it here; afterLoad clears it too, for a judge set to Haiku elsewhere.
-  if (field === 'judge' && value === 'haiku') await update($, judgeDown, () => null).catch(() => undefined)
+  if (field === 'judge' && value === 'haiku') {
+    // Where the write reloads nothing, a Jev failure from before would still count when Jev is picked again.
+    jevFailedInRow = 0
+    await update($, judgeDown, () => null).catch(() => undefined)
+  }
   const { deny } = await $.config
     .set({ key: `effortless.${SETTING_FIELDS[field]}`, value })
     .catch((error: unknown) => ({ deny: error instanceof Error ? error.message : String(error) }))
@@ -3047,6 +3064,7 @@ async function saveJevKey($: EngineInterface, key: string, setJudge = true) {
   }
   await update($, judgeDown, () => null)
   warned.clear()
+  jevFailedInRow = 0
   $.ui.toast('effortless: key saved. Jev judges from the next message.')
   $.ui.invalidate('ui.render')
 }
