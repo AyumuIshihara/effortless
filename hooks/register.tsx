@@ -11,8 +11,8 @@ import { PILL_H, stepsFromTodos, thinkingSvg, THINK_W, withTaskCreated, withTask
 // The ladders the two sliders walk, cheapest first.
 export const MODELS: { key: ModelKey; label: string; long: string; id: string }[] = [
   { key: 'haiku', label: 'Haiku', long: 'Haiku 5.5', id: 'claude-haiku-5-5' },
-  { key: 'sonnet', label: 'Sonnet', long: 'Sonnet 5.5', id: 'claude-sonnet-5-5' },
-  { key: 'opus', label: 'Opus', long: 'Opus 5.5', id: 'claude-opus-5-5' },
+  { key: 'sonnet', label: 'Sonnet', long: 'Sonnet 5.6', id: 'claude-sonnet-5-6' },
+  { key: 'opus', label: 'Opus', long: 'Opus 5.6', id: 'claude-opus-5-6' },
   { key: 'fable', label: 'Fable', long: 'Fable 5.2', id: 'claude-fable-5-2' },
   { key: 'mythos', label: 'Mythos', long: 'Mythos 5.2', id: 'claude-mythos-5-2' },
 ]
@@ -27,10 +27,13 @@ const WEIGHT = { input: 1, write: 1.25, read: 0.1, out: 5 }
 // prompt-caching docs; measured 2026-11-10 on 2.1.321: low -> high and high -> low read the same cache as an unchanged
 // effort). Mythos 5.2, the same model as Fable 5.2, keeps it too (measured 2026-11-23 on 2.1.330: after a 116k-token
 // turn, the next one read 115,943 cached tokens and wrote about 3,150 with low -> low, low -> high and high -> low alike).
+// Opus 5.6 and Sonnet 5.6 keep it as well (measured 2026-12-22 on 2.1.354: in a 104k-token chat low -> high, high -> low,
+// low -> medium and medium -> xhigh each read the whole cache and wrote under 400 tokens, as an unchanged effort did; Opus
+// 4.8 in the same run rewrote over 100k on three of the four. max was not measured).
 // Listed by version, so a model not checked yet pauses. The whole id must be one of these, with nothing more than a date
 // or [1m] after it: an id with another suffix (a preview) or a platform prefix (Bedrock's anthropic., global.anthropic.,
 // us.anthropic. and so on, where Claude Code's docs say an effort change rewrites the cache) pauses too.
-export const cacheSafe = (modelId: string) => /^claude-((opus|sonnet)-5-5|(fable|mythos)-5-2)(-\d{8})?(\[1[mM]\])?$/.test(modelId)
+export const cacheSafe = (modelId: string) => /^claude-((opus|sonnet)-5-[56]|(fable|mythos)-5-2)(-\d{8})?(\[1[mM]\])?$/.test(modelId)
 // The accent the effort in the footer is written in: the brand violet, or Claude orange when the theme says so.
 let ACCENT = accent()
 /** Takes the theme the settings name; the accent and every drawing follow it. */
@@ -3670,8 +3673,8 @@ export function asOffered(verdict: ModelKey, inUse: ModelKey): ModelKey {
 // the savings estimate uses; they only have to be right enough to tell which side of a switch is cheaper.
 export const MODEL_PRICE: Record<ModelKey, number> = { haiku: 0.05, sonnet: 1, opus: 2, fable: 4, mythos: 4 }
 // What reading the chat's context from a warm cache costs on each model, in Sonnet's input price. Not one share of the
-// input price everywhere: a cache read is $0.10 a million tokens on Sonnet 5.5, $0.20 on Opus 5.5, Fable 5.2 and
-// Mythos 5.2 alike, and $0.01 on Haiku 5.5 (for a prompt of up to 100k tokens).
+// input price everywhere: a cache read is $0.10 a million tokens on Sonnet 5.6 and 5.5, $0.20 on Opus 5.6 and 5.5,
+// Fable 5.2 and Mythos 5.2 alike, and $0.01 on Haiku 5.5 (for a prompt of up to 100k tokens).
 export const MODEL_READ: Record<ModelKey, number> = { haiku: 0.005, sonnet: 0.05, opus: 0.1, fable: 0.1, mythos: 0.1 }
 // Haiku 5.5 charges a prompt over 100k tokens (cache reads and writes counted in) five times its every price.
 const HAIKU_LONG_PROMPT = 100_000
@@ -3696,14 +3699,15 @@ export function routeWorth(to: ModelKey, inUse: ModelKey, contextTokens: number,
   const move = contextTokens * longPromptFactor(to, contextTokens) * (warm.to ? MODEL_READ[to] : MODEL_PRICE[to] * write)
   return move <= stay
 }
-// Until when each model's prompt cache is warm for this chat: set by every main response on it.
-const warmUntil: Partial<Record<ModelKey, number>> = {}
+/** A model id without its date or [1m]: Opus 5.5 and 5.6 are two models, each with its own cache and app effort. */
+const bareId = (id: string) => id.replace(/\[1m\]$/i, '').replace(/-\d{8}$/, '')
+// Until when each model's prompt cache is warm for this chat, by bare id: set by every main response on it.
+const warmUntil: Record<string, number> = {}
 // On the mod's clock, the same one the cache countdown runs on.
 function markWarm(modelId: string, usage: unknown, now: number) {
-  const key = keyOf(modelId)
-  if (key) warmUntil[key] = now + CACHE_TTL[cacheTtlOf(usage) ?? '5m']
+  warmUntil[bareId(modelId)] = now + CACHE_TTL[cacheTtlOf(usage) ?? '5m']
 }
-const isWarm = (key: ModelKey, now: number) => (warmUntil[key] ?? 0) > now
+const isWarm = (key: ModelKey, now: number) => (warmUntil[MODELS.find(m => m.key === key)!.id] ?? 0) > now
 
 // When Haiku last wrote a compaction (for /effortless debug).
 let lastHaikuCompact = 0
@@ -6176,6 +6180,9 @@ Saved to ${out}.md and .json` }
     if (e.agentId === undefined) await modelIs($, e.model)
     if (e.agentId === undefined && typeof e.effort === 'string') {
       const seen = e.effort
+      // The app keeps an effort per model id: from Opus 5.5 to 5.6 (one key, so modelIs sees no switch) it may differ too,
+      // and that is not the person's doing.
+      if (lastRequest && bareId(lastRequest.appModel) !== bareId(e.model)) engineEffort = undefined
       const isFirst = engineEffort === undefined
       const isByPerson = !isFirst && seen !== engineEffort
       engineEffort = seen

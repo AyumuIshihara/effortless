@@ -229,6 +229,23 @@ describe('auto', () => {
     expect(sent[1]).toEqual({ model: 'claude-opus-5-5', effort: 'high' })
   })
 
+  for (const id of ['claude-opus-5-6', 'claude-sonnet-5-6']) {
+    test(`Auto runs on ${id}: the judged effort goes out, and the footer is not Paused`, async ($, on) => {
+      engine(on, {}, id)
+      judgeSays(on, '{"model":"sonnet","effort":"low","why":"small fix"}')
+      const sent = recordSteps(on)
+      const footer = await $.ui.mount(FOOTER)
+      await $.prompt.submit({ text: 'rename this variable to userId', wait: false, origin: { kind: 'composer' } })
+      for await (const _ of $.turn.step({ turnId: 't1', index: 0, model: id, effort: 'high', messageCount: 1 })) {
+        // drain
+      }
+      expect(sent[0]).toEqual({ model: id, effort: 'low' })
+      expect(await drawn(footer)).toContain('Low')
+      expect(await drawn(footer)).not.toContain('Paused')
+      await footer.unmount()
+    })
+  }
+
   test('a Fable chat routed to Opus keeps to the Max for every model, not Fable max', { options: { modelAuto: 'on', effortCeiling: 'medium', fableEffortCeiling: 'xhigh' } } as never, async ($, on) => {
     engine(on, {}, 'claude-fable-5-2')
     on('model.complete', () => ({ value: { isAnswered: true as const, text: '{"model":"opus","effort":"xhigh","why":"x"}', usage: USAGE } }))
@@ -238,7 +255,7 @@ describe('auto', () => {
     for await (const _ of $.turn.step({ turnId: 't1', index: 0, model: 'claude-fable-5-2', effort: 'high', messageCount: 1 })) {
       // drain
     }
-    expect(sent[0]).toEqual({ model: 'claude-opus-5-5', effort: 'medium' })
+    expect(sent[0]).toEqual({ model: 'claude-opus-5-6', effort: 'medium' })
     // The band follows: it shows the effort that went out.
     expect(await drawn(footer)).toContain('Medium')
     await footer.unmount()
@@ -733,7 +750,16 @@ describe('footer text', () => {
 })
 
 describe('helpers', () => {
-  test('cacheSafe: effort may change on Opus 5.5, Sonnet 5.5, Fable 5.2 and Mythos 5.2 only', () => {
+  test('cacheSafe: effort may change on Opus and Sonnet 5.6 and 5.5, Fable 5.2 and Mythos 5.2 only', () => {
+    expect(cacheSafe('claude-opus-5-6')).toBe(true)
+    expect(cacheSafe('claude-opus-5-6[1m]')).toBe(true)
+    expect(cacheSafe('claude-sonnet-5-6')).toBe(true)
+    expect(cacheSafe('claude-sonnet-5-6-20261221[1m]')).toBe(true)
+    expect(cacheSafe('claude-opus-5-7')).toBe(false)
+    expect(cacheSafe('claude-opus-5-60')).toBe(false)
+    expect(cacheSafe('claude-fable-5-6')).toBe(false)
+    expect(cacheSafe('claude-haiku-5-6')).toBe(false)
+    expect(cacheSafe('us.anthropic.claude-opus-5-6')).toBe(false)
     expect(cacheSafe('claude-opus-5-5')).toBe(true)
     expect(cacheSafe('claude-sonnet-5-5[1m]')).toBe(true)
     expect(cacheSafe('claude-fable-5-2')).toBe(true)
@@ -5501,6 +5527,47 @@ describe('dashboard', () => {
     await guide.unmount()
   }
 
+  test('cache-aware routing: a Sonnet 5.5 cache does not count as warm for Sonnet 5.6; after one on 5.6 the prompt moves, and the next hard one is back on Opus 5.6', { ...LONG, options: { modelAuto: 'on' } } as never, async ($, on) => {
+    let chat = 'claude-sonnet-5-5'
+    mock.store(on)
+    mock.env(on, { EFFORTLESS_MODEL_UI: '1' })
+    on('prompt.submit', (_$, e) => ({ text: e.text }))
+    on('ui.status', () => ({ value: undefined }))
+    on('session.messages', () => ({ value: [] }) as never)
+    on('session.model', () => ({ value: chat }))
+    on('command.list', () => ({ value: [] }) as never)
+    const mocked = mock.clock(on)
+    on('session.usage', () => ({ value: { context: { tokens: 100_000, window: 1_000_000, percent: 10 } } }) as never)
+    let verdict = ''
+    on('model.complete', () => ({ value: { isAnswered: true as const, text: verdict, usage: USAGE } }))
+    const sent: string[] = []
+    const used = { input_tokens: 5, output_tokens: 40, cache_read_input_tokens: 90_000, cache_creation_input_tokens: 10_000, cache_creation: { ephemeral_1h_input_tokens: 10_000 } }
+    on('turn.step', async function* (_$, e) {
+      sent.push(e.model)
+      return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'end_turn', usage: used } as never
+    })
+    await start($, on)
+    await closeSetup($, DESK_BAND)
+    await mocked.advance(16_000)
+    const ask = async (model: string, said: string, text: string) => {
+      chat = model
+      verdict = said
+      await $.prompt.submit({ text, wait: false, origin: { kind: 'composer' } })
+      for await (const _ of $.turn.step({ turnId: 't1', index: 0, model, effort: 'high', messageCount: 1 })) {
+        // drain
+      }
+      return sent.at(-1)
+    }
+    const hard = '{"model":"opus","effort":"high","why":"hard"}'
+    const small = '{"model":"sonnet","effort":"low","why":"small fix"}'
+    await ask('claude-sonnet-5-5', small, 'add a log line here')
+    expect(await ask('claude-opus-5-6', hard, 'refactor the whole auth layer')).toBe('claude-opus-5-6')
+    expect(await ask('claude-opus-5-6', small, 'rename this variable to userId')).toBe('claude-opus-5-6')
+    await ask('claude-sonnet-5-6', small, 'fix the typo in the log line')
+    expect(await ask('claude-opus-5-6', small, 'fix another typo in the log line')).toBe('claude-sonnet-5-6')
+    expect(await ask('claude-opus-5-6', hard, 'debug the race in the queue')).toBe('claude-opus-5-6')
+  })
+
   test('cache-aware routing, live through the hooks: a cold Sonnet is skipped on a big warm Opus chat, Haiku moves, a cold chat moves, and a routed reply leaves the countdown alone', { ...LONG, options: { modelAuto: 'on' } } as never, async ($, on) => {
     engine(on)
     const mocked = mock.clock(on)
@@ -5535,16 +5602,16 @@ describe('dashboard', () => {
     // An hour and more on, the Opus cache is cold too: staying would write it all again, so Sonnet is worth it now.
     await mocked.advance(61 * 60_000)
     await ask('{"model":"sonnet","effort":"low","why":"small fix"}', 'add a log line here')
-    expect(sent.at(-1)).toBe('claude-sonnet-5-5')
+    expect(sent.at(-1)).toBe('claude-sonnet-5-6')
     // Opus warm again, Sonnet warm from the last reply: the switch reads a warm cache and goes ahead.
     await ask('{"model":"opus","effort":"high","why":"hard"}', 'debug the race in the queue')
     expect(sent.at(-1)).toBe('claude-opus-5-5')
     await ask('{"model":"sonnet","effort":"low","why":"small fix"}', 'fix the typo in the log line')
-    expect(sent.at(-1)).toBe('claude-sonnet-5-5')
+    expect(sent.at(-1)).toBe('claude-sonnet-5-6')
     // Twenty minutes on, a routed reply from the warm Sonnet must not restart the chat's countdown: Opus is still 40 min out.
     await mocked.advance(20 * 60_000)
     await ask('{"model":"sonnet","effort":"low","why":"small fix"}', 'fix another typo in the log line')
-    expect(sent.at(-1)).toBe('claude-sonnet-5-5')
+    expect(sent.at(-1)).toBe('claude-sonnet-5-6')
     expect(await cacheLine()).toContain('40 min left')
   })
 
@@ -5747,6 +5814,44 @@ describe('dashboard', () => {
     await step($, 'low')
     expect(sent.at(-1)!.effort).toBe('low')
     expect(said.join(' ')).toContain('Auto is off. You picked Low')
+    expect(String((await $.command.run({ command: 'effortless', args: 'auto' })).text)).toContain('Auto on')
+  })
+
+  for (const [from, to] of [['claude-opus-5-5', 'claude-opus-5-6'], ['claude-sonnet-5-6[1m]', 'claude-sonnet-5-5']]) {
+    test(`the app's effort differing after a switch from ${from} to ${to} leaves Auto on; a pick after it still wins`, async ($, on) => {
+      engine(on, {}, from)
+      judgeSays(on, '{"model":"sonnet","effort":"medium","why":"x"}')
+      const said: string[] = []
+      on('ui.toast', (_$, e) => {
+        said.push(String((e as { text?: string }).text ?? e))
+        return { value: undefined } as never
+      })
+      const sent = recordSteps(on)
+      const run = async (model: string, effort: 'low' | 'medium' | 'high') => {
+        for await (const _ of $.turn.step({ turnId: 't1', index: 0, model, effort, messageCount: 1 })) {
+          // drain
+        }
+      }
+      await $.prompt.submit({ text: 'rename this variable to userId', wait: false, origin: { kind: 'composer' } })
+      await run(from, 'low')
+      await run(to, 'high')
+      expect(sent.map(s => s.effort)).toEqual(['medium', 'medium'])
+      expect(said.join(' ')).not.toContain('Auto is off')
+      await run(to, 'low')
+      expect(sent.at(-1)!.effort).toBe('low')
+      expect(said.join(' ')).toContain('Auto is off. You picked Low')
+    })
+  }
+
+  test('the same model with and without [1m] is no switch: an effort picked then still turns Auto off', async ($, on) => {
+    engine(on, {}, 'claude-opus-5-6')
+    const sent = recordSteps(on)
+    for (const [model, effort] of [['claude-opus-5-6', 'high'], ['claude-opus-5-6[1m]', 'low']] as const) {
+      for await (const _ of $.turn.step({ turnId: 't1', index: 0, model, effort, messageCount: 1 })) {
+        // drain
+      }
+    }
+    expect(sent.at(-1)!.effort).toBe('low')
     expect(String((await $.command.run({ command: 'effortless', args: 'auto' })).text)).toContain('Auto on')
   })
 
@@ -7532,6 +7637,22 @@ describe('agent panel', () => {
     expect(await drawn(pane)).toContain('Medium')
     expect(await drawn(pane)).toContain('helpers start at medium')
     await pane.unmount()
+  })
+
+  test('with Helpers on, a helper on Opus 5.6 and one on Sonnet 5.6 run at the judged effort', { options: { helpers: 'on' } } as never, async ($, on) => {
+    judgeSays(on, '{"model":"opus","effort":"medium","why":"quick search"}')
+    let spawned = 0
+    const ids = ['claude-opus-5-6', 'claude-sonnet-5-6']
+    on('agent.spawn', () => ({ agentId: `n${spawned}`, model: ids[spawned++] }) as never)
+    const sent = recordSteps(on)
+    await start($, on)
+    for (const [i, model] of ids.entries()) {
+      await $.agent.spawn({ prompt: 'list the files under hooks', description: 'find files', subagentType: 'Explore' } as never)
+      for await (const _ of $.turn.step({ turnId: 't1', index: 0, model, effort: 'high', messageCount: 1, agentId: `n${i}` } as never)) {
+        // drain
+      }
+    }
+    expect(sent).toEqual(ids.map(model => ({ model, effort: 'medium' })))
   })
 
   test('with Helpers on, a helper on Fable is judged within Fable max above Max; one on Opus keeps to Max', { options: { helpers: 'on', effortCeiling: 'medium', fableEffortCeiling: 'xhigh' } } as never, async ($, on) => {
