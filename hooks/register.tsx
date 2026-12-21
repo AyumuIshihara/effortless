@@ -3465,7 +3465,8 @@ let probeLevel = 0
 let renderCalls = 0
 let lastRenderProps = ''
 let lastRenderBranch = ''
-// Every time the app asked for the band, with what it sent, written to ~/.claude/effortless-render-<chat>.log each second
+// Every time the app asked for the band, with what it sent, written (only while the proof log is on: EFFORTLESS_LOG, or a
+// dev-mods load; else one file a chat piled up for good) to ~/.claude/mod-logs/effortless-render-<chat>.log each second
 // (the last 300): how often the band is really redrawn in the app, which the render rig cannot see (hover flicker).
 const renderLog: string[] = []
 // Where the saved lines end, counted from the first line of the load (the lines cut from the front included, so a cut
@@ -3478,7 +3479,7 @@ let renderLogWriting = false
 let renderLogNoDir = false
 // The one ask for the chat's id, where the load has no session start: render log and timing log share it.
 let sessionAsk: Promise<void> | undefined
-/** The folder the log goes in: CLAUDE_CONFIG_DIR when set, else <home>/.claude. Trailing separators go, a root's own
+/** The folder whose mod-logs the logs go in: CLAUDE_CONFIG_DIR when set, else <home>/.claude. Trailing separators go, a root's own
  * one stays (`\`, `C:\`), and a drive alone (`C:`) stays as given. */
 export function logDirOf(configured: string | undefined, home: string | undefined): string | undefined {
   const raw = String(configured ?? '').trim()
@@ -3570,7 +3571,10 @@ async function writeTimingLog($: EngineInterface) {
 async function renderLogDir($: EngineInterface): Promise<string | undefined> {
   const configured = await envConfigDir($).catch(() => undefined)
   const isSet = String(configured ?? '').trim() !== ''
-  return logDirOf(configured, isSet ? undefined : ((await envUserProfile($)) ?? (await envHome($))))
+  const base = logDirOf(configured, isSet ? undefined : ((await envUserProfile($)) ?? (await envHome($))))
+  // A folder of their own: every open chat looks through all the files right under ~/.claude each time one of them
+  // changes, so thousands of logs there kept the PC busy (2026-12-22). A write makes the folder where it is missing.
+  return base === undefined ? undefined : logFileOf(base, 'mod-logs')
 }
 /** The file's lines: those made before the chat was known carry `-` (or `?`, where its id could not be read at start)
  * for it, which the known one takes. */
@@ -3587,6 +3591,7 @@ async function writeRenderLog($: EngineInterface) {
   if (renderLogWriting || renderLogNoDir || renderLogDropped + renderLog.length <= renderLogSaved) return
   renderLogWriting = true
   try {
+    if (!(await proofPath($))) return
     // A reload with no session start leaves the chat unknown: ask once; without it there is no file to name.
     const session = await knownSession($)
     if (!session) return
@@ -3622,6 +3627,7 @@ export function drawLine(iso: string, session: string, tookMs: number, gapMs: nu
     ? ` steps restore=${Math.round(steps.restore)} ask=${Math.round(steps.ask)} build=${Math.round(steps.build)} app=${Math.round(steps.app)} ping=${Math.round(steps.ping)}` +
       (steps.bands === undefined ? '' : ` bands=${Math.round(steps.bands)}`) +
       (steps.first === undefined ? '' : ` first=${Math.round(steps.first)}`) +
+      (steps.slowest === undefined ? '' : ` slowest=${steps.slowest.name}:${Math.round(steps.slowest.ms)} fastest=${Math.round(steps.slowest.fastest)}`) +
       (steps.overlap === undefined ? '' : ` overlap=${steps.overlap}`)
     : ''
   return `${iso} ${session} draw took ${Math.round(tookMs)} ms gap ${Math.round(gapMs)} ms ${failed ? 'failed' : 'ok'}${where}`
@@ -3630,8 +3636,10 @@ export function drawLine(iso: string, session: string, tookMs: number, gapMs: nu
  * the rest before the hand-on), the app's own draw, and one round trip to the host's clock (`$.clock.now()`). Of the
  * build, `bands` is the part before the rows at rest (the bands and cards looked for), where the draw got that far, and
  * `first` the draw's first awaited read of the host's state (whether the settings panel is open).
+ * `slowest` is the read that took longest of those the bands ask for at once and had answered by then, by its name, with
+ * the time of the quickest: about the same, and all of them waited on the host, not on the one named.
  * `overlap` counts the other draws of this load that ran during this one (begun before it or during it). */
-export type DrawSteps = { restore: number; ask: number; build: number; app: number; ping: number; bands?: number; first?: number; overlap?: number }
+export type DrawSteps = { restore: number; ask: number; build: number; app: number; ping: number; bands?: number; first?: number; slowest?: { name: string; ms: number; fastest: number }; overlap?: number }
 /** One timing-log line for an update check: how long, and which way the version was found. */
 export function updateLine(iso: string, session: string, ms: number, via: UpdateVia, ok: boolean): string {
   return `${iso} ${session} update check ${Math.round(ms)} ms via ${via} ${ok ? 'ok' : 'failed'}`
@@ -5346,6 +5354,12 @@ async function agentSet($: EngineInterface, id: string, fn: (a: AgentRec) => Age
   await update($, agentsState, list => (list.some(a => a.id === id) ? list.map(a => (a.id === id ? fn(a) : a)) : list))
 }
 
+/** The tool an agent was in has ended: it no longer waits on it. */
+async function agentToolEnded($: EngineInterface, id: string) {
+  if (!(await read($, agentsState)).some(a => a.id === id && a.toolSince !== undefined)) return
+  await agentSet($, id, a => ({ ...a, toolSince: undefined, file: undefined, state: a.state === 'waiting' ? 'running' : a.state }))
+}
+
 /** An agent's loop ended: done when it answered, failed otherwise. */
 async function agentEnded($: EngineInterface, id: string, reason: string) {
   const now = await $.clock.now()
@@ -5443,8 +5457,9 @@ async function fileTouched($: EngineInterface, path: string, edited: boolean, by
 async function agentWaits($: EngineInterface) {
   const list = await read($, agentsState)
   if (!list.length) return
-  const next = withWaits(list, await $.clock.now())
-  if (next) await update($, agentsState, () => next)
+  const now = await $.clock.now()
+  // Worked out again from the list as it is at the write: a tool that ended meanwhile stays ended.
+  if (withWaits(list, now)) await update($, agentsState, cur => withWaits(cur, now) ?? cur)
 }
 
 // A compaction written by Haiku 5.5: Anthropic names compaction among the jobs it is built for, at a fraction of the
@@ -6176,6 +6191,8 @@ Saved to ${out}.md and .json` }
       if (e.agentId !== undefined && answer?.usage) await agentCost($, e.agentId, weighted(answer.usage)).catch(() => undefined)
       return answer
     }
+    // A subagent's next request: the tool it was in, where only the check named it (web, MCP), has ended.
+    if (e.agentId !== undefined) await agentToolEnded($, e.agentId).catch(() => undefined)
     if (e.agentId === undefined) await setTurnBusy($, true)
     if (e.agentId === undefined) await modelIs($, e.model)
     if (e.agentId === undefined && typeof e.effort === 'string') {
@@ -6426,7 +6443,22 @@ Saved to ${out}.md and .json` }
     return result
   })
 
-  on('tool.call', async ($, e, next) => {
+  // Not the web tools nor a served (MCP) one: a hook that may match a tool, even one that only passes the call on, turns
+  // off that tool's move to the background and its live output (Claude Code's types, at tool.run). A subagent's card
+  // names those from the permission check below instead. Their end is not seen: the card drops the name at the
+  // subagent's next request, so beside a longer tool in the same reply it can go on saying it waits on a web tool.
+  on('tool.check', { tool: /^(?:WebFetch|WebSearch)$|^mcp__/ }, async ($, e, next) => {
+    const id = e.agentId
+    if (id !== undefined) {
+      await (async () => {
+        const now = await $.clock.now()
+        await agentSet($, id, a => ({ ...a, now: toolLine(e.tool, (e.input ?? {}) as Record<string, unknown>), toolSince: now, file: undefined }))
+      })().catch(() => undefined)
+    }
+    return next(e)
+  })
+
+  on('tool.call', { tool: /^(?!(?:WebFetch|WebSearch)$|mcp__)/ }, async ($, e, next) => {
     const id = e.agentId
     const input = e as unknown as Record<string, unknown>
     const touch = touchOf(e.tool, input)
@@ -6529,6 +6561,8 @@ Saved to ${out}.md and .json` }
     // The draw's first awaited read of the host's state (whether the settings panel is open), before the bands' reads
     // are asked for: a wait for the host at the start of a draw shows here.
     let firstMs: number | undefined
+    // The slowest of the bands' reads asked for at once.
+    let slowest: DrawSteps['slowest']
     const overlapAtStart = drawsInFlight
     const serialAtStart = drawSerial
     drawsInFlight += 1
@@ -6970,22 +7004,32 @@ Saved to ${out}.md and .json` }
     // What the bands and cards below look at, asked for at once: each read is a round trip to the host, and asked one
     // after another they took most of a slow draw. Conditional reads stay where they are. A band shown higher up leaves
     // the rest unawaited, so their failures are caught here; the awaits below still see them.
-    const early = <T,>(p: Promise<T>) => (p.catch(() => undefined), p)
+    // The one that took longest by the time the draw ends goes in a slow draw's line.
+    const early = <T,>(name: string, p: Promise<T>) => {
+      const askedAt = performance.now()
+      const settled = () => {
+        const took = performance.now() - askedAt
+        if (slowest === undefined) slowest = { name, ms: took, fastest: took }
+        else slowest = { ...(took > slowest.ms ? { name, ms: took } : { name: slowest.name, ms: slowest.ms }), fastest: Math.min(slowest.fastest, took) }
+      }
+      p.then(settled, settled)
+      return p
+    }
     const desk = e.surface !== 'terminal'
     const at = {
-      compactAsk: desk ? early(read($, compactAsk)) : null,
-      autoHandoffAsk: early(read($, autoHandoffAsk)),
-      handoffPick: early(read($, handoffPick)),
-      setupStep: early(read($, setupStep)),
-      judgeDown: early(read($, judgeDown)),
-      judgeDownHidden: early(read($, judgeDownHidden)),
-      hot: early(read($, hot)),
-      updateCard: desk ? early(read($, updateCard)) : null,
-      handoffCard: desk ? early(read($, handoffCard)) : null,
-      isCompacting: early(read($, isCompacting)),
-      cacheLeft: early(read($, cacheLeft)),
-      swamped: early(read($, swamped)),
-      swampHiddenAt: early(read($, swampHiddenAt)),
+      compactAsk: desk ? early('compactAsk', read($, compactAsk)) : null,
+      autoHandoffAsk: early('autoHandoffAsk', read($, autoHandoffAsk)),
+      handoffPick: early('handoffPick', read($, handoffPick)),
+      setupStep: early('setupStep', read($, setupStep)),
+      judgeDown: early('judgeDown', read($, judgeDown)),
+      judgeDownHidden: early('judgeDownHidden', read($, judgeDownHidden)),
+      hot: early('hot', read($, hot)),
+      updateCard: desk ? early('updateCard', read($, updateCard)) : null,
+      handoffCard: desk ? early('handoffCard', read($, handoffCard)) : null,
+      isCompacting: early('isCompacting', read($, isCompacting)),
+      cacheLeft: early('cacheLeft', read($, cacheLeft)),
+      swamped: early('swamped', read($, swamped)),
+      swampHiddenAt: early('swampHiddenAt', read($, swampHiddenAt)),
     }
     if (at.compactAsk && (await at.compactAsk)) {
       const { Input } = themedEls($.ui.resolve(e))
@@ -7562,6 +7606,7 @@ Saved to ${out}.md and .json` }
             app: endedAt - builtAt,
             ...(restAt === undefined ? {} : { bands: Math.max(0, restAt - drawStartedAt - restoreMs - askMs) }),
             ...(firstMs === undefined ? {} : { first: firstMs }),
+            ...(slowest === undefined ? {} : { slowest }),
             overlap: overlapAtStart + (drawSerial - serialAtStart - 1),
           }
           const pingStartedAt = performance.now()

@@ -7532,12 +7532,13 @@ describe('agent panel', () => {
   } as never
   const start = async ($: Engine, on: On) => {
     engine(on)
-    mock.clock(on)
+    const mocked = mock.clock(on)
     on('session.start', (_$, e) => ({ cwd: e.cwd }) as never)
     on('command.register', () => ({ value: undefined }) as never)
     on('classic.SessionStart', () => ({}) as never)
     on('ui.open', () => ({ value: { isPlaced: true } }) as never)
     await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
+    return mocked
   }
 
   test('the demo shows a card per agent still going and folds the finished ones into one', async ($, on) => {
@@ -7575,6 +7576,51 @@ describe('agent panel', () => {
     const text = await drawn(pane)
     expect(text).toContain('All done')
     expect(text).toContain('✓ 1 done')
+    await pane.unmount()
+  })
+
+  test('a web tool or a served tool is named from its permission check, waits when long, and ends at the next request', async ($, on) => {
+    on('agent.spawn', () => ({ agentId: 'a1', model: 'claude-haiku-5-5' }) as never)
+    on('tool.call', () => ({ result: 'ok', isError: false }) as never)
+    on('tool.check', () => ({ decision: 'allow' }) as never)
+    recordSteps(on)
+    const mocked = await start($, on)
+    await $.agent.spawn({ prompt: 'look around', description: 'find the hooks', subagentType: 'Explore' } as never)
+    await $.command.run({ command: 'effortless', args: 'agents' })
+    const pane = await $.ui.mount(PANE)
+    await $.tool.call({ tool: 'Grep', pattern: 'agentId', agentId: 'a1' } as never)
+    for (const [tool, input, line] of [
+      ['WebFetch', { url: 'https://example.com' }, 'WebFetch example.com'],
+      ['WebSearch', { query: 'news' }, 'WebSearch news'],
+      ['mcp__lab__ping', {}, 'ping'],
+    ] as const) {
+      await $.tool.check({ tool, input, agentId: 'a1' } as never)
+      expect(await drawn(pane)).toContain(line)
+    }
+    await mocked.advance(10_000)
+    expect(await drawn(pane)).toContain('waiting on ping')
+    for await (const _ of $.turn.step({ turnId: 't1', index: 1, model: 'claude-haiku-5-5', messageCount: 1, agentId: 'a1' } as never)) {
+      // drain
+    }
+    expect(await drawn(pane)).not.toContain('waiting on')
+    // Their calls pass effortless by: it does not see one end (a hook on tool.call would, and would hold up the tool's
+    // move to the background), so the name it had from the check stays until the next request.
+    for (const [tool, input, line] of [
+      ['WebFetch', { url: 'https://call.example' }, 'waiting on WebFetch call.example'],
+      ['WebSearch', { query: 'only called' }, 'waiting on WebSearch only called'],
+      ['mcp__lab__called', {}, 'waiting on called'],
+    ] as const) {
+      await $.tool.call({ tool, ...input, agentId: 'a1' } as never)
+      await mocked.advance(10_000)
+      expect(await drawn(pane)).toContain(line)
+    }
+    for await (const _ of $.turn.step({ turnId: 't1', index: 2, model: 'claude-haiku-5-5', messageCount: 1, agentId: 'a1' } as never)) {
+      // drain
+    }
+    expect(await drawn(pane)).not.toContain('waiting on')
+    // The main chat's own web tools leave the panel alone.
+    await $.tool.check({ tool: 'WebFetch', input: { url: 'https://main.example' } } as never)
+    expect(await drawn(pane)).not.toContain('main.example')
     await pane.unmount()
   })
 
@@ -8026,8 +8072,8 @@ describe('timing log', () => {
   const allLines = (written: Record<string, string>) => partsOf(written).flatMap(p => p.lines)
   const timed = (lines: string[]) => lines.filter(l => l.includes(' draw took '))
   // A slow draw (200 ms) ends with where its time went, so the steps are an optional tail.
-  const DRAW = new RegExp(String.raw`^\d{4}-\d\d-\d\dT[\d:.]+Z (\S+) draw took (\d+) ms gap (-?\d+) ms (ok|failed)( steps restore=\d+ ask=\d+ build=\d+ app=\d+ ping=\d+(?: bands=\d+)?(?: first=\d+)?(?: overlap=\d+)?)?$`)
-  const TIMING_FILE = /^C:\/Users\/x\/\.claude\/effortless-timing-abcdef12-[0-9a-f]{8}-(\d{3})\.log$/
+  const DRAW = new RegExp(String.raw`^\d{4}-\d\d-\d\dT[\d:.]+Z (\S+) draw took (\d+) ms gap (-?\d+) ms (ok|failed)( steps restore=\d+ ask=\d+ build=\d+ app=\d+ ping=\d+(?: bands=\d+)?(?: first=\d+)?(?: slowest=\w+:\d+ fastest=\d+)?(?: overlap=\d+)?)?$`)
+  const TIMING_FILE = /^C:\/Users\/x\/\.claude\/mod-logs\/effortless-timing-abcdef12-[0-9a-f]{8}-(\d{3})\.log$/
   const SURVEY = { ...(DESK_BAND as object), props: { ...BAND.props, hasSurvey: true } } as never
   const bandOn = (surface: string) => ({ plugin: 'effortless', surface, ...BAND }) as never
   const drawOn = async ($: Engine, surface: string, times = 1) => {
@@ -8061,6 +8107,10 @@ describe('timing log', () => {
     // And how long the first read of the host's state took.
     expect(drawLine('2026-11-10T12:00:00.000Z', '69d01d55', 1360, 20, false, { ...steps, bands: 220.6, first: 180.4, overlap: 3 })).toBe(
       '2026-11-10T12:00:00.000Z 69d01d55 draw took 1360 ms gap 20 ms ok steps restore=12 ask=341 build=0 app=1001 ping=7 bands=221 first=180 overlap=3')
+    // And the read that took longest of those the bands ask for at once.
+    const named = drawLine('2026-11-10T12:00:00.000Z', '69d01d55', 1360, 20, false, { ...steps, bands: 220.6, first: 1, slowest: { name: 'judgeDown', ms: 210.4, fastest: 2.2 }, overlap: 0 })
+    expect(named).toContain(' first=1 slowest=judgeDown:210 fastest=2 overlap=0')
+    expect(DRAW.test(named)).toBe(true)
     expect(updateLine('2026-11-10T12:00:00.000Z', '69d01d55', 812.4, 'web', true)).toBe('2026-11-10T12:00:00.000Z 69d01d55 update check 812 ms via web ok')
     expect(updateLine('2026-11-10T12:00:00.000Z', '69d01d55', 3, 'marketplace', false)).toBe('2026-11-10T12:00:00.000Z 69d01d55 update check 3 ms via marketplace failed')
     expect(updateLine('2026-11-10T12:00:00.000Z', '69d01d55', 3, 'none', false)).toBe('2026-11-10T12:00:00.000Z 69d01d55 update check 3 ms via none failed')
@@ -8091,6 +8141,10 @@ describe('timing log', () => {
     expect(logFileOf('C:', renderLogName('abcdef12'))).toBe('C:effortless-render-abcdef12.log')
     expect(logFileOf('C:\\', renderLogName('abcdef12'))).toBe('C:\\effortless-render-abcdef12.log')
     expect(logFileOf('D:\\cfg', renderLogName('abcdef12'))).toBe('D:\\cfg/effortless-render-abcdef12.log')
+    // The logs' own folder, under a root or a drive alone too.
+    expect(logFileOf(logFileOf('C:\\', 'mod-logs'), renderLogName('abcdef12'))).toBe('C:\\mod-logs/effortless-render-abcdef12.log')
+    expect(logFileOf(logFileOf('/', 'mod-logs'), renderLogName('abcdef12'))).toBe('/mod-logs/effortless-render-abcdef12.log')
+    expect(logFileOf(logFileOf('C:', 'mod-logs'), renderLogName('abcdef12'))).toBe('C:mod-logs/effortless-render-abcdef12.log')
     expect(logFileOf('D:\\cfg', timingLogName('abcdef12', '0a1b2c3d', 7))).toBe('D:\\cfg/effortless-timing-abcdef12-0a1b2c3d-007.log')
     expect(logFileOf('/', timingLogName('abcdef12', '0a1b2c3d', 123))).toBe('/effortless-timing-abcdef12-0a1b2c3d-123.log')
   })
@@ -8220,6 +8274,28 @@ describe('timing log', () => {
     expect(lines.filter(l => Number(DRAW.exec(l)![2]) < 200).every(l => !l.includes(' steps '))).toBe(true)
   })
 
+  test('a slow draw names the read of the bands that held it, and how quick the quickest was', async ($, on) => {
+    engine(on, { USERPROFILE: 'C:/Users/x' })
+    const mocked = mock.clock(on)
+    const f = files(on)
+    let isSlow = false
+    on('state.get', { plugin: 'effortless', key: 'compactAsk' } as never, (async (_$: unknown, e: unknown, next: (e: unknown) => unknown) => {
+      if (isSlow) await new Promise(resolve => setTimeout(resolve, 260))
+      return next(e)
+    }) as never)
+    await start($, on)
+    await drawOn($, 'desktop', 1)
+    isSlow = true
+    await drawOn($, 'desktop', 1)
+    isSlow = false
+    await seconds(mocked, 1)
+    const slow = timed(allLines(f.written)).filter(l => Number(DRAW.exec(l)![2]) >= 200)
+    expect(slow).toHaveLength(1)
+    const said = / slowest=compactAsk:(\d+) fastest=(\d+) /.exec(slow[0]!)!
+    expect(Number(said[1])).toBeGreaterThanOrEqual(250)
+    expect(Number(said[2])).toBeLessThan(200)
+  })
+
   test('two slow draws that run at once each say one other draw ran beside it', async ($, on) => {
     engine(on, { USERPROFILE: 'C:/Users/x' })
     const mocked = mock.clock(on)
@@ -8249,7 +8325,7 @@ describe('timing log', () => {
   })
 
   test('the timing lines go to the timing file; the render log keeps its own lines and none of them', async ($, on) => {
-    engine(on, { USERPROFILE: 'C:/Users/x' })
+    engine(on, { USERPROFILE: 'C:/Users/x', EFFORTLESS_LOG: 'C:/tmp/proof.log' })
     const mocked = mock.clock(on)
     const f = files(on)
     on('fs.read', (_$, e) => ({ value: String(e.path).replaceAll('\\', '/').endsWith('/.claude-plugin/plugin.json') ? '{"version":"9.9.9"}' : '' }) as never)
@@ -8332,7 +8408,7 @@ describe('timing log', () => {
   })
 
   test('a failed write is written again the next second, and only one write runs at a time', async ($, on) => {
-    engine(on, { USERPROFILE: 'C:/Users/x' })
+    engine(on, { USERPROFILE: 'C:/Users/x', EFFORTLESS_LOG: 'C:/tmp/proof.log' })
     const mocked = mock.clock(on)
     const f = files(on, { failFirst: 3 })
     await start($, on)
@@ -8399,18 +8475,29 @@ describe('timing log', () => {
   })
 
   test('with no session start, the chat id is asked for and names the files', async ($, on) => {
-    engine(on, { USERPROFILE: 'C:/Users/x' })
+    engine(on, { USERPROFILE: 'C:/Users/x', EFFORTLESS_LOG: 'C:/tmp/proof.log' })
     const mocked = mock.clock(on)
     const f = files(on)
     const ui = await $.ui.mount(DESK_BAND)
     await seconds(mocked, 2)
     await ui.unmount()
-    const names = Object.keys(f.written).sort()
+    const names = Object.keys(f.written).filter(p => p.includes('/.claude/')).sort()
     expect(names.length).toBe(2)
-    expect(names[0]).toBe('C:/Users/x/.claude/effortless-render-abcdef12.log')
+    expect(names[0]).toBe('C:/Users/x/.claude/mod-logs/effortless-render-abcdef12.log')
     expect(names[1]).toMatch(TIMING_FILE)
     // The lines made before the id was known carry it in the file.
     expect(partsOf(f.written)[0]!.lines.every(l => / abcdef12 /.test(l))).toBe(true)
+  })
+
+  test('without EFFORTLESS_LOG no render log is written, only the timing log', async ($, on) => {
+    engine(on, { USERPROFILE: 'C:/Users/x' })
+    const mocked = mock.clock(on)
+    const f = files(on)
+    await start($, on)
+    await drawOn($, 'desktop', 3)
+    await seconds(mocked, 3)
+    expect(f.attempts.length).toBeGreaterThan(0)
+    expect(f.attempts.every(p => TIMING_FILE.test(p))).toBe(true)
   })
 
   test('with no session start and no chat id, nothing is written (not even under a shared name)', async ($, on) => {
@@ -8431,7 +8518,7 @@ describe('timing log', () => {
     await drawOn($, 'desktop')
     await seconds(mocked, 1)
     expect(f.attempts.length).toBeGreaterThan(0)
-    expect(f.attempts.every(p => /^D:\/cfg\/effortless-(render-[\w-]+|timing-[\w]+-[0-9a-f]{8}-\d{3})\.log$/.test(p))).toBe(true)
+    expect(f.attempts.every(p => /^D:\/cfg\/mod-logs\/effortless-(render-[\w-]+|timing-[\w]+-[0-9a-f]{8}-\d{3})\.log$/.test(p))).toBe(true)
     expect(f.attempts.some(p => p.includes('effortless-timing-'))).toBe(true)
     expect(f.attempts.some(p => p.includes('.claude'))).toBe(false)
   })
@@ -8444,7 +8531,7 @@ describe('timing log', () => {
     await drawOn($, 'desktop')
     await seconds(mocked, 1)
     expect(f.attempts.length).toBeGreaterThan(0)
-    expect(f.attempts.every(p => p.startsWith('C:/Users/x/.claude/effortless-'))).toBe(true)
+    expect(f.attempts.every(p => p.startsWith('C:/Users/x/.claude/mod-logs/effortless-'))).toBe(true)
   })
 })
 

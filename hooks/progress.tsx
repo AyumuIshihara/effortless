@@ -209,7 +209,8 @@ export function registerProgress(on: On, hidden: () => readonly string[]) {
     return { ...result, blocks: [...result.blocks, { name: 'effortless-progress', text: PROGRESS_PROMPT }] }
   })
 
-  on('tool.call', async ($, e, next) => {
+  // These tools alone: a hook that may match a tool turns off its move to the background and its live output.
+  on('tool.call', { tool: ['AskUserQuestion', 'EnterPlanMode', 'TodoWrite', 'TaskCreate', 'TaskUpdate'] }, async ($, e, next) => {
     if (off() || e.agentId !== undefined) return next(e)
     if (e.tool === 'AskUserQuestion') {
       const p = await read($, progressState)
