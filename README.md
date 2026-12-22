@@ -173,7 +173,7 @@ Haiku also picks the effort, unless you add Jev, TypeSafe's faster judge (about 
 
 A key set with `/plugin configure` is kept in Claude Code's secure storage. A key pasted in the setup guide or the Judge card is written in plain text to `~/.config/jev/.env` (the file the jev skills read), never to a file of this repo. If Jev fails or takes longer than 3 seconds, Haiku judges that prompt. Once Jev has failed on two prompts in a row, effortless tells you why once per session for each kind of failure (out of credits, key rejected, no answer), with the reason the server gave when it sent one (a key echoed in it is masked). Test on the Judge card waits up to 15 seconds for Jev and says how long it took and, when the reply names it, which Jev version answered; an answer slower than 3 seconds counts as a failure there, since the judge would not have waited for it. A Test clears the Judge down band only when it answered with the key the judge itself uses; when the judge uses another key (this one is pasted and not saved, or TYPESAFE_API_KEY overrides it) the line ends with "not the key the judge uses" and the band stays.
 
-Short follow-ups such as "go", "ok" or "yes" keep the effort already picked and ask no judge.
+A bare "go on" ("go", "continue", 「続けて」) keeps the effort already picked and asks no judge. An approval such as "yes" or 「はい」 is judged, since it can start a big job. Start a message with a level ("max effort: ...", 「エフォートは high で、...」) and it runs at that level without a judge.
 
 ## Keys and trust
 
@@ -284,7 +284,7 @@ Tested on Claude Code 2.1.285 (stable), 2.1.286 and 2.1.288 at 80 and 120 column
 
 | Command | Does |
 |---|---|
-| `/effortless settings` | opens the settings panel |
+| `/effortless`, `/effortless settings` | opens the settings panel |
 | `/effortless setup` | runs the setup again |
 | `/effortless auto` | Auto on or off |
 | `/effortless handoff` / `handoff full` | hands off without the bar, with your last choice of what follows |

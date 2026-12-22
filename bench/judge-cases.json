@@ -983,6 +983,164 @@
     "medium",
     "high"
    ]
+  },
+  {
+   "id": "j01",
+   "kind": "trivial",
+   "current": {
+    "model": "opus",
+    "effort": "high"
+   },
+   "message": "このコマンドの -r は何ですか",
+   "ok": [
+    "low"
+   ]
+  },
+  {
+   "id": "j02",
+   "kind": "trivial",
+   "current": {
+    "model": "opus",
+    "effort": "high"
+   },
+   "message": "README の誤字を直して。「インストル」になっている",
+   "ok": [
+    "low"
+   ]
+  },
+  {
+   "id": "j03",
+   "kind": "normal",
+   "current": {
+    "model": "opus",
+    "effort": "low"
+   },
+   "message": "最新情報に更新して",
+   "ok": [
+    "medium",
+    "high",
+    "low"
+   ]
+  },
+  {
+   "id": "j04",
+   "kind": "trivial",
+   "current": {
+    "model": "opus",
+    "effort": "high"
+   },
+   "message": "後片付けして",
+   "ok": [
+    "low",
+    "medium"
+   ]
+  },
+  {
+   "id": "j05",
+   "kind": "normal",
+   "current": {
+    "model": "opus",
+    "effort": "medium"
+   },
+   "message": "CSV の日付が 1 日ずれる。直して",
+   "ok": [
+    "medium",
+    "high"
+   ]
+  },
+  {
+   "id": "j06",
+   "kind": "short-but-big",
+   "current": {
+    "model": "opus",
+    "effort": "low"
+   },
+   "message": "全体を点検して起票して",
+   "ok": [
+    "high",
+    "xhigh"
+   ]
+  },
+  {
+   "id": "j07",
+   "kind": "short-but-big",
+   "current": {
+    "model": "opus",
+    "effort": "low"
+   },
+   "message": "不具合を全部直して",
+   "ok": [
+    "high",
+    "medium",
+    "xhigh"
+   ]
+  },
+  {
+   "id": "j08",
+   "kind": "big",
+   "current": {
+    "model": "opus",
+    "effort": "medium"
+   },
+   "message": "2 台の PC から同時に保存すると、たまに片方の変更が消える。原因を調べて直して",
+   "ok": [
+    "high",
+    "xhigh"
+   ]
+  },
+  {
+   "id": "j09",
+   "kind": "answer",
+   "current": {
+    "model": "opus",
+    "effort": "low"
+   },
+   "context": "user: 同期の仕組みを直したい\nassistant: 保存の順序と排他を作り直す案です。40 ファイルに影響します。この案で進めてよいですか？",
+   "message": "はい",
+   "ok": [
+    "high",
+    "xhigh"
+   ]
+  },
+  {
+   "id": "j10",
+   "kind": "answer",
+   "current": {
+    "model": "opus",
+    "effort": "high"
+   },
+   "context": "user: 一覧の並びを直して\nassistant: 直しました。古いブランチを消しますか？",
+   "message": "お願いします",
+   "ok": [
+    "low"
+   ]
+  },
+  {
+   "id": "j11",
+   "kind": "answer",
+   "current": {
+    "model": "opus",
+    "effort": "low"
+   },
+   "context": "user: 設計を見て\nassistant: 案は 2 つです。1. 文言だけ直す。2. 保存の処理を作り直して試験も足す。どちらにしますか。",
+   "message": "2 で",
+   "ok": [
+    "high",
+    "medium",
+    "xhigh"
+   ]
+  },
+  {
+   "id": "j12",
+   "kind": "non-code",
+   "current": {
+    "model": "opus",
+    "effort": "high"
+   },
+   "message": "この文を英語にして",
+   "ok": [
+    "low"
+   ]
   }
  ]
 }

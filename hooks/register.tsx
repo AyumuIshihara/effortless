@@ -483,38 +483,55 @@ async function typedSkill($: EngineInterface, text: string): Promise<{ name: str
   return { name, description: found.description ?? '' }
 }
 
-const LEVEL_WORD = '(low|medium|high|xhigh|x-high|extra[- ]high|max|maximum)'
-const NAMED_LEVEL = new RegExp(`\\b${LEVEL_WORD}\\s+effort\\b|\\beffort(?:\\s+level)?\\s*(?:[:=]|to|at|of|on)?\\s*${LEVEL_WORD}\\b|\\bxhigh\\b`, 'gi')
+const LEVEL_WORD = '(low|medium|high|xhigh|x-high|extra[- ]high|maximum|max)'
+// What may stand right after the level for it to be an instruction: the end, a mark, or a word that applies it. Anything
+// else ("max effort jobs fail", "effort high is slow", "effort highは使わない") talks about the level.
+const LEVEL_END = '(?=\\s*(?:$|[\\n,、。.:;]|(?:please|on|for|and|then)\\b|でお願い|で(?!す|は|も)|に(?:して|上げて|下げて)(?!い|も|は|る|た)))'
+const NAMED_LEVEL = [
+  new RegExp(`^(?:please\\s+)?(?:(?:use|with|at)\\s+)?${LEVEL_WORD}\\s+effort${LEVEL_END}`),
+  new RegExp(`^(?:set\\s+)?(?:effort(?:\\s+level)?|エフォート|推論の強さ|推論強度)\\s*(?:[:=はを]|(?:to|at)\\b)?\\s*${LEVEL_WORD}${LEVEL_END}`),
+  // The one level whose name means nothing else, alone or set off by a mark.
+  /^(xhigh)(?=\s*(?:$|[\n,、:]))/,
+]
 const LEVEL_OF: Record<string, Effort> = { low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', 'x-high': 'xhigh', 'extra high': 'xhigh', 'extra-high': 'xhigh', max: 'max', maximum: 'max' }
 
 /**
- * The level a prompt asks for by name ("max effort", "effort: high", "xhigh"), or nothing. The word effort must sit
- * beside the level, so "a medium sized image" names nothing, and "don't use max effort" is a no. A named level runs
- * without the judge: effort-auto found Haiku also calls prompts that only describe hard work "named".
+ * The level a prompt asks for by name at its start ("max effort: ...", "effort: high", "エフォートは high で、..."), or
+ * nothing. Only the start: a level further on is mostly someone else's (a pasted log, a handoff, "review it with Opus at
+ * xhigh"), and a named level runs without the judge and past Max.
  */
 export function namedEffort(text: string): Effort | undefined {
-  for (const m of text.matchAll(NAMED_LEVEL)) {
-    const before = text.slice(Math.max(0, m.index - 20), m.index).toLowerCase()
-    if (/\b(not|no|don'?t|never|without|instead of)\b/.test(before)) continue
-    return LEVEL_OF[(m[1] ?? m[2] ?? 'xhigh').toLowerCase().replace(/\s+/, ' ')]
+  const head = text.trimStart().slice(0, 80).normalize('NFKC').toLowerCase()
+  for (const named of NAMED_LEVEL) {
+    const m = head.match(named)
+    if (m) return LEVEL_OF[m[1].replace(/\s+/, ' ')]
   }
   return undefined
 }
 
-/** A short follow-up such as "go", "ok", "yes", "continue": two words and a dozen characters at most. */
+// The whole message, once trimmed of case, width and closing marks. Words of approval ("yes", "ok", "はい", "お願いします",
+// "進めて") are left out on purpose: they can start a big job the last reply offered, so the judge reads them. So is
+// anything only short: "最新情報に更新して" is nine characters and a whole task.
+const FOLLOW_UPS = new Set([
+  'go', 'go on', 'continue', 'please continue', 'keep going', 'carry on', 'resume', 'fortsätt',
+  '続けて', '続けてください', '続けて下さい', 'つづけて', 'つづけてください', '続けてお願いします', 'そのまま続けて', 'そのまま続けてください',
+  '作業を続けて', '作業を続けてください', '続き', '続きを', '続きをお願い', '続きをお願いします', '続きをやって', '続行', '続行して', '続行してください',
+])
+
+/** A bare "go on" such as "go", "continue" or "続けて": nothing new is asked. */
 export function isFollowUp(text: string): boolean {
-  const t = text.trim()
-  return t.length > 0 && t.length <= 12 && t.split(/\s+/).length <= 2
+  const said = text.normalize('NFKC').toLowerCase().replace(/[\s。．.!、,…~〜]+$/, '').trim().replace(/\s+/g, ' ')
+  return FOLLOW_UPS.has(said)
 }
 
 /**
- * Whether the assistant's last reply ended on a question ("Should I archive it?", "A, B or C?"). A short message
- * after one answers it, and the answer can start a small or a big job, so it goes to the judge instead of keeping
- * the effort.
+ * Whether the assistant's last reply ended on a question ("Should I archive it?", "A, B or C?", "どちらにしますか。"). A
+ * short message after one answers it, and the answer can start a small or a big job, so it goes to the judge instead of
+ * keeping the effort. A question mark that asked nothing costs one judge call.
  */
 export function endsOnQuestion(context: string): boolean {
   const reply = context.split('\nassistant: ').pop() ?? ''
-  return context.includes('assistant: ') && reply.slice(-400).includes('?')
+  return context.includes('assistant: ') && /[?？]|(?:ます|です|ません|でしょう)か(?!ら)/.test(reply.slice(-400))
 }
 
 /** The person's own words: the <system-reminder> blocks the desktop app puts in front of the message taken out. */
@@ -524,22 +541,35 @@ export function userText(text: string): string {
   return text.replace(/^(?:\s*<system-reminder>(?:(?!<system-reminder>)[\s\S])*?<\/system-reminder>)+/, '').trim()
 }
 
+/**
+ * A long message cut to `max` characters for a judge: its start (where the notes below stand) and its end (where a
+ * request under a pasted text stands), a mark between them. Never cuts through a character of two units.
+ */
+export function clipped(text: string, max: number): string {
+  if (text.length <= max) return text
+  const mark = '\n[... cut ...]\n'
+  const tail = Math.floor(max / 3)
+  const head = text.slice(0, max - tail - mark.length).replace(/[\ud800-\udbff]$/, '')
+  return `${head}${mark}${text.slice(-tail).replace(/^[\udc00-\udfff]/, '')}`
+}
+
+// The notes to the judge stand before the message, not after it: a judge reads a long one cut (see clipped).
 /** The message as the judge reads it: images and files it carries are named, since the judge sees only text. */
 export function withAttachments(text: string, attachments?: readonly { type: string }[]): string {
   if (!attachments?.length) return text
   const counts = new Map<string, number>()
   for (const a of attachments) counts.set(a.type, (counts.get(a.type) ?? 0) + 1)
   const said = [...counts].map(([type, n]) => `${n} ${type}${n > 1 ? 's' : ''}`).join(', ')
-  return `${text}
+  return `[The message comes with ${said} to look at.]
 
-[The message comes with ${said} to look at.]`
+${text}`
 }
 
 /** The message as the judge reads it when it was typed while a task was still running. */
 export function withMidTurn(text: string, effort: Effort): string {
-  return `${text}
+  return `[Sent while the assistant was still working on the last task at ${effort} effort. If it adds to, corrects or steers that task, keep ${effort}; judge it on its own only if it is a separate new request.]
 
-[Sent while the assistant was still working on the last task at ${effort} effort. If it adds to, corrects or steers that task, keep ${effort}; judge it on its own only if it is a separate new request.]`
+${text}`
 }
 // A lower verdict for a message typed mid-turn, applied when that turn ends (see prompt.submit).
 let heldPick: Pick | null = null
@@ -787,7 +817,7 @@ function judgeQuestion(prompt: string, current: Pick | null, context: string): s
   return [
     current ? `Current: ${current.model} / ${current.effort}` : 'Current: none',
     context ? `Recent conversation:\n${context}` : '',
-    `Next message:\n${prompt.slice(0, 2000)}`,
+    `Next message:\n${clipped(prompt, 2000)}`,
   ]
     .filter(Boolean)
     .join('\n\n')
@@ -856,7 +886,7 @@ async function askJev($: EngineInterface, key: string, prompt: string, current: 
             current_model: current?.model ?? null,
             current_effort: current?.effort ?? null,
             recent_conversation: context,
-            next_message: prompt.slice(0, 4000),
+            next_message: clipped(prompt, 4000),
           },
           questions: {
             effort: { type: 'choice', instructions: 'Which effort fits the next message?', criteria: JEV_EFFORTS },
@@ -946,15 +976,20 @@ async function testJudge($: EngineInterface, judgeKind: string, draftKey: string
   }
 }
 
+/** How long the judge waits for Haiku's answer. */
+const HAIKU_TIMEOUT_MS = 6000
 /** Haiku through the session's own login: the judge that needs no key, and the fallback for the others. */
 async function askHaiku($: EngineInterface, prompt: string, current: Pick | null, context: string): Promise<Judged> {
   const used = lastContext && lastContext.window ? `Context used: ${Math.round(lastContext.percent)}% of the window` : ''
   const asked = [judgeQuestion(prompt, current, context), used].filter(Boolean).join('\n\n')
-  const ask = (model: string) => $.model.complete({ model, system: JUDGE_SYSTEM, prompt: asked, maxTokens: 160, effort: 'low', timeoutMs: 6000 })
+  const ask = (model: string) => $.model.complete({ model, system: JUDGE_SYSTEM, prompt: asked, maxTokens: 160, effort: 'low', timeoutMs: HAIKU_TIMEOUT_MS })
   // Haiku 5.5 by name: Claude Code builds that predate it map the plain alias to Haiku 4.5, at ten times the price.
-  // Where 5.5 does not answer, the alias stands in.
+  // Where 5.5 does not answer, the alias stands in, unless it took most of the wait: the prompt is held meanwhile, and a
+  // slow Haiku would be as slow by its other name.
+  const now = () => $.clock.now().catch(() => Date.now())
+  const askedAt = await now()
   let r = await ask(COMPACT_MODEL)
-  if (!r.isAnswered) r = await ask('haiku')
+  if (!r.isAnswered && (await now()) - askedAt < HAIKU_TIMEOUT_MS / 2) r = await ask('haiku')
   const verdict = r.isAnswered ? parseVerdict(r.text) : undefined
   const tokens = r.isAnswered && r.usage ? r.usage.input_tokens + r.usage.output_tokens : 0
   return { verdict: verdict && { ...verdict, by: 'haiku' }, tokens }
@@ -3148,17 +3183,21 @@ async function saveSetting($: EngineInterface, field: keyof typeof SETTING_FIELD
     jevFailedInRow = 0
     await update($, judgeDown, () => null).catch(() => undefined)
   }
-  const { deny } = await $.config
-    .set({ key: `effortless.${SETTING_FIELDS[field]}`, value })
-    .catch((error: unknown) => ({ deny: error instanceof Error ? error.message : String(error) }))
   // Some Claude Code builds have no /config row for a plugin's settings and refuse the write: the choice is kept in
-  // the mod's own store then, and read back at the next session start. A write that lands clears that copy.
-  const kept = ((await $.store.get('savedSettings').catch(() => null)) ?? {}) as Record<string, string>
-  const { [SETTING_FIELDS[field]]: _old, ...others } = kept
-  const stored = await $.store
-    .set('savedSettings', deny ? { ...kept, [SETTING_FIELDS[field]]: value } : others)
-    .then(() => true)
-    .catch(() => false)
+  // the mod's own store then, and read back at the next session start. An older copy goes before the write, which reloads
+  // the plugin and cuts off what comes after it here: left behind, it would win over the value just written.
+  const name = SETTING_FIELDS[field]
+  const { [name]: older, ...others } = textsOf(await $.store.get('savedSettings').catch(() => null))
+  if (older !== undefined) await $.store.set('savedSettings', others).catch(() => undefined)
+  const { deny } = await $.config
+    .set({ key: `effortless.${name}`, value })
+    .catch((error: unknown) => ({ deny: error instanceof Error ? error.message : String(error) }))
+  const stored = !deny || (await (async () => {
+    const over = textsOf(await $.store.get('savedOver').catch(() => null))
+    await $.store.set('savedOver', { ...over, [name]: appSetting(name) })
+    await $.store.set('savedSettings', { ...others, [name]: value })
+    return true
+  })().catch(() => false))
   if (deny && !stored) $.ui.toast(`effortless: could not save ${field}: ${String(deny).slice(0, 120)}`)
   const raw: Record<string, unknown> = {
     judge: config.judge,
@@ -3183,6 +3222,37 @@ async function saveSetting($: EngineInterface, field: keyof typeof SETTING_FIELD
   config = { ...readConfig(raw), typesafeKey: config.typesafeKey }
   applyTheme()
   $.ui.invalidate('ui.render')
+}
+
+/** What the app passed in for a setting, as text; empty when it passed none. */
+const appSetting = (name: string): string => String(pluginOptions[name] ?? '')
+
+/** The text values of a record from the store; anything else in it is left out. */
+function textsOf(raw: unknown): Record<string, string> {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return {}
+  return Object.fromEntries(Object.entries(raw).filter((e): e is [string, string] => typeof e[1] === 'string'))
+}
+
+/**
+ * The settings kept in the mod's store (`savedSettings`) still to be laid over the app's. `over` holds the app's own
+ * value of each as it was kept: where the app's has changed since, it was set there later (/config, settings.json), so
+ * the app's wins. One kept before 1.72.39 has no such value and stays.
+ */
+export function stillKept(kept: Record<string, string>, over: Record<string, string>, now: (name: string) => string): Record<string, string> {
+  return Object.fromEntries(Object.entries(kept).filter(([name]) => over[name] === undefined || over[name] === now(name)))
+}
+
+/** The kept settings to use in this session. Drops the ones the app's own settings have overtaken, and notes the app's
+ * value for those kept before it was noted. */
+async function keptSettings($: EngineInterface, rawKept: unknown, rawOver: unknown): Promise<Record<string, string>> {
+  const kept = textsOf(rawKept)
+  const over = textsOf(rawOver)
+  const held = stillKept(kept, over, appSetting)
+  const names = Object.keys(held)
+  if (names.length < Object.keys(kept).length) await $.store.set('savedSettings', held).catch(() => undefined)
+  if (names.some(name => over[name] === undefined))
+    await $.store.set('savedOver', { ...over, ...Object.fromEntries(names.map(name => [name, appSetting(name)])) }).catch(() => undefined)
+  return held
 }
 
 /** How long the "Settings saved" card stays above the prompt. */
@@ -5586,9 +5656,9 @@ let helperWaiting: { description: string; type: string; parentId?: string; effor
 
 /** What the judge reads for a subagent: its task, said to be one, so it judges the subagent's work. */
 export function helperQuestion(prompt: string, type: string): string {
-  return `${prompt.slice(0, 4000)}
+  return `[This is the task Claude gave a ${type} subagent, not a message from the person. Judge the effort that subagent needs to do it well.]
 
-[This is the task Claude gave a ${type} subagent, not a message from the person. Judge the effort that subagent needs to do it well.]`
+${prompt}`
 }
 
 /** The lowest effort a helper gets: medium, or the person's Min when higher, never above their Max. A helper's answer
@@ -5882,9 +5952,10 @@ export const register: Register = (on, options) => {
     settingsAskPending = true
     // Everything the first draw needs, asked for at once: one after the other they held the start (and with it the
     // band) for a second or more. What the draw does not need runs after, unawaited.
-    const [sid, kept, kff, storedAuto, storedAutoModel, storedPick, setupDone] = await Promise.all([
+    const [sid, kept, over, kff, storedAuto, storedAutoModel, storedPick, setupDone] = await Promise.all([
       $.session.id().catch(() => '?'),
       $.store.get('savedSettings').catch(() => null),
+      $.store.get('savedOver').catch(() => null),
       $.store.get('keyFromFile').catch(() => null),
       $.store.get('isAuto').catch(() => null),
       $.store.get('isAutoModel').catch(() => null),
@@ -5894,8 +5965,9 @@ export const register: Register = (on, options) => {
     // Which chat this load serves, and when it started: each chat has its own render log.
     loadedSession = String(sid).slice(0, 8)
     // Settings the app had no /config row for (see saveSetting), over the ones it passed in.
-    if (kept && typeof kept === 'object' && Object.keys(kept).length) {
-      config = readConfig({ ...pluginOptions, ...kept })
+    const held = await keptSettings($, kept, over)
+    if (Object.keys(held).length) {
+      config = readConfig({ ...pluginOptions, ...held })
       applyTheme()
     }
     keyFromFile = kff === true
@@ -6207,7 +6279,7 @@ export const register: Register = (on, options) => {
 model used: ${lastRequest ? `${lastRequest.model} at ${lastRequest.effort ?? 'none'}` : 'none yet'}`,
       }
     }
-    if (arg === 'settings') {
+    if (arg === 'settings' || arg === '') {
       await openPluginSettings($)
       return { text: 'The effortless settings are open above the prompt.' }
     }
@@ -6306,9 +6378,9 @@ Saved to ${out}.md and .json` }
     const midTurn = e.turnId !== undefined && before !== null
     // The model the running turn's requests go to (a routed one while Auto routes): efforts compare as they go out there.
     const runsOn = (wantsEffort && routed && MODELS.find(m => m.key === routed)?.id) || modelId
-    const said = skill ? `${text}
+    const said = skill ? `[This is a slash command that runs a skill: ${skill.description || skill.name}. Judge the work the skill will do.]
 
-[This is a slash command that runs a skill: ${skill.description || skill.name}. Judge the work the skill will do.]` : text
+${text}` : text
     const shown = midTurn ? withMidTurn(withAttachments(said, e.attachments), goesOut(before, runsOn)) : withAttachments(said, e.attachments)
     if (wantsEffort && before && before.by !== 'manual' && !e.attachments?.length && !slash && isFollowUp(text) && keepsEffort(text, await recentContext($).catch(() => ''))) {
       await countPrompt($, before.effort, undefined, 0, 0)

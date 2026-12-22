@@ -1,7 +1,7 @@
 import { describe, expect, mock, test as baseTest } from 'claude-code/testing'
 import type { On } from 'claude-code'
 import type { Engine } from 'claude-code/testing'
-import { contextShare, routeTo, asOffered, modelArg, MODEL_PRICE, MODEL_READ, longPromptFactor, helperFloor, namedEffort, hotVisible, looksLikeRedo, REDO_STAY_PROMPTS, routeWorth, syncPlan, sameFolder, ownEntry, chatEntryOf, asUpdatedEntries, updatedFor, withUpdated, mayCopyIntoRunning, skipsReload, scopeArgs, folderOf, tipped, bounded, ceilingFor, modelCapped, helperCapped, loosestCeiling, heldToModel, judgedWhy, handoffEvidence, parseHandoffAnswer, withJevKey, parseVerdict, capped, resetLabel, HANDOFF_PROMPT, HANDOFF_FULL_PROMPT, handoffMessage, handoffStart, ownCommand, withAttachments, endsOnQuestion, keepsEffort, benchGrade, benchReport, judgeFailure, failureMessage, failureKind, jevModelOf, jevTested, contextFrom, userText, readConfig, asSpent, cacheColor, cacheLabel, cacheClock, cacheSafe, cacheTtlOf, mostlyCached, isFollowUp, parseJevAnswer, parseJevKey, savedText, forkOutcome, setupNext, setupBack, setupCounter, dashboardLines, flashColor, handoffGlowStep, weighted, handoffLook, isNewer, latestRelease, updateSnoozed, updateFailure, claudeCandidates, noClaudeHint, compactTranscript, judgeGlowSvg, judgeGlowAt, judgeBrightnessAt, JUDGE_RISE_MS, JUDGE_FADE_MS, JUDGE_STEP_MS, JUDGE_PIECE_MS, marketplaceFromRoot, drawLine, drawLogged, updateLine, logDirOf, logFileOf, namedLines, renderLogName, timingLogName, newTimingBuffer, pushTiming } from '../hooks/register'
+import { contextShare, routeTo, asOffered, modelArg, MODEL_PRICE, MODEL_READ, longPromptFactor, helperFloor, namedEffort, hotVisible, looksLikeRedo, REDO_STAY_PROMPTS, routeWorth, syncPlan, sameFolder, ownEntry, chatEntryOf, asUpdatedEntries, updatedFor, withUpdated, mayCopyIntoRunning, skipsReload, scopeArgs, folderOf, tipped, bounded, ceilingFor, modelCapped, helperCapped, loosestCeiling, heldToModel, judgedWhy, handoffEvidence, parseHandoffAnswer, withJevKey, parseVerdict, capped, resetLabel, HANDOFF_PROMPT, HANDOFF_FULL_PROMPT, handoffMessage, handoffStart, ownCommand, withAttachments, withMidTurn, helperQuestion, clipped, stillKept, endsOnQuestion, keepsEffort, benchGrade, benchReport, judgeFailure, failureMessage, failureKind, jevModelOf, jevTested, contextFrom, userText, readConfig, asSpent, cacheColor, cacheLabel, cacheClock, cacheSafe, cacheTtlOf, mostlyCached, isFollowUp, parseJevAnswer, parseJevKey, savedText, forkOutcome, setupNext, setupBack, setupCounter, dashboardLines, flashColor, handoffGlowStep, weighted, handoffLook, isNewer, latestRelease, updateSnoozed, updateFailure, claudeCandidates, noClaudeHint, compactTranscript, judgeGlowSvg, judgeGlowAt, judgeBrightnessAt, JUDGE_RISE_MS, JUDGE_FADE_MS, JUDGE_STEP_MS, JUDGE_PIECE_MS, marketplaceFromRoot, drawLine, drawLogged, updateLine, logDirOf, logFileOf, namedLines, renderLogName, timingLogName, newTimingBuffer, pushTiming } from '../hooks/register'
 import { ART_COLUMNS, artFrame, artPixel, MOVING } from '../hooks/art'
 import { isLight, lightHex, lightProps, setLight, setTheme, themedEls, themedSvg, tint, tintHex } from '../hooks/theme'
 import { importsOf, moduleLinks, moduleOf, relPath, withTouch } from '../hooks/agents'
@@ -815,9 +815,24 @@ describe('helpers', () => {
 })
 
 describe('follow-ups', () => {
-  test('isFollowUp: short go-aheads yes, real requests no', () => {
-    for (const t of ['go', 'ok', ' yes ', 'ok go', 'continue']) expect(isFollowUp(t)).toBe(true)
-    for (const t of ['', 'rename x to count in utils', 'go through my whole drive']) expect(isFollowUp(t)).toBe(false)
+  test('isFollowUp: a bare "go on" in either language yes; approvals and short tasks no', () => {
+    for (const t of ['go', ' Continue ', 'go on.', 'keep going', '続けて', '続けてください。', '続きをお願いします', '続行', '続けて！']) expect(isFollowUp(t)).toBe(true)
+    for (const t of ['', '。', 'rename x to count in utils', 'go through my whole drive', 'fix this']) expect(isFollowUp(t)).toBe(false)
+    // An approval can start the big job the last reply offered.
+    for (const t of ['ok', ' yes ', 'ok go', 'do it', 'はい', 'お願いします', '進めて', '全部直して']) expect(isFollowUp(t)).toBe(false)
+    // A whole task in under a dozen characters, with no spaces.
+    for (const t of ['最新情報に更新して', '後片付けして', '続けてレビューもして', '続きの設計を見直して']) expect(isFollowUp(t)).toBe(false)
+  })
+
+  test('a short task in Japanese after a judged prompt is judged; "続けて" keeps the effort', async ($, on) => {
+    engine(on)
+    const asked = judgeSays(on, '{"model":"opus","effort":"high","why":"hard"}')
+    await $.prompt.submit({ text: '同期の仕組みを全部作り直して', wait: false, origin: { kind: 'composer' } })
+    await $.prompt.submit({ text: '続けて', wait: false, origin: { kind: 'composer' } })
+    expect(asked.length).toBe(1)
+    await $.prompt.submit({ text: '最新情報に更新して', wait: false, origin: { kind: 'composer' } })
+    expect(asked.length).toBe(2)
+    expect(asked[1]).toContain('最新情報に更新して')
   })
 
   test('"go" after a judged prompt keeps its effort and asks no judge', async ($, on) => {
@@ -848,18 +863,45 @@ describe('follow-ups', () => {
 })
 
 describe('named level', () => {
-  test('namedEffort: a level said with the word effort, or xhigh, counts; other senses and negations do not', () => {
-    expect(namedEffort('do this with max effort please')).toBe('max')
+  test('namedEffort: a level the message starts by asking for counts, in English and Japanese', () => {
+    expect(namedEffort('max effort: find the leak')).toBe('max')
     expect(namedEffort('Effort: high, then refactor the relay')).toBe('high')
-    expect(namedEffort('run it at effort low')).toBe('low')
     expect(namedEffort('use extra high effort for this one')).toBe('xhigh')
+    expect(namedEffort('set effort to low')).toBe('low')
     expect(namedEffort('xhigh, review the whole repo')).toBe('xhigh')
+    expect(namedEffort('  xhigh')).toBe('xhigh')
     expect(namedEffort('maximum effort on this bug')).toBe('max')
+    expect(namedEffort('エフォートは high で、全体を見直して')).toBe('high')
+    expect(namedEffort('エフォートをmaxにして')).toBe('max')
+    expect(namedEffort('推論の強さ：ｘｈｉｇｈ\n設計を見直して')).toBe('xhigh')
+    expect(namedEffort('max effortでお願いします')).toBe('max')
+  })
+
+  test('namedEffort: a level further on, talked about or refused is not asked for', () => {
     expect(namedEffort('make a medium sized image')).toBeUndefined()
     expect(namedEffort('this needs a lot of effort, the bug is high up in the stack')).toBeUndefined()
     expect(namedEffort("don't use max effort for this")).toBeUndefined()
     expect(namedEffort('no need for high effort here')).toBeUndefined()
-    expect(namedEffort('a high effort job: migrate everything')).toBe('high')
+    expect(namedEffort('max effort jobs fail on Windows')).toBeUndefined()
+    expect(namedEffort('effort high is too slow, why?')).toBeUndefined()
+    expect(namedEffort('xhigh のレビューが遅い')).toBeUndefined()
+    expect(namedEffort('エフォートは high ですか')).toBeUndefined()
+    expect(namedEffort('エフォートは max では高すぎる')).toBeUndefined()
+    expect(namedEffort('エフォートをmaxにしないで')).toBeUndefined()
+    expect(namedEffort('エフォートがmaxになる原因を調べて')).toBeUndefined()
+    // The record of an earlier review, in a handoff: the case that ran whole chats at the wrong level.
+    expect(namedEffort('前の会話の続き。レビューは Opus 5.6（effort: xhigh）で 2 回行った。')).toBeUndefined()
+    expect(namedEffort('do this with max effort please')).toBeUndefined()
+  })
+
+  test('a handoff that quotes a level is judged', async ($, on) => {
+    engine(on)
+    const asked = judgeSays(on, '{"model":"opus","effort":"medium","why":"x"}')
+    const sent = recordSteps(on)
+    await $.prompt.submit({ text: '前の会話の続き。レビューは effort: xhigh で行った。残りの文言を直して。', wait: false, origin: { kind: 'composer' } })
+    await step($, 'low')
+    expect(asked.length).toBe(1)
+    expect(sent[0].effort).toBe('medium')
   })
 
   test('a prompt that names a level runs at it without asking the judge, past Max', { options: { effortCeiling: 'high' } } as never, async ($, on) => {
@@ -1844,6 +1886,102 @@ describe('keys', () => {
   })
 })
 
+describe('a Haiku that does not answer', () => {
+  const failing = (on: On, tookMs: number) => {
+    const mocked = mock.clock(on)
+    const asked: string[] = []
+    on('model.complete', async (_$, e) => {
+      asked.push(String(e.model))
+      await mocked.advance(tookMs)
+      return { value: { isAnswered: false as const, reason: 'timeout' } } as never
+    })
+    return asked
+  }
+  test('refused at once, it is asked again by its alias', { options: { judge: 'haiku' } } as never, async ($, on) => {
+    engine(on)
+    const asked = failing(on, 100)
+    await $.prompt.submit({ text: 'refactor the sync engine end to end', wait: false, origin: { kind: 'composer' } })
+    expect(asked).toEqual(['claude-haiku-5-5', 'haiku'])
+  })
+  test('timed out, it is not: the prompt is held meanwhile', { options: { judge: 'haiku' } } as never, async ($, on) => {
+    engine(on)
+    const asked = failing(on, 6000)
+    await $.prompt.submit({ text: 'refactor the sync engine end to end', wait: false, origin: { kind: 'composer' } })
+    expect(asked).toEqual(['claude-haiku-5-5'])
+  })
+})
+
+describe('settings kept in the store', () => {
+  const start = async ($: Engine, on: On) => {
+    on('session.start', (_$, e) => ({ cwd: e.cwd }) as never)
+    on('command.register', () => ({ value: undefined }) as never)
+    await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
+  }
+  /** Picks a judge in the settings panel and saves. */
+  const pickJudge = async ($: Engine, value: string) => {
+    await $.command.run({ command: 'effortless', args: '' })
+    const panel = await $.ui.mount(DESK_BAND)
+    if (await panel.find({ key: 'settings-card-judge' })) await panel.press({ key: 'settings-card-judge' })
+    await panel.select({ key: 'settings-judge-pick', value })
+    await panel.press({ key: 'settings-save' })
+    await panel.unmount()
+  }
+
+  test('stillKept: a setting the app has changed since is the app\'s; one with no note stays', () => {
+    const now = (name: string) => ({ hide: 'swamp', swampAt: '60' })[name] ?? ''
+    expect(stillKept({ hide: 'cold', swampAt: '80', autoHandoff: '80' }, { hide: 'swamp', swampAt: '40' }, now)).toEqual({ hide: 'cold', autoHandoff: '80' })
+  })
+
+  test('one kept by an older version stays, and the app\'s value is noted beside it', { options: { judge: 'jev' } } as never, async ($, on) => {
+    const stored: Record<string, unknown> = { setupDone: true, savedSettings: { judge: 'haiku', autoHandoff: '80' } }
+    engine(on, {}, 'claude-opus-5-5', [], stored, true)
+    await start($, on)
+    expect(stored.savedSettings).toEqual({ judge: 'haiku', autoHandoff: '80' })
+    // The app passes a setting never changed at its default.
+    expect(stored.savedOver).toEqual({ judge: 'jev', autoHandoff: 'off' })
+  })
+
+  test('one the app has changed since goes, the others stay', { options: { judge: 'jev' } } as never, async ($, on) => {
+    const stored: Record<string, unknown> = { setupDone: true, savedSettings: { judge: 'haiku', autoHandoff: '80' }, savedOver: { judge: 'auto', autoHandoff: 'off' } }
+    engine(on, {}, 'claude-opus-5-5', [], stored, true)
+    await start($, on)
+    expect(stored.savedSettings).toEqual({ autoHandoff: '80' })
+  })
+
+  test('a record that is not one is passed over', async ($, on) => {
+    const stored: Record<string, unknown> = { setupDone: true, savedSettings: ['x'], savedOver: 'y' }
+    engine(on, {}, 'claude-opus-5-5', [], stored, true)
+    await start($, on)
+    expect(stored.savedSettings).toEqual(['x'])
+  })
+
+  test('a write the app takes leaves no older copy, even while the write is under way', async ($, on) => {
+    const stored: Record<string, unknown> = { setupDone: true, savedSettings: { judge: 'jev', autoHandoff: '80' } }
+    engine(on, {}, 'claude-opus-5-5', [], stored, true)
+    mock.clock(on)
+    const during: unknown[] = []
+    on('config.set', (_$, e) => {
+      if (e.key === 'effortless.judge') during.push(stored.savedSettings)
+      return { value: e.value } as never
+    })
+    await start($, on)
+    await pickJudge($, 'haiku')
+    expect(during).toEqual([{ autoHandoff: '80' }])
+    expect(stored.savedSettings).toEqual({ autoHandoff: '80' })
+  })
+
+  test('a write the app refuses is kept, with the app\'s own value beside it', { options: { judge: 'jev' } } as never, async ($, on) => {
+    const stored: Record<string, unknown> = { setupDone: true, savedSettings: { autoHandoff: '80' } }
+    engine(on, {}, 'claude-opus-5-5', [], stored, true)
+    mock.clock(on)
+    on('config.set', () => ({ deny: 'no /config row' }) as never)
+    await start($, on)
+    await pickJudge($, 'haiku')
+    expect(stored.savedSettings).toEqual({ autoHandoff: '80', judge: 'haiku' })
+    expect(stored.savedOver).toEqual({ autoHandoff: 'off', judge: 'jev' })
+  })
+})
+
 describe('setup guide', () => {
   const DESK = { plugin: 'effortless', surface: 'desktop', ...BAND } as never
   const start = async ($: Engine, on: On) => {
@@ -2325,19 +2463,25 @@ describe('short answers to a question', () => {
     expect(endsOnQuestion(asked)).toBe(true)
     expect(endsOnQuestion(told)).toBe(false)
     expect(endsOnQuestion('')).toBe(false)
-    expect(keepsEffort('yes', asked)).toBe(false)
+    expect(keepsEffort('go', asked)).toBe(false)
     expect(keepsEffort('go', told)).toBe(true)
     expect(keepsEffort('build the whole thing', told)).toBe(false)
   })
 
-  test('"yes" to "should I archive it?" is judged, not kept', async ($, on) => {
+  test('a question in Japanese counts, with a full-width mark or none', () => {
+    const after = (reply: string) => endsOnQuestion(`user: 整理して\nassistant: ${reply}`)
+    for (const r of ['古い方を消しますか？', '古い方を消しますか。', 'どちらですか', '先に試験を流しましょうか？', 'これでよいでしょうか。', 'まだ直っていませんか。']) expect(after(r)).toBe(true)
+    for (const r of ['消しました。', '確かめてから進めます。', '試験が通ったので次に進みます。', '時間がかかりますから、先に進めます。']) expect(after(r)).toBe(false)
+  })
+
+  test('"go" to "should I archive it?" is judged, not kept', async ($, on) => {
     const said: { role: string; text: string }[] = []
     engine(on, {}, 'claude-sonnet-5-5', said)
     mock.clock(on)
     const asked = judgeSays(on, '{"model":"sonnet","effort":"high","why":"x"}')
     await $.prompt.submit({ text: 'refactor the sync engine end to end', wait: false, origin: { kind: 'composer' } })
     said.push({ role: 'assistant', text: 'Done. Should I archive the old branch?' })
-    await $.prompt.submit({ text: 'yes', wait: false, origin: { kind: 'composer' } })
+    await $.prompt.submit({ text: 'go', wait: false, origin: { kind: 'composer' } })
     expect(asked.length).toBe(2)
   })
 
@@ -2355,6 +2499,27 @@ describe('images', () => {
   test('the judge is told what the message carries', () => {
     expect(withAttachments('fix this', [{ type: 'image' }, { type: 'image' }])).toContain('[The message comes with 2 images to look at.]')
     expect(withAttachments('fix this')).toBe('fix this')
+  })
+
+  test('a long message keeps its notes, its start and its end in what a judge reads', () => {
+    const long = `最初の依頼。${'x'.repeat(9000)}最後の依頼。`
+    for (const max of [2000, 4000]) {
+      const read = clipped(withMidTurn(withAttachments(long, [{ type: 'image' }]), 'high'), max)
+      expect(read.length).toBeLessThanOrEqual(max)
+      for (const part of ['1 image', 'at high effort', '最初の依頼。', '最後の依頼。', '[... cut ...]']) expect(read).toContain(part)
+      expect(clipped(helperQuestion(long, 'Explore'), max)).toContain('Explore subagent')
+    }
+    expect(clipped('short', 2000)).toBe('short')
+    // Characters of two units on both cuts: neither is left as half a character.
+    for (const pad of ['', 'a']) expect(clipped(pad + '😀'.repeat(200), 100)).not.toMatch(/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/)
+  })
+
+  test('the judge gets the end of a long message and the note of its image', async ($, on) => {
+    engine(on)
+    const asked = judgeSays(on, '{"model":"opus","effort":"high","why":"x"}')
+    await $.prompt.submit({ text: `ログ: ${'x'.repeat(9000)}\nこの原因を調べて`, wait: false, origin: { kind: 'composer' }, attachments: [{ type: 'image', mediaType: 'image/png' }] } as never)
+    expect(asked[0]).toContain('1 image')
+    expect(asked[0]).toContain('この原因を調べて')
   })
 
   test('"fix this" with a screenshot is judged, not kept as a follow-up', async ($, on) => {
