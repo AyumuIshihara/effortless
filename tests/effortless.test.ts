@@ -66,11 +66,21 @@ function engine(on: On, env: Record<string, string> = {}, sessionModel = 'claude
   on('command.list', () => ({ value: [{ name: 'model' }, { name: 'effort' }, { name: 'session-handoff', source: 'user' }] as never }))
 }
 
+/** What the app does before a command returns (measured on 2.1.354): /model says the switch, /compact runs the
+ * session.compact event, /clear ends the chat. A mock that only answers stands for another mod's hook. */
+const asApp = {
+  model: ($: Engine, to: string) => $.classic.PostModelSwitch({ from_model: 'claude-opus-5-5', to_model: to, requested_model: null, source: 'command', context_tokens: 0 } as never),
+  compact: ($: Engine) => $.session.compact({ messages: [{ role: 'user', text: 'The chat.', toolUses: [] }] } as never),
+  clear: ($: Engine, sessionId: string) => $.session.end({ reason: 'clear', sessionId } as never),
+}
+
 /** Records the slash commands the mod runs, as the person's own /model and /effort. */
-function recordCommands(on: On) {
+function recordCommands(on: On, app?: Engine) {
   const ran: string[] = []
-  on('command.run', (_$, e) => {
+  on('classic.PostModelSwitch', () => ({}) as never)
+  on('command.run', async (_$, e) => {
     ran.push(`/${e.command} ${e.args}`)
+    if (app && e.command === 'model') await asApp.model(app, `claude-${e.args}-5-5`)
     return { text: 'ok' }
   })
   return ran
@@ -495,7 +505,7 @@ describe('typed commands', () => {
   test('with a draft in the box nothing is overwritten and the mod runs the model switch itself', async ($, on) => {
     engine(on)
     const filled = box(on, 'ett halvskrivet meddelande')
-    const ran = recordCommands(on)
+    const ran = recordCommands(on, $)
     const ui = await $.ui.mount({ plugin: 'effortless', surface: 'terminal', ...BAND })
 
     await ui.press({ key: 'm-haiku' })
@@ -1096,6 +1106,154 @@ describe('cache countdown', () => {
   })
 })
 
+describe('a command that returns without having run', () => {
+  const start = async ($: Engine, on: On) => {
+    on('session.start', (_$, e) => ({ cwd: e.cwd }) as never)
+    on('command.register', () => ({ value: undefined }) as never)
+    await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
+  }
+
+  /** The cold band's Compact pressed, /compact answered by `run`: the toasts said and the band after it. */
+  async function pressCompact($: Engine, on: On, run: ($: Engine) => unknown, tokens: () => number | undefined = () => 500_000) {
+    engine(on)
+    on('session.usage', () => ({ value: { context: { tokens: tokens(), window: 1_000_000 } } }) as never)
+    on('session.compact', () => ({ messages: [{ role: 'user', text: 'The summary.', toolUses: [] }] }) as never)
+    mock.clock(on)
+    on('command.run', async (_$, e) => (e.command === 'compact' ? await run($) : { text: 'ok' }) as never)
+    const toasts: string[] = []
+    on('ui.toast', (_$, e) => {
+      toasts.push(String((e as { text?: string }).text ?? e))
+      return { value: undefined } as never
+    })
+    await start($, on)
+    await $.command.run({ command: 'effortless', args: 'cold' })
+    const guide = await $.ui.mount(DESK_BAND)
+    if (await guide.find({ key: 'setup-close' })) await guide.press({ key: 'setup-close' })
+    await guide.unmount()
+    const band = await $.ui.mount(DESK_BAND)
+    await band.press({ key: 'cold-compact' })
+    await band.press({ key: 'compact-go' })
+    const after = await $.ui.mount(DESK_BAND)
+    const says = await drawn(after)
+    await after.unmount()
+    await band.unmount()
+    return { toasts: toasts.join(' '), says }
+  }
+
+  for (const [what, run, why] of [
+    ['answered by another mod', () => ({ text: 'answered by another mod' }), 'compact failed: answered by another mod'],
+    ['answered by another mod with nothing', () => ({}), 'compact failed: nothing shows that /compact ran'],
+    ['refused by the app', () => ({ text: 'Not enough messages to compact.' }), 'compact failed: Not enough messages to compact.'],
+    ['turned down by a hook above this one', async ($: Engine) => {
+      await asApp.compact($)
+      return { text: 'Not compacted · on hold' }
+    }, 'compact failed: Not compacted · on hold'],
+  ] as [string, ($: Engine) => unknown, string][])
+    test(`/compact ${what} is not said to be complete`, async ($, on) => {
+      const { toasts, says } = await pressCompact($, on, run)
+      expect(toasts).toContain(why)
+      expect(says).not.toContain('Compact complete')
+    })
+
+  test('/compact that ran is complete, heard or told by the context the app counts afresh', async ($, on) => {
+    let tokens: number | undefined = 500_000
+    const { toasts, says } = await pressCompact($, on, () => {
+      tokens = undefined
+      return {}
+    }, () => tokens)
+    expect(toasts).not.toContain('compact failed')
+    expect(says).toContain('Compact complete')
+  })
+
+  test('/compact that waited its turn while another chat was opened does not compact that chat', async ($, on) => {
+    let chat = 'chat-a'
+    on('session.id', () => ({ value: chat }) as never)
+    let turnedDown: unknown
+    const { toasts, says } = await pressCompact($, on, async app => {
+      chat = 'chat-b'
+      const got = (await app.session.compact({ trigger: 'manual', messages: [{ role: 'user', text: 'Another chat.', toolUses: [] }] } as never)) as { skip?: string }
+      turnedDown = got.skip
+      return { text: `Not compacted · ${got.skip}` }
+    })
+    expect(turnedDown).toBe('Compact was pressed in another chat')
+    expect(toasts).toContain('compact failed: Not compacted · Compact was pressed in another chat')
+    expect(says).not.toContain('Compact complete')
+    // A /compact of the person's own there is not turned down.
+    const own = (await $.session.compact({ trigger: 'manual', messages: [{ role: 'user', text: 'Another chat.', toolUses: [] }] } as never)) as { skip?: string }
+    expect(own.skip).toBeUndefined()
+  })
+
+  for (const [what, to] of [['an id with no family in its name (a gateway)', 'my-gateway-small'], ['a model of another family (an alias set so)', 'claude-sonnet-5-5']]) test(`/model that switched to ${what} is taken for the switch`, async ($, on) => {
+    engine(on)
+    judgeSays(on, '{"model":"haiku","effort":"low","why":"simple"}')
+    on('classic.PostModelSwitch', () => ({}) as never)
+    on('command.run', async () => {
+      await asApp.model($, to)
+      return { text: 'done' }
+    })
+    const toasts: string[] = []
+    on('ui.toast', (_$, e) => {
+      toasts.push(String((e as { text?: string }).text ?? e))
+      return { value: undefined } as never
+    })
+    const mocked = mock.clock(on)
+    const ui = await $.ui.mount({ plugin: 'effortless', surface: 'terminal', ...BAND })
+    await ui.press({ key: 'auto-model' })
+    await $.prompt.submit({ text: 'hej', wait: false, origin: { kind: 'composer' } })
+    expect(await ui.find({ key: 'accept' })).toBeDefined()
+    await $.command.run({ command: 'effortless', args: 'switch' })
+    await mocked.advance(1000)
+    expect(toasts.join(' ')).not.toContain('the model was not switched')
+    await ui.redraw()
+    expect(await ui.find({ key: 'accept' })).toBeUndefined()
+    await ui.unmount()
+  })
+
+  test("/model answered by another mod is not taken for a switch by a resumed chat's own model", async ($, on) => {
+    engine(on)
+    judgeSays(on, '{"model":"haiku","effort":"low","why":"simple"}')
+    on('classic.PostModelSwitch', () => ({}) as never)
+    on('command.run', async () => {
+      await $.classic.PostModelSwitch({ from_model: 'claude-opus-5-5', to_model: 'claude-sonnet-5-5', requested_model: null, source: 'resume', context_tokens: 0 } as never)
+      return { text: 'answered by another mod' }
+    })
+    const toasts: string[] = []
+    on('ui.toast', (_$, e) => {
+      toasts.push(String((e as { text?: string }).text ?? e))
+      return { value: undefined } as never
+    })
+    const mocked = mock.clock(on)
+    const ui = await $.ui.mount({ plugin: 'effortless', surface: 'terminal', ...BAND })
+    await ui.press({ key: 'auto-model' })
+    await $.prompt.submit({ text: 'hej', wait: false, origin: { kind: 'composer' } })
+    await $.command.run({ command: 'effortless', args: 'switch' })
+    await mocked.advance(1000)
+    expect(toasts.join(' ')).toContain('the model was not switched (answered by another mod)')
+    await ui.unmount()
+  })
+
+  test('/model answered by another mod is not taken for a switch: a toast says so and the suggestion stays', async ($, on) => {
+    engine(on)
+    judgeSays(on, '{"model":"haiku","effort":"low","why":"simple"}')
+    on('command.run', () => ({ text: 'answered by another mod' }))
+    const toasts: string[] = []
+    on('ui.toast', (_$, e) => {
+      toasts.push(String((e as { text?: string }).text ?? e))
+      return { value: undefined } as never
+    })
+    const mocked = mock.clock(on)
+    const ui = await $.ui.mount({ plugin: 'effortless', surface: 'terminal', ...BAND })
+    await ui.press({ key: 'auto-model' })
+    await $.prompt.submit({ text: 'hej', wait: false, origin: { kind: 'composer' } })
+    await $.command.run({ command: 'effortless', args: 'switch' })
+    await mocked.advance(1000)
+    expect(toasts.join(' ')).toContain('the model was not switched (answered by another mod)')
+    await ui.redraw()
+    expect(await ui.find({ key: 'accept' })).toBeDefined()
+    await ui.unmount()
+  })
+})
+
 describe('cache guard', () => {
   test('on Fable 5.1 Auto neither judges nor changes the effort, and the footer says Paused', async ($, on) => {
     engine(on, {}, 'claude-fable-5-1')
@@ -1373,7 +1531,7 @@ describe('footer', () => {
   test('a different model is only suggested, and /effortless switch switches it', async ($, on) => {
     engine(on)
     judgeSays(on, '{"model":"haiku","effort":"low","why":"simple"}')
-    const ran = recordCommands(on)
+    const ran = recordCommands(on, $)
     const mocked = mock.clock(on)
     const ui = await $.ui.mount({ plugin: 'effortless', surface: 'terminal', ...BAND })
     await ui.press({ key: 'auto-model' })
@@ -1493,7 +1651,7 @@ describe('review fixes', () => {
   test('/effortless switch switches to the suggested model and /effortless keep turns it down', async ($, on) => {
     engine(on)
     judgeSays(on, '{"model":"haiku","effort":"low","why":"simple"}')
-    const ran = recordCommands(on)
+    const ran = recordCommands(on, $)
     const mocked = mock.clock(on)
     const ui = await $.ui.mount({ plugin: 'effortless', surface: 'terminal', ...BAND })
     await ui.press({ key: 'auto-model' })
@@ -2381,7 +2539,10 @@ describe('handoff', () => {
   })
 
   /** Presses ⇥ in the footer, makes the choices in the handoff bar, and presses Go. */
+  // The test's own engine: a mock's cannot raise the end of a chat, as the app does under /clear.
+  let app: Engine
   async function handOff($: Engine, footer: { press: (at: { key: string }) => Promise<unknown> }, keys: string[] = [], after?: string) {
+    app = $
     await footer.press({ key: 'handoff' })
     const bar = await $.ui.mount(DESK_BAND)
     for (const key of keys) await bar.press({ key })
@@ -2397,6 +2558,7 @@ describe('handoff', () => {
 
   /** Presses the ready band's button: a handoff written by a turn goes on only then. Returns the band's text first. */
   async function pressReady($: Engine): Promise<string> {
+    app = $
     const band = await $.ui.mount(DESK_BAND)
     const shown = await drawn(band)
     await band.press({ key: 'handoff-ready-go' })
@@ -2430,10 +2592,13 @@ describe('handoff', () => {
       return (over.fork ? over.fork() : { value: { isAnswered: true, text: 'Goal: quick.', usage: USAGE } }) as never
     })
     const ran: string[] = []
-    on('command.run', (_$, e) => {
+    on('command.run', async (_$, e) => {
       ran.push(e.command)
-      if (over.run) return over.run(e.command) as never
-      if (e.command === 'clear') chatId = `chat-cleared-${++clears}`
+      if (over.run) return (await over.run(e.command)) as never
+      if (e.command === 'clear') {
+        await asApp.clear(app, chatId)
+        chatId = `chat-cleared-${++clears}`
+      }
       return { text: 'ok' } as never
     })
     const submitted: string[] = []
@@ -2546,9 +2711,9 @@ describe('handoff', () => {
       })
       return world
     }
-    async function autoStart($: Engine, on: On) {
+    async function autoStart($: Engine, on: On, surface: 'desktop' | 'terminal' = 'desktop') {
       const mocked = mock.clock(on)
-      await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
+      await $.session.start({ cwd: '.', surface, isInteractive: true } as never)
       const guide = await $.ui.mount(DESK_BAND)
       await guide.press({ key: 'setup-close' })
       await guide.unmount()
@@ -2578,8 +2743,10 @@ describe('handoff', () => {
     test('idle past the share for 3 minutes: a 10 s band, a quick handoff written, and it waits for the press to clear and carry on', AUTO, async ($, on) => {
       const world = { ...handoffEngine(on, [], {
         chat: () => w.chat,
-        run: command => {
-          if (command === 'clear') w.chat = 'chat-cleared'
+        run: async command => {
+          if (command !== 'clear') return { text: 'ok' }
+          await asApp.clear($, w.chat)
+          w.chat = 'chat-cleared'
           return { text: 'ok' }
         },
         stored: { handoffChoice: { kind: 'full', after: 'copy' } },
@@ -2617,6 +2784,39 @@ describe('handoff', () => {
       expect(await bandSays($)).toContain('Full handoff')
       await footer.press({ key: 'handoff' })
       await footer.unmount()
+    })
+
+    test('a dialog open in the terminal holds the ask; one opened after the band calls it off, and closing it writes nothing', AUTO, async ($, on) => {
+      const { forked } = handoffEngine(on)
+      let state: unknown = { status: 'waiting', waitingFor: 'dialog open' }
+      on('session.info', () => ({ value: { state } }) as never)
+      autoWorld(on)
+      const mocked = await autoStart($, on, 'terminal')
+      expect(await untilAsked($, mocked, 300_000)).toBe(false)
+      state = { status: 'idle' }
+      expect(await untilAsked($, mocked, 200_000)).toBe(true)
+      state = { status: 'waiting', waitingFor: 'dialog open' }
+      await mocked.advance(15_000)
+      state = { status: 'idle' }
+      await mocked.advance(5_000)
+      expect(forked).toEqual([])
+    })
+
+    test('a dialog opened just as the countdown ended calls it off before it is written', AUTO, async ($, on) => {
+      const { forked } = handoffEngine(on)
+      let state: unknown = { status: 'idle' }
+      on('session.info', () => ({ value: { state } }) as never)
+      const toasts = toastsOf(on)
+      autoWorld(on)
+      const mocked = await autoStart($, on, 'terminal')
+      expect(await untilAsked($, mocked, 200_000)).toBe(true)
+      // The band is gone and the handoff begun, to be written at the timer's next second.
+      for (let i = 0; i < 12 && (await bandSays($)).includes('Auto handoff'); i++) await mocked.advance(1_000)
+      expect(forked).toEqual([])
+      state = { status: 'waiting', waitingFor: 'dialog open' }
+      await mocked.advance(3_000)
+      expect(forked).toEqual([])
+      expect(toasts.join(' ')).toContain('something began after the auto handoff was shown')
     })
 
     test('the countdown runs its full 10 s before anything is written', AUTO, async ($, on) => {
@@ -3363,6 +3563,7 @@ describe('handoff', () => {
 
   test('the ready band goes when its chat is left', async ($, on) => {
     const { submitted, ran } = handoffEngine(on)
+    const toasts = toastsOf(on)
     const mocked = mock.clock(on)
     await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
     const footer = await $.ui.mount(FOOTER)
@@ -3371,6 +3572,8 @@ describe('handoff', () => {
     await startTurn($, 't1', submitted.at(-1))
     await $.turn.complete({ turnId: 't1', answer: 'Goal: left behind.', durationMs: 1, isAborted: false, reason: 'answer' } as never)
     await $.session.end({ reason: 'resume', sessionId: 'chat-a' } as never)
+    // It was written, so it is not said that it was not.
+    expect(toasts.join(' ')).toContain('its chat was left, so nothing was cleared')
     await mocked.advance(1500)
     const band = await $.ui.mount(DESK_BAND).catch(() => null)
     expect(band ? await band.find({ key: 'handoff-ready-go' }) : undefined).toBeUndefined()
@@ -3413,21 +3616,26 @@ describe('handoff', () => {
   // What /clear does, whether its chat's end is heard, the id after it, whether the clipboard takes it, and where the
   // handoff goes with what is said.
   for (const [what, c] of Object.entries({
-    'answered by another mod without running': { after: 'chat-a', to: 'copied', toast: 'the chat was not cleared (/clear returned, but this is still the same chat), so the handoff is copied' },
-    'answered by another mod, with a clipboard that refuses': { after: 'chat-a', copyFails: true, to: 'filled', toast: 'was not cleared (/clear returned, but this is still the same chat), so the handoff is in the prompt box: cut it' },
-    'after which the chat id cannot be read': { after: '', to: 'filled', toast: 'whether the chat was cleared could not be told, so the handoff is in the prompt box. Press Enter only if this chat is empty' },
+    'answered by another mod without running': { after: 'chat-a', to: 'copied', toast: 'handoff copied, not sent. Paste it into a new chat (the chat was not cleared: /clear returned, but this is still the same chat)' },
+    'answered by another mod, with a clipboard that refuses': { after: 'chat-a', copyFails: true, to: 'filled', toast: 'handoff not sent. Cut it from the prompt box into a new chat (the chat was not cleared: /clear returned' },
+    'after which the chat id cannot be read': { after: '', to: 'filled', toast: 'handoff put in the prompt box. Press Enter only if this chat is empty, else cut it (whether the chat was cleared could not be told)' },
     'its end heard, the id moving late': { after: 'chat-a', heard: true, to: 'submitted', toast: '' },
     'its end heard, the id unreadable': { after: '', heard: true, to: 'submitted', toast: '' },
-    'refused, with another id after it': { after: 'chat-b', refused: true, to: 'filled', toast: ', so the handoff is in the prompt box. Press Enter to go on.' },
-    'refused, with the id unreadable': { after: '', refused: true, to: 'filled', toast: ', so the handoff is in the prompt box. Press Enter only if this chat is empty' },
-  } as Record<string, { after: string; heard?: boolean; refused?: boolean; copyFails?: boolean; to: string; toast: string }>)) {
+    'refused, with another id after it': { after: 'chat-b', refused: true, to: 'filled', toast: 'handoff put in the prompt box. Press Enter only if this chat is empty, else cut it (handoff failed: ' },
+    'that returns with another id and no end heard': { after: 'chat-b', to: 'filled', toast: 'handoff put in the prompt box. Press Enter only if this chat is empty, else cut it (whether the chat was cleared could not be told)' },
+    'still queued when another chat was opened, which it then cleared': { after: 'chat-c', ends: [['resume', 'chat-a'], ['clear', 'chat-b']], to: 'copied', toast: 'handoff copied, not sent. Paste it into a new chat (another chat was opened first and then cleared; /resume opens it again)' },
+    'refused after another chat was opened': { after: 'chat-b', ends: [['resume', 'chat-a']], refused: true, to: 'copied', toast: 'handoff copied, not sent. Paste it into a new chat (another chat was opened first)' },
+    'after which another chat was opened at once': { after: 'chat-b', ends: [['clear', 'chat-a'], ['resume', 'chat-new']], to: 'copied', toast: 'handoff copied, not sent. Paste it into a new chat (another chat was opened first)' },
+    'refused, with the id unreadable': { after: '', refused: true, to: 'filled', toast: 'handoff put in the prompt box. Press Enter only if this chat is empty, else cut it (handoff failed: ' },
+  } as Record<string, { after: string; heard?: boolean; ends?: [string, string][]; refused?: boolean; copyFails?: boolean; to: string; toast: string }>)) {
     test(`a /clear ${what}: the handoff is ${c.to}`, async ($, on) => {
       const chat = { id: 'chat-a' }
       const { ran, submitted } = handoffEngine(on, [], {
         chat: () => chat.id,
         run: async command => {
           if (command !== 'clear') return { text: 'ok' }
-          if (c.heard) await $.session.end({ reason: 'clear', sessionId: 'chat-a' } as never)
+          if (c.heard) await asApp.clear($, 'chat-a')
+          for (const [reason, sessionId] of c.ends ?? []) await $.session.end({ reason, sessionId } as never)
           chat.id = c.after
           if (c.refused) throw new Error('stopped by a hook')
           return { text: 'ok' }
@@ -3458,6 +3666,272 @@ describe('handoff', () => {
       await footer.unmount()
     })
   }
+
+  // In the terminal the chat is swapped by $.session.load: at once, or refused with nothing changed (measured on 2.1.354:
+  // under a turn, under an open dialog such as the /resume list, by a hook's veto). What it answers each time, and what
+  // the person does meanwhile. Only the app may answer { id }, so no mock can stand for a swap that went well (that one
+  // was run in a real terminal): 'swapped' is a swap that stands though the call then rejects.
+  for (const [what, c] of Object.entries({
+    'swapped, the call then rejecting': { answers: ['swapped'], loads: 1, to: 'filled', toast: 'handoff put in the prompt box. Press Enter to go on (' },
+    'refused while a dialog is open, then swapped': { answers: ['no', 'no', 'swapped'], loads: 3, to: 'filled', toast: 'cleared once the open dialog is closed' },
+    'refused once more right after the dialog was closed, then swapped': { answers: ['no', 'no', 'swapped'], dialogTill: 1, loads: 3, to: 'filled', toast: 'handoff put in the prompt box. Press Enter to go on (' },
+    'refused under the /resume list, where another chat is then picked': { answers: ['no', 'swapped'], then: 'other chat', loads: 1, to: 'copied', toast: 'handoff copied, not sent. Paste it into a new chat (another chat was opened first)' },
+    'refused, and a message is sent meanwhile': { answers: ['no', 'swapped'], then: 'turn', loads: 1, to: 'copied', toast: 'handoff copied, not sent. Paste it into a new chat (the chat was not cleared: something began before it)' },
+    'refused under a dialog that stays open': { answers: ['no'], loads: 61, to: 'copied', toast: 'handoff copied, not sent. Paste it into a new chat (the chat was not cleared: ' },
+    'refused with no dialog open': { answers: ['no'], dialogTill: 0, loads: 2, to: 'copied', toast: 'handoff copied, not sent. Paste it into a new chat (the chat was not cleared: ' },
+    'refused, and the chat is then another whose opening went unheard': { answers: ['no', 'swapped'], then: 'other chat unheard', loads: 1, to: 'copied', toast: 'handoff copied, not sent. Paste it into a new chat (another chat was opened first)' },
+    'refused, and another chat opened unheard by the last try': { answers: ['no'], dialogTill: 0, then: 'other chat at the last try', loads: 2, to: 'copied', toast: 'handoff copied, not sent. Paste it into a new chat (another chat was opened first)' },
+    "turned down by another mod's hook": { answers: ['skip'], loads: 1, to: 'copied', toast: 'handoff copied, not sent. Paste it into a new chat (the chat was not cleared: on hold)' },
+  } as Record<string, { answers: string[]; then?: string; dialogTill?: number; loads: number; to: string; toast: string }>)) {
+    test(`a handoff's clear in the terminal, ${what}: the handoff is ${c.to}`, { timeoutMs: 30_000 } as never, async ($, on) => {
+      const chat = { id: 'chat-a' }
+      const { ran, submitted } = handoffEngine(on, [], { chat: () => chat.id })
+      let loads = 0
+      on('session.info', () => ({ value: { state: loads > 0 && loads <= (c.dialogTill ?? 99) ? { status: 'waiting', waitingFor: 'dialog open' } : { status: 'idle' } } }) as never)
+      on('session.load', async (_$, e) => {
+        expect(e.messages).toEqual([])
+        const answer = c.answers[Math.min(loads++, c.answers.length - 1)]
+        if (c.then === 'other chat at the last try' && loads === c.loads) chat.id = 'chat-b'
+        if (answer === 'skip') return { skip: 'on hold' } as never
+        if (answer === 'no') throw new Error('a dialog holds the conversation')
+        await asApp.clear($, chat.id)
+        chat.id = 'chat-cleared'
+        throw new Error('a note was denied')
+      })
+      const copied: string[] = []
+      on('ui.copy', (_$, e) => {
+        copied.push(e.text)
+        return { value: { isCopied: true } } as never
+      })
+      const filled: string[] = []
+      on('prompt.fill', (_$, e) => {
+        filled.push(String((e as { text?: string }).text))
+        return { isFilled: true } as never
+      })
+      const toasts = toastsOf(on)
+      const mocked = mock.clock(on)
+      await $.session.start({ cwd: '.', surface: 'terminal', isInteractive: true } as never)
+      const footer = await $.ui.mount(FOOTER)
+      await handOff($, footer, ['handoff-quick'])
+      while (loads === 0) await mocked.advance(100)
+      if (c.then === 'other chat') {
+        await $.session.end({ reason: 'resume', sessionId: 'chat-a' } as never)
+        chat.id = 'chat-b'
+      }
+      if (c.then === 'other chat unheard') chat.id = 'chat-b'
+      if (c.then === 'turn') await startTurn($, 't1', 'one more thing')
+      await mocked.advance(70_000)
+      expect(loads).toBe(c.loads)
+      // Never queued: a queued /clear would clear whichever chat is open once it runs.
+      expect(ran).not.toContain('clear')
+      const went = Object.entries({ copied, filled, submitted }).filter(([, texts]) => texts.some(t => t.includes('Goal: quick.')))
+      expect(went.map(([where]) => where)).toEqual([c.to])
+      expect(toasts.join(' ')).toContain(c.toast)
+      await footer.unmount()
+    })
+  }
+
+  test('a terminal joined to a chat on another machine, where session.load is refused: /clear clears it', async ($, on) => {
+    const { ran, submitted } = handoffEngine(on)
+    let state: unknown = { status: 'idle' }
+    let loads = 0
+    on('session.info', () => ({ value: { state, isWorkspaceRemote: true } }) as never)
+    on('session.load', () => {
+      if (++loads === 1) state = { status: 'waiting', waitingFor: 'dialog open' }
+      throw new Error('another machine holds the conversation')
+    })
+    toastsOf(on)
+    const mocked = mock.clock(on)
+    await $.session.start({ cwd: '.', surface: 'terminal', isInteractive: true } as never)
+    const footer = await $.ui.mount(FOOTER)
+    await handOff($, footer, ['handoff-quick'])
+    await mocked.advance(5000)
+    // Not queued under the open dialog, where it would clear the chat picked there.
+    expect(ran).not.toContain('clear')
+    state = { status: 'idle' }
+    await mocked.advance(3000)
+    expect(ran).toContain('clear')
+    expect(submitted.at(-1)).toContain('Goal: quick.')
+    await footer.unmount()
+  })
+
+  for (const takes of [true, false]) test(`a dialog opened between the clear and the send: nothing is sent, and the handoff is ${takes ? 'copied' : 'put in the prompt box once it is closed'}`, async ($, on) => {
+    let state: unknown = { status: 'idle' }
+    const chat = { id: 'chat-a' }
+    const { submitted } = handoffEngine(on, [], {
+      chat: () => chat.id,
+      run: async command => {
+        if (command !== 'clear') return { text: 'ok' }
+        await asApp.clear($, chat.id)
+        chat.id = 'chat-cleared'
+        state = { status: 'waiting', waitingFor: 'dialog open' }
+        return { text: '' }
+      },
+    })
+    on('session.info', () => ({ value: { state, isWorkspaceRemote: true } }) as never)
+    on('session.load', () => {
+      throw new Error('another machine holds the conversation')
+    })
+    const copied: string[] = []
+    on('ui.copy', (_$, e) => {
+      if (takes) copied.push(e.text)
+      return { value: { isCopied: takes } } as never
+    })
+    const filled: string[] = []
+    on('prompt.fill', (_$, e) => {
+      const isIdle = (state as { status: string }).status === 'idle'
+      if (isIdle) filled.push(String((e as { text?: string }).text))
+      return { isFilled: isIdle } as never
+    })
+    const toasts = toastsOf(on)
+    const mocked = mock.clock(on)
+    await $.session.start({ cwd: '.', surface: 'terminal', isInteractive: true } as never)
+    const footer = await $.ui.mount(FOOTER)
+    await handOff($, footer, ['handoff-quick'])
+    await mocked.advance(5000)
+    state = { status: 'idle' }
+    await mocked.advance(3000)
+    expect(submitted.some(t => t.includes('Goal: quick.'))).toBe(false)
+    expect((takes ? copied : filled).join(' ')).toContain('Goal: quick.')
+    expect(toasts.join(' ')).toContain('the chat was cleared, and a dialog was then opened')
+    expect(toasts.join(' ')).not.toContain('handoff lost')
+    await footer.unmount()
+  })
+
+  test('a computer that slept while the clear waited under a dialog: the chat is not cleared on waking', async ($, on) => {
+    handoffEngine(on)
+    let loads = 0
+    // The sleep, stood for by an answer that comes over a minute of the clock later.
+    let wake: () => void = () => undefined
+    const slept = new Promise<void>(resolve => (wake = resolve))
+    on('session.info', async () => {
+      if (loads === 1) await slept
+      return { value: { state: loads === 1 ? { status: 'waiting', waitingFor: 'dialog open' } : { status: 'idle' } } } as never
+    })
+    on('session.load', () => {
+      loads++
+      throw new Error('a dialog holds the conversation')
+    })
+    on('ui.copy', () => ({ value: { isCopied: true } }) as never)
+    const toasts = toastsOf(on)
+    const mocked = mock.clock(on)
+    await $.session.start({ cwd: '.', surface: 'terminal', isInteractive: true } as never)
+    const footer = await $.ui.mount(FOOTER)
+    await handOff($, footer, ['handoff-quick'])
+    while (loads === 0) await mocked.advance(100)
+    await mocked.advance(61_000)
+    wake()
+    await mocked.advance(3000)
+    expect(loads).toBe(1)
+    expect(toasts.join(' ')).toContain('handoff copied, not sent')
+    await footer.unmount()
+  })
+
+  test('a reload with no session start (an older Claude Code): the drawing tells the terminal, and an open dialog is waited for', async ($, on) => {
+    const { forked } = handoffEngine(on)
+    let state: unknown = { status: 'waiting', waitingFor: 'dialog open' }
+    on('session.info', () => ({ value: { state } }) as never)
+    const mocked = mock.clock(on)
+    toastsOf(on)
+    const band = await $.ui.mount({ plugin: 'effortless', surface: 'terminal', ...BAND })
+    app = $
+    await $.command.run({ command: 'effortless', args: 'handoff' })
+    await mocked.advance(4000)
+    expect(forked).toEqual([])
+    state = { status: 'idle' }
+    await mocked.advance(3000)
+    expect(forked).toHaveLength(1)
+    await band.unmount()
+  })
+
+  test('something begun while it was written, with a clipboard that refuses: what was written goes in the prompt box', async ($, on) => {
+    const { ran } = handoffEngine(on, [], {
+      fork: async () => {
+        await startTurn($, 't1', 'one more thing')
+        return { value: { isAnswered: true, text: 'Goal: quick.', usage: USAGE } }
+      },
+    })
+    on('ui.copy', () => ({ value: { isCopied: false } }) as never)
+    const filled: string[] = []
+    on('prompt.fill', (_$, e) => {
+      filled.push(String((e as { text?: string }).text))
+      return { isFilled: true } as never
+    })
+    const toasts = toastsOf(on)
+    const mocked = mock.clock(on)
+    await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
+    const footer = await $.ui.mount(FOOTER)
+    await handOff($, footer, ['handoff-quick'])
+    await mocked.advance(3000)
+    expect(ran).not.toContain('clear')
+    expect(filled.join(' ')).toContain('Goal: quick.')
+    expect(toasts.join(' ')).toContain('handoff not sent. Cut it from the prompt box into a new chat (something began while it was written')
+    await footer.unmount()
+  })
+
+  test('a clear that breaks off before anything was cleared: the handoff is copied, not lost', async ($, on) => {
+    const { ran } = handoffEngine(on)
+    on('state.set', { plugin: 'effortless', key: 'handoffStage' } as never, (async (_$: unknown, e: { value?: unknown }, next: (e: unknown) => unknown) => {
+      if (e.value === 'clearing') return { deny: 'not stored' }
+      return next(e)
+    }) as never)
+    const copied: string[] = []
+    on('ui.copy', (_$, e) => {
+      copied.push(e.text)
+      return { value: { isCopied: true } } as never
+    })
+    const toasts = toastsOf(on)
+    const mocked = mock.clock(on)
+    await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
+    const footer = await $.ui.mount(FOOTER)
+    await handOff($, footer, ['handoff-quick'])
+    await mocked.advance(5000)
+    expect(ran).not.toContain('clear')
+    expect(copied.join(' ')).toContain('Goal: quick.')
+    expect(toasts.join(' ')).toContain('handoff copied, not sent. Paste it into a new chat (handoff failed: ')
+    await footer.unmount()
+  })
+
+  for (const waitingFor of ['dialog open', 'goal proposal']) test(`a handoff asked for in the terminal under what waits on the person (${waitingFor}) is not begun until it is closed`, async ($, on) => {
+    const { forked } = handoffEngine(on)
+    let state: unknown = { status: 'waiting', waitingFor }
+    on('session.info', () => ({ value: { state } }) as never)
+    const toasts = toastsOf(on)
+    const mocked = mock.clock(on)
+    await $.session.start({ cwd: '.', surface: 'terminal', isInteractive: true } as never)
+    const footer = await $.ui.mount(FOOTER)
+    await handOff($, footer, ['handoff-quick'])
+    await mocked.advance(5000)
+    expect(forked).toEqual([])
+    expect(toasts.filter(t => t.includes('waits for the open dialog to be closed'))).toHaveLength(1)
+    state = { status: 'idle' }
+    await mocked.advance(2000)
+    expect(forked).toHaveLength(1)
+    await footer.unmount()
+  })
+
+  test('a fork that fails while a dialog is open in the terminal: no turn is sent till it is closed', async ($, on) => {
+    let state: unknown = { status: 'idle' }
+    const { forked, submitted } = handoffEngine(on, [], {
+      fork: () => {
+        if (forked.length === 1) state = { status: 'waiting', waitingFor: 'dialog open' }
+        return { value: { isAnswered: false, reason: 'api-error', error: 'x' } }
+      },
+    })
+    on('session.info', () => ({ value: { state } }) as never)
+    toastsOf(on)
+    const mocked = mock.clock(on)
+    await $.session.start({ cwd: '.', surface: 'terminal', isInteractive: true } as never)
+    const footer = await $.ui.mount(FOOTER)
+    await handOff($, footer, ['handoff-quick'])
+    await mocked.advance(5000)
+    expect(forked).toHaveLength(1)
+    expect(submitted).toEqual([])
+    state = { status: 'idle' }
+    await mocked.advance(3000)
+    expect(submitted).toHaveLength(1)
+    await footer.unmount()
+  })
 
   test('a chat whose id cannot be read starts no handoff and says so', async ($, on) => {
     const { forked, ran } = handoffEngine(on, [], { chat: () => '' })
@@ -3869,9 +4343,13 @@ describe('handoff', () => {
       return { value: { isAnswered: true, text: 'Goal: fork it. Next: ship.', usage: USAGE } } as never
     })
     const ran: string[] = []
-    on('command.run', (_$, e) => {
+    on('session.end', (_$, e) => ({ sessionId: e.sessionId }) as never)
+    on('command.run', async (_$, e) => {
       ran.push(e.command)
-      if (e.command === 'clear') chatId = 'chat-cleared'
+      if (e.command === 'clear') {
+        await asApp.clear($, chatId)
+        chatId = 'chat-cleared'
+      }
       return { text: 'ok' }
     })
     const submitted: string[] = []
@@ -3905,9 +4383,13 @@ describe('handoff', () => {
     on('session.start', (_$, e) => ({ cwd: e.cwd }) as never)
     on('command.register', () => ({ value: undefined }) as never)
     const ran: string[] = []
-    on('command.run', (_$, e) => {
+    on('session.end', (_$, e) => ({ sessionId: e.sessionId }) as never)
+    on('command.run', async (_$, e) => {
       ran.push(e.command)
-      if (e.command === 'clear') chatId = 'chat-cleared'
+      if (e.command === 'clear') {
+        await asApp.clear($, chatId)
+        chatId = 'chat-cleared'
+      }
       return { text: 'ok' }
     })
     const submitted: string[] = []
@@ -3966,6 +4448,7 @@ describe('handoff', () => {
     const footer = await $.ui.mount(FOOTER)
     await handOff($, footer, ['handoff-quick'])
     await mocked.advance(5000)
+    await asApp.clear($, 'chat-a')
     chat.id = 'chat-cleared'
     release()
     await mocked.advance(2500)
@@ -4014,7 +4497,7 @@ describe('handoff', () => {
     await mocked.advance(2500)
     expect(ran).toContain('clear')
     expect(copied.join('')).toContain('Goal: quick.')
-    expect(toasts.join(' ')).toContain('so the handoff is copied')
+    expect(toasts.join(' ')).toContain('handoff copied. Paste it to go on')
     expect(toasts.join(' ')).not.toContain('in the prompt box')
     await footer.unmount()
   })
@@ -4291,11 +4774,14 @@ describe('swamp band and setup entry', () => {
     engine(on)
     const mocked = mock.clock(on)
     let release = () => {}
-    on('command.run', (_$, e) => {
+    on('session.compact', () => ({ messages: [{ role: 'user', text: 'The summary.', toolUses: [] }] }) as never)
+    on('command.run', async (_$, e) => {
       if (e.command !== 'compact') return { text: 'ok' }
-      return new Promise(resolve => {
-        release = () => resolve({ text: 'ok' })
-      }) as never
+      await new Promise<void>(resolve => {
+        release = resolve
+      })
+      await asApp.compact($)
+      return {} as never
     })
     on('session.usage', () => ({ value: { context: { tokens: 200_000, window: 250_000, percent: 80 } } }) as never)
     on('turn.complete', (_$, e) => ({ text: e.answer }))
@@ -6467,7 +6953,7 @@ describe('updates', () => {
   const DESK = { options: { layout: 'default' } } as never
   /** A session with `installed` on disk and `latest` on main; records what the mod runs. */
   type OtherInstall = { scope: string; projectPath?: string; installPath: string; version: string }
-  function world(on: On, v: { installed: string; latest: string; fails?: string; git?: string; noRepo?: boolean; installPath?: string; noCli?: (bin: string) => boolean; env?: Record<string, string>; webDown?: boolean; noMarketplaceCopy?: boolean; installsTo?: string; installedList?: string; marketplaceFails?: boolean; others?: OtherInstall[]; othersFirst?: boolean; mineAt?: string; root?: string; showMissing?: boolean; brokenAfterUpdate?: boolean; fetchFails?: string; stored?: Record<string, unknown> }) {
+  function world(on: On, v: { installed: string; latest: string; fails?: string; git?: string; noRepo?: boolean; installPath?: string; noCli?: (bin: string) => boolean; env?: Record<string, string>; webDown?: boolean; noMarketplaceCopy?: boolean; installsTo?: string; installedList?: string; marketplaceFails?: boolean; others?: OtherInstall[]; othersFirst?: boolean; mineAt?: string; root?: string; showMissing?: boolean; brokenAfterUpdate?: boolean; fetchFails?: string; stored?: Record<string, unknown>; noReload?: boolean }) {
     engine(on, v.env, undefined, [], v.stored, true)
     const clock = mock.clock(on)
     on('session.start', (_$, e) => ({ cwd: e.cwd }) as never)
@@ -6553,6 +7039,7 @@ describe('updates', () => {
     on('command.run', (_$, e) => {
       commands.push(`/${e.command}`)
       if (e.args) commandArgs.push(`/${e.command} ${e.args}`)
+      if (v.noReload && e.command === 'reload-plugins') throw new Error('no such command here')
       return { text: 'ok' }
     })
     const copied: string[] = []
@@ -7381,6 +7868,20 @@ describe('updates', () => {
     await ui.unmount()
   })
 
+  test('Update whose reload loaded nothing says to open a new chat', DESK, async ($, on) => {
+    const w = world(on, { installed: '1.0.0', latest: '1.0.1' })
+    await start($)
+    await settle()
+    const ui = await $.ui.mount({ plugin: 'effortless', surface: 'desktop', ...BAND })
+    await pastSetup(ui)
+    await ui.press({ key: 'update-go' })
+    await settle()
+    expect(await drawn(ui)).toContain('Loads as soon as Claude is idle')
+    await w.clock.advance(17_000)
+    expect(await drawn(ui)).toContain('Open a new chat to load it')
+    await ui.unmount()
+  })
+
   test('Settings shows no Star link anywhere; it belongs on the Updated card only', DESK, async ($, on) => {
     world(on, { installed: '1.0.1', latest: '1.0.1' })
     await start($)
@@ -7469,6 +7970,30 @@ describe('updates', () => {
     await ui.unmount()
     return toasts
   }
+
+  test('Uninstall whose reload did nothing says the chat still runs effortless', DESK, async ($, on) => {
+    const w = world(on, { installed: '1.0.1', latest: '1.0.1' })
+    const toasts = await pressUninstall($, on, w)
+    // The mock answers /reload-plugins and reloads nothing, as another mod's hook would. A real reload takes the timer away.
+    expect(w.commands).toContain('/reload-plugins')
+    expect(toasts.join('\n')).toContain('effortless is uninstalled. Thanks')
+    await w.clock.advance(6_000)
+    expect(toasts.join('\n')).toContain('still runs in this chat')
+  })
+
+  test('Uninstall whose reload is refused, with a draft in the box: the draft stays and the chat is said to go on', DESK, async ($, on) => {
+    const w = world(on, { installed: '1.0.1', latest: '1.0.1', noReload: true })
+    const filled: unknown[] = []
+    on('prompt.read', () => ({ value: { text: 'my draft', cursor: 8 } }) as never)
+    on('prompt.fill', (_$, e) => {
+      filled.push(e)
+      return { isFilled: true } as never
+    })
+    const toasts = await pressUninstall($, on, w)
+    await w.clock.advance(6_000)
+    expect(filled).toEqual([])
+    expect(toasts.join('\n')).toContain('still runs in this chat')
+  })
 
   test("Uninstall of this project's local install names its scope and runs in the project", DESK, async ($, on) => {
     const w = world(on, { installed: '1.0.1', latest: '1.0.1', root: '/work/mine', others: [{ scope: 'local', projectPath: '/work/mine', installPath: '<root>', version: '1.0.1' }] })

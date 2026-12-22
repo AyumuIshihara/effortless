@@ -1270,15 +1270,47 @@ async function typeCommand($: EngineInterface, text: string): Promise<boolean> {
   }
 }
 
+/** What a command that seems not to have run answered, for a toast: the first line of its text, else that nothing shows
+ * it ran. */
+function commandSaid(result: { text?: string } | undefined, command: string): string {
+  const line = (result?.text ?? '').trim().split('\n')[0]?.trim() ?? ''
+  return line === '' ? `nothing shows that ${command} ran` : line.slice(0, 120)
+}
+
 /** What /model is given for a model: its alias, or the full id for Mythos, which Claude Code has no alias for. */
 export function modelArg(model: ModelKey): string {
   return model === 'mythos' ? (MODELS.find(m => m.key === model)?.id ?? model) : model
 }
 
+// The model the app last said it switched to (PostModelSwitch): heard before /model returns, where the session's own
+// answer can still be the old one for a moment.
+let switchedTo = ''
+// What switched it: 'command' for a /model, else a resumed chat's own model, an automatic change, a picker.
+let switchedBy: string | undefined
+
+/** Whether the session runs that model now. /model that returns is no proof: another mod's hook can answer it without
+ * running it, and the app's own answer to a model it refuses is a text too. An id that names no family (a custom one)
+ * is taken for it when it is not the one from `before`; one that cannot be read tells nothing and is let pass. */
+async function runsModel($: EngineInterface, model: ModelKey, before: string): Promise<boolean> {
+  const isIt = (id: string) => id === '' || (keyOf(id) ? keyOf(id) === model : id !== before)
+  // The app's own word for a switch: an alias may be set to a model of another family.
+  if (switchedBy === 'command' || (switchedTo !== '' && isIt(switchedTo))) return true
+  if (isIt(await $.session.model().catch(() => ''))) return true
+  await $.clock.sleep(300)
+  return isIt(await $.session.model().catch(() => ''))
+}
+
 /** A model change reloads the context, so it only happens when the person says yes. */
 async function switchModel($: EngineInterface, model: ModelKey) {
   try {
-    await $.command.run({ command: 'model', args: modelArg(model) })
+    const before = await $.session.model().catch(() => '')
+    switchedTo = ''
+    switchedBy = undefined
+    const said = await $.command.run({ command: 'model', args: modelArg(model) })
+    if (!(await runsModel($, model, before))) {
+      $.ui.toast(`effortless: the model was not switched (${commandSaid(said, '/model')})`)
+      return
+    }
     declined = null
     await update($, suggestion, () => null)
     const current = await read($, pick)
@@ -1877,6 +1909,19 @@ async function cacheTouched($: EngineInterface, usage: unknown) {
   await showCache($)
 }
 
+// The main chat's compactions whose summary passed this mod's own session.compact hook.
+let compactsHeard = 0
+// The chat Compact was pressed in while its /compact waits its turn or runs, else ''.
+let compactAskedIn = ''
+let compactTurnedDown = false
+
+/** Whether the app has counted this chat's context: not before its first reply, nor right after a compaction. Undefined
+ * when it cannot be read. */
+async function contextCounted($: EngineInterface): Promise<boolean | undefined> {
+  const context = (await $.session.usage().catch(() => undefined))?.context
+  return context && context.tokens !== undefined
+}
+
 /**
  * Compacts the conversation from the footer once the cache has gone cold: the next message would write the whole
  * context to the cache again, so a summary makes it small first. The countdown hides until the next response.
@@ -1897,7 +1942,19 @@ async function compactCold($: EngineInterface, note = '') {
     // The app's own /compact, run as if typed: nothing lands in the prompt box, nothing to send. It waits for the
     // session to be idle, where a direct $.session.compact() is refused whenever the app counts a turn as running.
     // A note goes after /compact as the app's own instructions for the summary.
-    await $.command.run({ command: 'compact', args: note.trim() })
+    const heard = compactsHeard
+    const wasCounted = await contextCounted($)
+    // Queued behind an answer, it waits under an open /resume list too and then ran in the chat picked there (seen on
+    // 2.1.354): the session.compact hook turns it down in any chat but this one.
+    compactTurnedDown = false
+    compactAskedIn = await $.session.id().catch(() => '')
+    const said = await $.command.run({ command: 'compact', args: note.trim() })
+    // Returning is no proof: another mod's hook can answer /compact without running it, a hook can turn the compaction
+    // down ("Not compacted"), and the app refuses a chat too short, all with a text. It happened when its summary was
+    // heard, or when the app counts the context afresh.
+    const isRefused = compactTurnedDown || /^not compacted/i.test((said?.text ?? '').trim())
+    const isAfresh = async () => wasCounted === true && (await contextCounted($)) === false
+    if (isRefused || (compactsHeard === heard && !(await isAfresh()))) throw new Error(commandSaid(said, '/compact'))
     cacheExpires = 0
     cacheFromResponse = false
     cacheGen++
@@ -1907,8 +1964,9 @@ async function compactCold($: EngineInterface, note = '') {
   } catch (error) {
     const why = error instanceof Error ? error.message : String(error)
     void proof($, `compact failed: ${why}`)
-    $.ui.toast(`effortless: compact failed: ${why.slice(0, 140)}`)
+    $.ui.toast(`effortless: compact failed: ${toastWhy(why)}`)
   } finally {
+    compactAskedIn = ''
     await update($, isCompacting, () => false)
     // Complete, or gone when it failed (the toast says why).
     if (compacted) {
@@ -2005,8 +2063,8 @@ let handoffText: string | undefined
 let handoffFull = false
 // What follows this handoff once it is written (HandoffAfter).
 let handoffThen: HandoffAfter = 'continue'
-// What the handoff was last said to wait for (the answer, or subagents): each said once per wait.
-let handoffWaitSaid: '' | 'turn' | 'agents' = ''
+// What the handoff was last said to wait for (the answer, an open dialog, or subagents): each said once per wait.
+let handoffWaitSaid: '' | 'turn' | 'dialog' | 'agents' = ''
 // Which handoff this is: a start or a call-off moves it on. Whatever was begun for one handoff checks it after each
 // wait, and drops its result once it has moved on, so a call-off never waits on a step that does not return.
 let handoffGen = 0
@@ -2018,8 +2076,15 @@ let handoffGoAsked: number | undefined
 // The chat the handoff was asked in (its session id): a /clear, /resume or /branch keeps this module and its state but
 // moves to another chat, which must not be cleared for it. '' when it could not be read: then nothing is cleared.
 let handoffChat = ''
-// Whether the end of that chat by a /clear was heard since the handoff's own /clear was asked for.
+// Ends of chats heard since the handoff went on to its clear: that chat's own by a clear (what the handoff asked
+// for), any other (the person opened another chat meanwhile), and whether such another chat was cleared.
 let handoffClearHeard = false
+let handoffChatLeft = false
+let handoffOtherCleared = false
+// The surface this session began on. Only a terminal's own session can swap its chat at once ($.session.load).
+let chatSurface: string | null | undefined
+// How long a clear in the terminal waits for an open dialog (the /resume list) to be closed.
+const HANDOFF_CLEAR_WAIT_MS = 60_000
 // The person's skill that writes a Full handoff, as set when it was asked for: the fresh chat is told to read what
 // that skill saved, even if the setting changes while the handoff waits.
 let handoffSkillUsed = ''
@@ -2119,16 +2184,17 @@ async function lastHandoffChoice($: EngineInterface): Promise<HandoffChoice> {
 }
 
 // From its last look on, the handoff goes on: /clear queued with the engine cannot be taken back, nor a copy made.
-const CLEARING_SAID = 'The handoff is going on now (the chat is cleared once Claude is idle, or the handoff is copied), so it can no longer be called off.'
+const CLEARING_SAID = 'The handoff is going on now (the chat is cleared once Claude is idle and no dialog is open, or the handoff is copied), so it can no longer be called off.'
 
 /** Calls off a handoff not being cleared yet: waiting, being written, or written. A turn of its own still running
- * answers on, and its answer is not taken. */
-async function callOffHandoff($: EngineInterface, why = 'called off'): Promise<boolean> {
+ * answers on, and its answer is not taken. `kept`: where what was written went (keptWhere). */
+async function callOffHandoff($: EngineInterface, why = 'called off', kept?: string): Promise<boolean> {
   if (handoffPhase === 'idle' || handoffPhase === 'clearing') return false
   resetHandoff()
   await update($, handoffStage, () => null)
   await update($, handoffCard, () => null)
-  $.ui.toast(`effortless: handoff ${why}`)
+  if (kept) $.ui.toast(`effortless: ${kept} (${why})`, WHERE_TOAST)
+  else $.ui.toast(`effortless: handoff ${why}`)
   $.ui.invalidate('ui.render')
   return true
 }
@@ -2307,8 +2373,9 @@ async function writeHandoff($: EngineInterface, gen: number) {
       if (gen === handoffGen) {
         // Written already: kept on the clipboard rather than thrown away. Not an auto handoff's: nobody asked for it,
         // and the clipboard may hold what the person copied.
-        const copied = text !== undefined && handoffAuto === undefined ? await $.ui.copy({ text: handoffMessage(text, handoffThen) }).catch(() => ({ isCopied: false as const })) : { isCopied: false }
-        await callOffHandoff($, copied.isCopied ? `${calledOff}. What was written is copied` : calledOff)
+        const kept = text !== undefined && handoffAuto === undefined ? keptWhere(await copyHandoff($, handoffMessage(text, handoffThen))) : undefined
+        if (gen !== handoffGen) return
+        await callOffHandoff($, kept ? 'something began while it was written, so nothing was cleared' : calledOff, kept)
       }
       return
     }
@@ -2348,6 +2415,13 @@ async function writeHandoff($: EngineInterface, gen: number) {
       await callOffHandoff($, `called off: the fork wrote no handoff${outcome ? ` (${outcome})` : ''}`)
       return
     }
+    // A dialog opened while the fork ran: a prompt sent now would be held back behind it and could run in the chat picked
+    // there. Asked for afresh, so it waits for the dialog to be closed.
+    if (await dialogOpen($)) {
+      if (gen === handoffGen) handoffPhase = 'queued'
+      return
+    }
+    if (gen !== handoffGen) return
     // Nothing to fork (no reply yet) or the fork failed: write it as a turn, as before, and say why.
     if (!outcome.startsWith('nothing-to-fork')) $.ui.toast(`effortless: the fork wrote no handoff (${outcome}); writing it as a turn`)
     await sendHandoffTurn($, gen, HANDOFF_PROMPT)
@@ -2356,7 +2430,7 @@ async function writeHandoff($: EngineInterface, gen: number) {
     resetHandoff()
     await update($, handoffStage, () => null)
     await update($, handoffCard, () => null)
-    $.ui.toast(`effortless: handoff failed: ${(error instanceof Error ? error.message : String(error)).slice(0, 140)}`)
+    $.ui.toast(`effortless: handoff failed: ${toastWhy(error instanceof Error ? error.message : String(error))}`)
   }
 }
 
@@ -2364,8 +2438,21 @@ function turnRunsOrWaits(): boolean {
   return openTurnsLive() > 0 || turnBusy()
 }
 
-/** Whether the handoff waits for now, before it is begun and again before the chat is cleared: for a turn to end (its
- * answer is not the handoff, and a clear would cut it off), and, if it clears the chat, for the subagents at work, so
+/** Whether the terminal waits on the person: a dialog open, such as the /resume list, or a request for a permission or
+ * an answer. False where that cannot be told. */
+async function dialogOpen($: EngineInterface): Promise<boolean> {
+  if (chatSurface !== 'terminal') return false
+  try {
+    return (await $.session.info()).state?.status === 'waiting'
+  } catch {
+    // Refused, or a Claude Code without it.
+    return false
+  }
+}
+
+/** Whether the handoff waits for now, before it is begun: for a turn to end (its
+ * answer is not the handoff, and a clear would cut it off), for an open dialog (a prompt or skill sent under the /resume
+ * list is held back and would run in the chat picked there), and, if it clears the chat, for the subagents at work, so
  * they have a chat to report to. */
 async function handoffMustWait($: EngineInterface): Promise<boolean> {
   const callOff = 'Press Handoff again, or run /effortless handoff off, to call it off.'
@@ -2374,6 +2461,13 @@ async function handoffMustWait($: EngineInterface): Promise<boolean> {
     if (handoffWaitSaid !== 'turn') {
       handoffWaitSaid = 'turn'
       $.ui.toast(`effortless: the handoff waits for the answer to end. ${callOff}`)
+    }
+    return true
+  }
+  if (await dialogOpen($)) {
+    if (handoffWaitSaid !== 'dialog') {
+      handoffWaitSaid = 'dialog'
+      $.ui.toast(`effortless: the handoff waits for the open dialog to be closed. ${callOff}`)
     }
     return true
   }
@@ -2419,7 +2513,7 @@ export async function finishHandoff($: EngineInterface) {
     if (handoffAuto !== undefined) {
       const live = await checkAgentsLive($)
       if (gen !== handoffGen) return
-      const held = live > 0 || agentsUnread || turnRunsOrWaits() || chatMoves !== handoffAutoMoves || !(await sameChat($)) || (await barsOpen($)) || (await boxHolds($))
+      const held = live > 0 || agentsUnread || turnRunsOrWaits() || chatMoves !== handoffAutoMoves || !(await sameChat($)) || (await barsOpen($)) || (await dialogOpen($)) || (await boxHolds($))
       if (gen !== handoffGen) return
       if (held) {
         await callOffHandoff($, 'called off: something began after the auto handoff was shown')
@@ -2530,6 +2624,7 @@ async function autoHeld($: EngineInterface): Promise<string> {
   if (handoffPhase !== 'idle' || turnRunsOrWaits() || agentsLive > 0) return 'busy'
   if (agentsUnread) return 'subagents unread'
   if ((await read($, handoffStage)) !== null || (await barsOpen($))) return 'bar'
+  if (await dialogOpen($)) return 'dialog'
   if (await boxHolds($)) return 'draft'
   return ''
 }
@@ -2679,11 +2774,20 @@ function goReadyHandoff($: EngineInterface): string {
 async function keepHandoff($: EngineInterface, message: string, why: string, isUnsure = false) {
   const filled = await $.prompt.fill({ text: message, mode: 'append' }).catch(() => ({ isFilled: false }))
   if (filled.isFilled) {
-    $.ui.toast(`effortless: ${why}, so the handoff is in the prompt box. ${isUnsure ? 'Press Enter only if this chat is empty; else cut it and paste it into a new chat.' : 'Press Enter to go on.'}`)
+    $.ui.toast(`effortless: handoff put in the prompt box. ${isUnsure ? 'Press Enter only if this chat is empty, else cut it' : 'Press Enter to go on'} (${toastWhy(why)})`, WHERE_TOAST)
     return
   }
   const copied = await $.ui.copy({ text: message }).catch(() => ({ isCopied: false as const }))
-  $.ui.toast(copied.isCopied ? `effortless: ${why}, so the handoff is copied. Paste it to go on.` : `effortless: ${why}, and neither the prompt box nor the clipboard took the handoff`)
+  $.ui.toast(copied.isCopied ? `effortless: handoff copied. Paste it to go on (${toastWhy(why)})` : `effortless: handoff lost: neither the prompt box nor the clipboard took it (${toastWhy(why)})`, WHERE_TOAST)
+}
+
+// A toast that says where a handoff went is the only word of it: up longer than the app's 4 seconds.
+const WHERE_TOAST = { timeoutMs: 15_000 }
+
+/** A reason at the end of a toast, without the app's own "HooksError: effortless: $.session.load: " before it. A terminal
+ * cuts a toast at its width, so where the handoff went comes first and the reason last. */
+function toastWhy(why: string): string {
+  return why.replace(/^(?:HooksError: )?(?:effortless: )?\$\.[\w.]+: /, '').slice(0, 140)
 }
 
 /** Keeps a handoff whose chat stays, to paste into another: on the clipboard, else in the prompt box, to cut from
@@ -2691,8 +2795,76 @@ async function keepHandoff($: EngineInterface, message: string, why: string, isU
 async function copyHandoff($: EngineInterface, message: string): Promise<'copied' | 'box' | 'lost'> {
   const copied = await $.ui.copy({ text: message }).catch(() => ({ isCopied: false as const }))
   if (copied.isCopied) return 'copied'
+  // The prompt box takes nothing under an open dialog.
+  for (let waited = 0; waited < HANDOFF_CLEAR_WAIT_MS && (await dialogOpen($)); waited += 1000) await $.clock.sleep(1000).catch(() => undefined)
   const filled = await $.prompt.fill({ text: message, mode: 'append' }).catch(() => ({ isFilled: false }))
   return filled.isFilled ? 'box' : 'lost'
+}
+
+/** Where a handoff whose chat stays went (copyHandoff), as the start of a toast. */
+function keptWhere(kept: 'copied' | 'box' | 'lost'): string {
+  return {
+    copied: 'handoff copied, not sent. Paste it into a new chat',
+    box: 'handoff not sent. Cut it from the prompt box into a new chat',
+    lost: 'handoff lost: neither the clipboard nor the prompt box took it',
+  }[kept]
+}
+
+/** Clears the chat for the handoff: undefined once it ran, else why not.
+ * In a terminal $.session.load swaps the chat at once or refuses with nothing changed (under a turn, an open dialog, a
+ * hook's veto), so nothing is left queued to clear a chat the person moves to. Refused under an open dialog, it is tried
+ * again each second for HANDOFF_CLEAR_WAIT_MS, as long as this is still the chat and nothing began. Elsewhere, on a
+ * Claude Code without it, and in a terminal joined to a chat on another machine (which it refuses), /clear: it waits its
+ * turn, and another mod's hook can answer it without running it. `isRefused`: by $.session.load. */
+async function clearForHandoff($: EngineInterface, moves: number): Promise<{ why?: string; isRefused?: true }> {
+  const asCommand = () =>
+    $.command.run({ command: 'clear', args: '' }).then(
+      () => ({}),
+      (error: unknown) => ({ why: error instanceof Error ? error.message : String(error) }),
+    )
+  const isRemote = async () => {
+    try {
+      return (await $.session.info()).isWorkspaceRemote === true
+    } catch {
+      return false
+    }
+  }
+  if (chatSurface !== 'terminal') return asCommand()
+  // Refusals in a row with no dialog open.
+  let refusedIdle = 0
+  const clock = () => $.clock.now().catch(() => Date.now())
+  const startedAt = await clock()
+  let waited = 0
+  for (let tries = 0; ; tries++) {
+    let why: string
+    try {
+      const swapped = await $.session.load({ messages: [] })
+      if (swapped?.skip !== undefined) return { why: swapped.skip, isRefused: true }
+      // The app's own answer: cleared, whether or not the old chat's end was heard.
+      handoffClearHeard = true
+      return {}
+    } catch (error) {
+      const isMissing = error instanceof TypeError
+      // Not queued under an open dialog, where it would wait and then clear the chat picked there.
+      if ((isMissing || (await isRemote())) && !(await dialogOpen($))) return asCommand()
+      why = isMissing ? 'a dialog stayed open' : error instanceof Error ? error.message : String(error)
+    }
+    // Any other refusal is not waited out, but for one more try: the dialog may have been closed right after it.
+    const isOpen = await dialogOpen($)
+    refusedIdle = isOpen ? 0 : refusedIdle + 1
+    if (handoffClearHeard || waited >= HANDOFF_CLEAR_WAIT_MS || refusedIdle > 1) return { why, isRefused: true }
+    if (isOpen && tries === 0 && !handoffChatLeft) $.ui.toast('effortless: the handoff is written. The chat is cleared once the open dialog is closed.')
+    await $.clock.sleep(1000)
+    // Nothing was cleared, so whatever chat this is now is not the handoff's to go into.
+    if (!(await sameChat($)) || handoffChatLeft) {
+      handoffChatLeft = true
+      return { why, isRefused: true }
+    }
+    if (chatMoves !== moves || turnRunsOrWaits()) return { why: 'something began before it', isRefused: true }
+    // By the clock: a computer that slept meanwhile has kept the person waiting too long for a clear.
+    waited = (await clock()) - startedAt
+    if (waited > HANDOFF_CLEAR_WAIT_MS) return { why, isRefused: true }
+  }
 }
 
 /** Clears the chat and puts the written handoff into it, or copies it. Called off, rather than clearing, if anything
@@ -2702,6 +2874,10 @@ async function deliverHandoff($: EngineInterface, gen: number, moves: number) {
   const text = handoffText ?? ''
   const skill = handoffFull ? handoffSkillUsed || undefined : undefined
   handoffPhase = 'clearing'
+  // From here on the end of a chat is noted rather than calling the handoff off (session.end).
+  handoffClearHeard = false
+  handoffChatLeft = false
+  handoffOtherCleared = false
   let cleared = false
   let isUnsure = false
   const message = handoffMessage(text, handoffThen === 'copy' ? 'continue' : handoffThen, skill, handoffAutoWritten)
@@ -2712,60 +2888,42 @@ async function deliverHandoff($: EngineInterface, gen: number, moves: number) {
       const kept = await copyHandoff($, message)
       // Under the reply already there, so the next reply takes it away.
       await setHandoffCard($, 'copied', handoffFull, true).catch(() => undefined)
-      $.ui.toast(
-        kept === 'copied'
-          ? 'effortless: handoff copied. Paste it into a new chat.'
-          : kept === 'box'
-            ? 'effortless: the clipboard refused, so the handoff is in the prompt box'
-            : 'effortless: neither the clipboard nor the prompt box took the handoff',
-      )
+      $.ui.toast(kept === 'copied' ? 'effortless: handoff copied. Paste it into a new chat.' : `effortless: ${keptWhere(kept)}`, WHERE_TOAST)
       return
     }
     await update($, handoffStage, () => 'clearing')
-    // The last look before /clear is queued: the same handoff, the same chat, and nothing begun meanwhile.
-    const here = await sameChat($)
+    // The last look before the clear: the same handoff, the same chat, and nothing begun meanwhile.
+    const here = (await sameChat($)) && !handoffClearHeard && !handoffChatLeft
     if (gen !== handoffGen || !here || chatMoves !== moves || turnRunsOrWaits()) {
       if (gen === handoffGen) {
         // Written already (a turn's, read by the person, or a fork's): kept on the clipboard rather than thrown away.
-        const kept = {
-          copied: ' The handoff is copied.',
-          box: ' The handoff is in the prompt box: cut it and paste it into a new chat.',
-          lost: ' Neither the clipboard nor the prompt box took the handoff.',
-        }[await copyHandoff($, message)]
-        $.ui.toast(
-          (here
-            ? 'effortless: handoff called off: something began just before the chat was cleared, so nothing was cleared.'
-            : 'effortless: handoff called off: this is not the chat it was written in, so nothing was cleared.') + kept,
-        )
+        const kept = keptWhere(await copyHandoff($, message))
+        $.ui.toast(`effortless: ${kept} (nothing was cleared: ${here ? 'something began just before it' : 'this is not the chat it was written in'})`, WHERE_TOAST)
       }
       await update($, handoffCard, () => null)
       return
     }
-    handoffClearHeard = false
     const turnsSeen = turnsBegun
     const endsSeen = turnsEnded
-    const ran = await $.command.run({ command: 'clear', args: '' }).then(
-      () => undefined,
-      (error: unknown) => (error instanceof Error ? error.message : String(error)),
-    )
-    // Cleared when the old chat's end by a /clear was heard, or the chat has a new session id: both come before /clear
-    // returns (seen on 2.1.354). Neither, and it was not cleared: refused (a Stop, a host's limit), or answered by
-    // another mod's hook without running. The handoff is then not sent, and goes in this chat's prompt box, where Enter
-    // would send it into the old chat, only where the clipboard refuses it.
+    const { why: ran, isRefused } = await clearForHandoff($, moves)
+    // Cleared when the old chat's end by a clear was heard, which comes before the clear returns (seen on 2.1.354).
     const nowIn = await $.session.id().catch(() => '')
-    if (!handoffClearHeard && nowIn === handoffChat) {
+    const notSent = async (why: string) => {
       await update($, handoffCard, () => null).catch(() => undefined)
-      const kept = {
-        copied: 'so the handoff is copied. Paste it into a new chat.',
-        box: 'so the handoff is in the prompt box: cut it and paste it into a new chat.',
-        lost: 'and neither the clipboard nor the prompt box took the handoff',
-      }[await copyHandoff($, message)]
-      $.ui.toast(`effortless: the chat was not cleared (${(ran ?? '/clear returned, but this is still the same chat').slice(0, 80)}), ${kept}`)
-      return
+      $.ui.toast(`effortless: ${keptWhere(await copyHandoff($, message))} (${toastWhy(why)})`, WHERE_TOAST)
     }
+    // The person opened another chat before the clear (or right after it): nothing is sent into that one.
+    const left = () =>
+      notSent(nowIn === '' ? 'this may no longer be the chat it was written in' : `another chat was opened first${handoffOtherCleared ? ' and then cleared; /resume opens it again' : ''}`)
+    if (handoffChatLeft || (isRefused && !handoffClearHeard && nowIn !== handoffChat)) return await left()
+    // Not cleared: refused (a Stop, a host's limit, a hook's veto), or answered by another mod's hook without running. The
+    // handoff is then not sent, and goes in this chat's prompt box, where Enter would send it into the old chat, only
+    // where the clipboard refuses it.
+    if (!handoffClearHeard && nowIn === handoffChat) return await notSent(`the chat was not cleared: ${toastWhy(ran ?? '/clear returned, but this is still the same chat')}`)
     // It may be cleared: from here on the handoff is kept where it can be.
     cleared = true
-    isUnsure = !handoffClearHeard && !nowIn
+    // Another id (or none read) with no end heard: this may be a chat the person opened, so it is not sent into.
+    isUnsure = !handoffClearHeard
     if (ran !== undefined) throw new Error(ran)
     // /clear waits for the session to be idle: a turn that ran or ended before it (a message on its way at the last
     // look, a turn whose start went unheard) is not in the handoff. It is not carried on from by itself: the person
@@ -2778,6 +2936,10 @@ async function deliverHandoff($: EngineInterface, gen: number, moves: number) {
     }
     // Under the first reply of the cleared chat, gone with the one after it. Its failure must not lose the handoff.
     await setHandoffCard($, 'done', handoffFull).catch(() => undefined)
+    // A prompt sent under a dialog opened since (the /resume list) would be held back and run in the chat picked there.
+    const isUnderDialog = await dialogOpen($)
+    if (handoffChatLeft) return await notSent('the chat was cleared, and another was then opened')
+    if (isUnderDialog) return await notSent('the chat was cleared, and a dialog was then opened')
     const entered = await $.prompt.submit({ text: message }).catch((error: unknown) => ({ drop: error instanceof Error ? error.message : String(error) }))
     if ('drop' in entered && entered.drop !== undefined) {
       // The chat is cleared already: the handoff must not be lost.
@@ -2786,10 +2948,11 @@ async function deliverHandoff($: EngineInterface, gen: number, moves: number) {
     }
   } catch (error) {
     await update($, handoffCard, () => null).catch(() => undefined)
-    const said = `handoff failed: ${(error instanceof Error ? error.message : String(error)).slice(0, 140)}`
+    const said = `handoff failed: ${toastWhy(error instanceof Error ? error.message : String(error))}`
     // Past the clear (or its attempt) the chat may be gone: the handoff is kept where it can be.
     if (cleared) await keepHandoff($, message, said, isUnsure)
-    else $.ui.toast(`effortless: ${said}`)
+    // Before it, the chat stays: copied, as wherever nothing was cleared.
+    else $.ui.toast(`effortless: ${keptWhere(await copyHandoff($, message))} (${toastWhy(said)})`, WHERE_TOAST)
   } finally {
     if (gen === handoffGen) {
       resetHandoff()
@@ -3613,7 +3776,7 @@ async function writeRenderLog($: EngineInterface) {
   renderLogWriting = true
   try {
     if (!(await proofPath($))) return
-    // A reload with no session start leaves the chat unknown: ask once; without it there is no file to name.
+    // A reload with no session start (an older Claude Code) leaves the chat unknown: ask once; without it there is no file to name.
     const session = await knownSession($)
     if (!session) return
     const dir = await renderLogDir($)
@@ -3973,7 +4136,9 @@ function uninstallButton($: EngineInterface, els: ReturnType<EngineInterface['ui
     }
     $.ui.toast('effortless is uninstalled. Thanks for trying it.')
     const reloaded = await $.command.run({ command: 'reload-plugins', args: RELOAD_ARGS } as never).then(() => true, () => false)
-    if (!reloaded) await typeCommand($, `/reload-plugins ${RELOAD_ARGS}`)
+    // A reload that ran takes this code away and its timers with it (seen on 2.1.354). Still here some seconds later, it
+    // did not run (the app has none in this session, another mod's hook answered it), or another install is loaded.
+    if (reloaded || !(await typeCommand($, `/reload-plugins ${RELOAD_ARGS}`))) uninstalledTicks = UNINSTALL_GONE_TICKS
   }
   const label = uninstalling ? 'Uninstalling…' : armed ? 'Press again to uninstall' : 'Uninstall'
   if (!Svg) return <Button key="settings-uninstall" plain dimColor={!armed} label={label} onPress={press} />
@@ -4175,7 +4340,7 @@ async function latestAvailable($: EngineInterface): Promise<{ latest?: { version
   const fresh = via === 'web' || (via === 'marketplace' && refreshed)
   return { latest: best, how: `${git.why}; ${web}; marketplace ${local?.version ?? 'unreadable'}${refreshed ? '' : ' (not refreshed)'}`, via, fresh }
 }
-/** The session's timers. A reload starts the module over, maybe with no session start (the countdown froze on "Cold"),
+/** The session's timers. A reload starts the module over, on an older Claude Code with no session start (the countdown froze on "Cold"),
  * so the band's first draw starts them too. A session start always starts them: a timer started inside a request may
  * end with it. */
 let timersFrom: 'start' | 'draw' | null = null
@@ -4216,12 +4381,15 @@ function startTimers($: EngineInterface, from: 'start' | 'draw') {
     void writeTimingLog($).catch(() => undefined)
     // A submission's wait for its turn (see sentAt) ends: the bands it held are drawn again.
     if (sentClockAt !== undefined && sentTicksLeft > 0 && --sentTicksLeft === 0) $.ui.invalidate('ui.render')
+    if (updateLoadTicks > 0 && --updateLoadTicks === 0)
+      void update($, updateCard, c => (c && c.detail === UPDATE_LOADING ? { ...c, detail: NEW_CHAT } : c)).catch(() => undefined)
+    if (uninstalledTicks > 0 && --uninstalledTicks === 0) $.ui.toast('effortless is uninstalled but still runs in this chat. Open a new chat; if it runs there too, it is installed elsewhere as well (see /plugin).')
     void finishHandoff($).catch(() => undefined)
     void checkAutoHandoff($).catch(() => undefined)
   })
 }
 
-// /reload-plugins loads the module again without a session start, so the band's first draw runs afterLoad too.
+// /reload-plugins loads the module again, on an older Claude Code without a session start, so the band's first draw runs afterLoad too.
 let loadChecked = false
 /** Once per load: "Updated" when this load is the version the card installed, then a look for a newer one. */
 async function afterLoad($: EngineInterface) {
@@ -4229,7 +4397,7 @@ async function afterLoad($: EngineInterface) {
   loadChecked = true
   // The judge is Haiku alone (set here or in /config): a judge-down band left from before is no longer news.
   if (config.judge === 'haiku') void update($, judgeDown, () => null).catch(() => undefined)
-  // A key saved in the panel goes on winning after a reload, which has no session start to read this back.
+  // A key saved in the panel goes on winning after a reload, which may have no session start to read this back.
   void $.store
     .get('keyFromFile')
     .then(v => {
@@ -4239,7 +4407,7 @@ async function afterLoad($: EngineInterface) {
       }
     })
     .catch(() => undefined)
-  // A reload has no session start, so this load reads its own version here too.
+  // A reload may have no session start, so this load reads its own version here too.
   ownVersion = (await installedVersion($)) ?? ownVersion
   // The version plugin.json names in the folder this load runs from: a chat can run from an older version's folder after
   // an update. Kept in the timing log, which each load writes to files of its own.
@@ -4493,7 +4661,8 @@ async function runUpdateOnce($: EngineInterface, card: UpdateCard) {
   if (!reloaded && (await typeCommand($, `/reload-plugins ${RELOAD_ARGS}`)))
     await update($, updateCard, c => (c ? { ...c, detail: 'Press Enter to load it' } : c))
   // Still this code's words after a while: the reload did not load the new version, so a new chat has to.
-  $.clock.after(UPDATE_LOAD_WAIT_MS, () => void update($, updateCard, c => (c && c.at === now && c.detail === UPDATE_LOADING ? { ...c, detail: NEW_CHAT } : c)))
+  // Counted by the session's timer: one started in the press may end with it.
+  updateLoadTicks = UPDATE_LOAD_TICKS
 }
 /** Whether a done update skips the reload: its files were held back from the running folder, a cache folder they would
  * have been copied into, so the reload would bring back the old code. */
@@ -4651,7 +4820,12 @@ const NEW_CHAT = 'Installed. Open a new chat to load it.'
 /** A plain /reload-plugins holds back a change that would make the next message re-read the chat without the cache
  * (new commands do), says "installed but not applied" and keeps the old code running. Update was pressed: apply it. */
 export const RELOAD_ARGS = '--force'
-const UPDATE_LOAD_WAIT_MS = 15_000
+const UPDATE_LOAD_TICKS = 15
+let updateLoadTicks = 0
+/** The session timer's seconds after an uninstall's reload past which this code is still loaded; counted down there, as
+ * a timer started in the button's press may end with it. */
+const UNINSTALL_GONE_TICKS = 5
+let uninstalledTicks = 0
 /** The update card above the prompt: the offer, the moving art while it updates, green once done. */
 function updateCardTree($: EngineInterface, e: RenderInput<'AbovePrompt'>, card: UpdateCard) {
   const { Box, Text, Svg, Button, Link } = themedEls($.ui.resolve(e))
@@ -5598,6 +5772,14 @@ export const register: Register = (on, options) => {
   applyTheme()
   pluginOptions = options
   on('session.compact', async ($, e, next) => {
+    if (compactAskedIn !== '' && e.agentId === undefined && e.trigger === 'manual') {
+      const now = await $.session.id().catch(() => '')
+      if (now !== '' && now !== compactAskedIn) {
+        compactAskedIn = ''
+        compactTurnedDown = true
+        return { skip: 'Compact was pressed in another chat' }
+      }
+    }
     // The chat is compacted (typed, automatic, or the mod's own): the app's reading of the cache is not taken again till
     // the next response.
     if (e.agentId === undefined && e.trigger !== 'precompute') {
@@ -5605,7 +5787,13 @@ export const register: Register = (on, options) => {
       cacheGen++
     }
     // A subagent's own compaction, the session's model by choice: Claude Code's own.
-    if (e.agentId !== undefined || config.compactWith !== 'haiku') return next(e)
+    const isMain = e.agentId === undefined && e.trigger !== 'precompute'
+    const passOn = async () => {
+      const result = await next(e)
+      if (isMain && result.skip === undefined) compactsHeard++
+      return result
+    }
+    if (e.agentId !== undefined || config.compactWith !== 'haiku') return passOn()
     // Ahead-of-time summaries would be written by the chat's model and then not used: none.
     if (e.trigger === 'precompute') return { skip: 'effortless compacts with Haiku when it is time' }
     // The transcript comes with the event; read it if not (a test's engine hands none).
@@ -5613,9 +5801,10 @@ export const register: Register = (on, options) => {
     const got = await haikuCompaction($, messages, e.instructions).catch((error: unknown) => ({ fail: String(error).slice(0, 80) }))
     if ('fail' in got) {
       $.ui.toast(`effortless: Haiku could not compact (${got.fail}). The chat's own model does it.`)
-      return next(e)
+      return passOn()
     }
     lastHaikuCompact = Date.now()
+    compactsHeard++
     return {
       messages: [
         {
@@ -5628,6 +5817,7 @@ export const register: Register = (on, options) => {
   })
   on('session.start', async ($, e, next) => {
     sessionStarted = Date.now()
+    chatSurface = e.surface
     // A band left from before a reload has nothing behind it: the quiet and the ask start over.
     autoAsk = undefined
     autoIdle = undefined
@@ -5700,9 +5890,15 @@ export const register: Register = (on, options) => {
   // The chat a handoff was asked in is left (/clear, /resume): the module and the handoff's state go on in the next
   // chat, where nothing must be written or cleared for it. The handoff's own /clear is past this ('clearing').
   on('session.end', async ($, e, next) => {
-    if (e.reason === 'clear' && e.sessionId === handoffChat) handoffClearHeard = true
+    if (e.reason !== 'unload') {
+      if (e.reason === 'clear' && e.sessionId === handoffChat) handoffClearHeard = true
+      else {
+        handoffChatLeft = true
+        if (e.reason === 'clear' && !handoffClearHeard) handoffOtherCleared = true
+      }
+    }
     if (e.reason !== 'unload' && e.sessionId === handoffChat && handoffPhase !== 'idle' && handoffPhase !== 'clearing')
-      await callOffHandoff($, 'called off: its chat was left, so nothing was written or cleared').catch(() => undefined)
+      await callOffHandoff($, `called off: its chat was left, so nothing was ${handoffPhase === 'ready' ? '' : 'written or '}cleared`).catch(() => undefined)
     return next(e)
   })
 
@@ -6192,6 +6388,8 @@ Saved to ${out}.md and .json` }
 
   // A switch from anywhere (the app's picker, /model, a fallback) moves the pick at once.
   on('classic.PostModelSwitch', async ($, e, next) => {
+    switchedTo = e.to_model
+    switchedBy = e.source
     const result = await next(e)
     await modelIs($, e.to_model)
     return result
@@ -6555,6 +6753,8 @@ Saved to ${out}.md and .json` }
   // Draws the bands and the settings panel. Counted and guarded so /effortless debug can say whether the app asks
   // for it at all and whether drawing failed: an error here otherwise only leaves the slot empty.
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, nextBeneath) => {
+    // After a reload with no session start (an older Claude Code), the drawing tells the terminal.
+    if (chatSurface === undefined && e.surface === 'terminal') chatSurface = 'terminal'
     // Every mod shares this spot: a band drawn without next(e) hid what the mods beneath draw here. Where the band
     // hands on to them, that is all it draws; where it draws its own tree, theirs goes under it.
     let handedOn = false
