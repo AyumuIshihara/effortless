@@ -245,7 +245,7 @@ What this does and does not show:
 
 ## Models
 
-Effort only changes on Opus 5.6 and 5.5, Sonnet 5.6 and 5.5, Fable 5.2 and Mythos 5.2. On other models Auto pauses and the footer says `Paused`: on older models a change of effort between requests rewrote most of the prompt cache, which costs more than it saves. Haiku takes no effort setting.
+Effort only changes on Opus 5.6 and 5.5, Sonnet 5.6 and 5.5, Fable 5.2 and Mythos 5.2. On other models Auto pauses and the footer says `Paused`: on older models a change of effort between requests rewrote most of the prompt cache, which costs more than it saves. Haiku 5.5 has effort levels too, but in a chat on Haiku effortless leaves the effort as Claude Code set it.
 
 Mythos 5.2 is the same model as Fable 5.2, open to organizations Anthropic has verified. Its Max is the Fable/Mythos max above and a prompt is never moved to it. A suggestion never switches between Fable and Mythos; where the chat is on another model and the judge names Mythos, it offers Fable. The model row shows a Mythos button only on a Mythos chat, and it runs `/model claude-mythos-5-2`, as Claude Code has no alias for it. A subagent given an effort of its own (the Agent call's or its definition's) keeps that effort on every model. A measurement on Claude Code 2.1.330 (2026-11-23) read the same cache after low → high and high → low as with an unchanged effort.
 

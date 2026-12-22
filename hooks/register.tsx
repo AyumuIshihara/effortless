@@ -3648,7 +3648,7 @@ function hoverTips(v: Snap): { effort: string; cache: string } {
   return { effort: effortTip, cache: cacheTip }
 }
 
-/** The effort to show: yours or the judge's, else what the app itself runs with; none on Haiku. */
+/** The effort to show: yours or the judge's, else what the app itself runs with; not shown on Haiku. */
 function effortOf(v: Snap, inUse: ModelKey): Effort | undefined {
   if (inUse === 'haiku') return undefined
   if (v.current) return v.current.effort
@@ -5674,8 +5674,16 @@ async function agentWaits($: EngineInterface) {
 // summarizer's request does not pass through turn.step, so the mod answers session.compact itself: the transcript as
 // text, Haiku's summary back as the conversation. Anything that fails falls through to Claude Code's own compaction.
 const COMPACT_MODEL = 'claude-haiku-5-5'
-/** The transcript's most text sent to Haiku: about 600k tokens, inside its window with room for the summary. */
-const COMPACT_MAX_CHARS = 2_400_000
+/** The most tokens, as tokensAbout counts them, sent to Haiku: inside its 1M window, with room for the reply. */
+const COMPACT_MAX_INPUT = 900_000
+/** About how many tokens a text takes on Haiku 5.5: half a token for an ASCII character, one for any other. Measured
+ * 2026-12-22, tokens a character: English 0.38, code 0.46, Japanese letters 0.96. Hex takes 0.66, so a chat full of it
+ * is counted short. */
+function tokensAbout(text: string): number {
+  let wide = 0
+  for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) > 127) wide++
+  return wide + (text.length - wide) / 2
+}
 const COMPACT_SYSTEM = `You compact a conversation between a user and Claude Code, an AI coding agent, so the work can continue
 in a fresh context that holds only your summary. Whoever reads it next knows nothing else about the conversation.
 
@@ -5718,6 +5726,14 @@ export function compactTranscript(messages: readonly { role: string; text: strin
     .join('\n\n')
 }
 
+/** The transcript for Haiku, its long parts cut shorter if it would not fit; undefined when it still does not. */
+function transcriptForHaiku(messages: Parameters<typeof compactTranscript>[0]): string | undefined {
+  const whole = compactTranscript(messages)
+  if (tokensAbout(whole) <= COMPACT_MAX_INPUT) return whole
+  const shorter = compactTranscript(messages, 300, 4000)
+  return tokensAbout(shorter) <= COMPACT_MAX_INPUT ? shorter : undefined
+}
+
 /** The caps sent for a summary and for a handoff. Real chats took up to 10,938 tokens for a summary of 14,000
  * characters, and past summaries ran to 31,000 characters; the three handoffs measured took up to 6,660 (2026-12-22, on
  * 2.1.354, thinking included). */
@@ -5731,9 +5747,8 @@ const mayBeCut = (usage: { output_tokens: number }, cap: number) => usage.output
 
 /** Haiku's summary of the transcript, or why there is none. */
 async function haikuCompaction($: EngineInterface, messages: Parameters<typeof compactTranscript>[0], instructions?: string): Promise<{ text: string } | { fail: string }> {
-  let transcript = compactTranscript(messages)
-  if (transcript.length > COMPACT_MAX_CHARS) transcript = compactTranscript(messages, 300, 4000)
-  if (transcript.length > COMPACT_MAX_CHARS) return { fail: 'the chat is too long for Haiku' }
+  const transcript = transcriptForHaiku(messages)
+  if (transcript === undefined) return { fail: 'the chat is too long for Haiku' }
   const r = await $.model.complete({
     model: COMPACT_MODEL,
     system: COMPACT_SYSTEM,
@@ -5749,9 +5764,8 @@ async function haikuCompaction($: EngineInterface, messages: Parameters<typeof c
 
 /** The quick handoff written by Haiku from the transcript, for a chat whose cache went cold, or why there is none. */
 async function haikuHandoff($: EngineInterface, messages: Parameters<typeof compactTranscript>[0]): Promise<{ text: string } | { fail: string }> {
-  let transcript = compactTranscript(messages)
-  if (transcript.length > COMPACT_MAX_CHARS) transcript = compactTranscript(messages, 300, 4000)
-  if (transcript.length > COMPACT_MAX_CHARS) return { fail: 'the chat is too long for Haiku' }
+  const transcript = transcriptForHaiku(messages)
+  if (transcript === undefined) return { fail: 'the chat is too long for Haiku' }
   const r = await $.model.complete({
     model: COMPACT_MODEL,
     system: 'You read a conversation between a user and Claude Code, an AI coding agent, and write the handoff the user asks for.',
@@ -6476,7 +6490,8 @@ Saved to ${out}.md and .json` }
       if (picked && picked.by !== 'manual' && result.usage) await tally($, picked.effort, result.usage)
       return result
     }
-    // A helper the judge picked an effort for at its spawn runs every request at it. Haiku takes no effort.
+    // A helper the judge picked an effort for at its spawn runs every request at it. Haiku's effort is
+    // left as the app sent it.
     // A subagent given its own effort (the Agent call's or its definition's) keeps it: a level asked for on purpose, such
     // as a review's, is not Auto's to change.
     if (e.agentId !== undefined && (await setsOwnEffort($, e.agentId))) {
@@ -6495,7 +6510,7 @@ Saved to ${out}.md and .json` }
       }
     }
     const p = await read($, pick)
-    // Haiku takes no effort: decided by the model this request names, never by a stored pick.
+    // Haiku's effort is left as the app sent it: decided by the model this request names, never by a stored pick.
     if (!p || keyOf(e.model) === 'haiku' || !cacheSafe(e.model)) return yield* send(e)
     // Auto off: the app's own effort goes out. A pick the judge made while Auto was on is not the person's choice, and
     // with the app already on the effort they want, the mod would never see a change to give way to.
@@ -6647,7 +6662,7 @@ Saved to ${out}.md and .json` }
     const result = await next(e)
     // One given an effort of its own keeps it (see turn.step): the judged level is neither counted nor shown for it.
     const own = 'agentId' in result && result.agentId ? await ownEffortOf($, result.agentId) : undefined
-    // On Haiku (no effort) and on a model not cacheSafe, turn.step sends the app's effort: the judged one is not used.
+    // On Haiku and on a model not cacheSafe, turn.step sends the app's effort: the judged one is not used.
     const steered = !('model' in result) || typeof result.model !== 'string' || (keyOf(result.model) !== 'haiku' && cacheSafe(result.model))
     let shownHelper: Effort | undefined
     if (waiting && typeof own === 'string') {

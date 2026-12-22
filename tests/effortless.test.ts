@@ -617,7 +617,7 @@ describe('footer text', () => {
     await footer.unmount()
   })
 
-  test('on Haiku there is no effort to name', async ($, on) => {
+  test('on Haiku the footer names no effort', async ($, on) => {
     engine(on, {}, 'claude-haiku-5-5')
     judgeSays(on, '{"model":"haiku","effort":"low","why":"simple"}')
     mock.clock(on)
@@ -2399,6 +2399,46 @@ describe('compaction by Haiku', () => {
     expect(text).toContain('USER: rename this variable to userId')
     expect(text).toContain('[Edit {"file_path":"a.ts"}]')
     expect(text).toContain('[3000 more characters]')
+  })
+
+  test("what is sent is held to Haiku's window by its script: Japanese takes about twice the tokens of code", async ($, on) => {
+    // 700 old messages, 2000 characters of each result kept: 1.4M characters. The cut to 300 leaves about 0.2M.
+    let result = ''
+    const chat = () => Array.from({ length: 700 }, (_, i) => ({ role: i % 2 ? 'assistant' : 'user', text: `turn ${i}`, toolUses: [{ tool_use_id: `t${i}`, tool: 'Read', input: {}, text: i < 690 ? result : 'ok' }] }))
+    engine(on, {}, 'claude-opus-5-5')
+    const ran = core(on)
+    const sent: number[] = []
+    on('model.complete', (_$, e) => {
+      sent.push(String(e.prompt).length)
+      return { value: { isAnswered: true as const, text: SUMMARY, usage: USAGE } }
+    })
+    result = 'x'.repeat(2000)
+    await $.session.compact({ messages: chat() } as never)
+    result = '字'.repeat(2000)
+    await $.session.compact({ messages: chat() } as never)
+    expect(sent).toHaveLength(2)
+    expect(sent[0]).toBeGreaterThan(1_300_000)
+    expect(sent[1]).toBeLessThan(400_000)
+    expect(ran.core).toBe(0)
+  })
+
+  test('a chat whose words alone pass the window is not sent to Haiku: Claude Code compacts it', async ($, on) => {
+    engine(on, {}, 'claude-opus-5-5')
+    const ran = core(on)
+    let asked = 0
+    on('model.complete', () => {
+      asked++
+      return { value: { isAnswered: true as const, text: SUMMARY, usage: USAGE } }
+    })
+    const toasts: string[] = []
+    on('ui.toast', (_$, e) => {
+      toasts.push(String((e as { text?: string }).text))
+      return { value: undefined } as never
+    })
+    await $.session.compact({ messages: [{ role: 'user', text: '字'.repeat(1_000_000), toolUses: [] }] } as never)
+    expect(asked).toBe(0)
+    expect(ran.core).toBe(1)
+    expect(toasts.join(' ')).toContain('the chat is too long for Haiku')
   })
 
   test('Haiku 5.5 writes the summary, with the note typed after /compact; Claude Code does not compact', async ($, on) => {
@@ -4313,6 +4353,24 @@ describe('handoff', () => {
       expect(submitted).toEqual([])
       await footer.unmount()
     })
+
+  test('on a cold cache, a chat too long for Haiku is not sent to it: a fork writes the handoff', async ($, on) => {
+    const { forked } = handoffEngine(on, [{ role: 'user', text: '字'.repeat(1_000_000) }, { role: 'assistant', text: 'built it' }])
+    let asked = 0
+    on('model.complete', () => {
+      asked++
+      return { value: { isAnswered: true as const, text: `Goal: from Haiku. ${'x'.repeat(120)}`, usage: USAGE } }
+    })
+    const mocked = mock.clock(on)
+    await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
+    await $.command.run({ command: 'effortless', args: 'cold' })
+    const footer = await $.ui.mount(FOOTER)
+    await handOff($, footer, ['handoff-quick'])
+    await mocked.advance(2500)
+    expect(asked).toBe(0)
+    expect(forked).toEqual([HANDOFF_PROMPT])
+    await footer.unmount()
+  })
 
   test('a handoff Haiku could not write says why in debug', async ($, on) => {
     handoffEngine(on, [{ role: 'user', text: 'build the thing' }, { role: 'assistant', text: 'built it' }])
