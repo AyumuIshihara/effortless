@@ -2018,6 +2018,8 @@ let handoffGoAsked: number | undefined
 // The chat the handoff was asked in (its session id): a /clear, /resume or /branch keeps this module and its state but
 // moves to another chat, which must not be cleared for it. '' when it could not be read: then nothing is cleared.
 let handoffChat = ''
+// Whether the end of that chat by a /clear was heard since the handoff's own /clear was asked for.
+let handoffClearHeard = false
 // The person's skill that writes a Full handoff, as set when it was asked for: the fresh chat is told to read what
 // that skill saved, even if the setting changes while the handoff waits.
 let handoffSkillUsed = ''
@@ -2672,15 +2674,25 @@ function goReadyHandoff($: EngineInterface): string {
 }
 
 /** A handoff that did not go where it was meant to: added to the prompt box (after any draft there), else copied. Says
- * where it went, or that it went nowhere. Never throws. */
-async function keepHandoff($: EngineInterface, message: string, why: string) {
+ * where it went, or that it went nowhere. `isUnsure`: this may still be the old chat, so Enter is not simply advised.
+ * Never throws. */
+async function keepHandoff($: EngineInterface, message: string, why: string, isUnsure = false) {
   const filled = await $.prompt.fill({ text: message, mode: 'append' }).catch(() => ({ isFilled: false }))
   if (filled.isFilled) {
-    $.ui.toast(`effortless: ${why}, so the handoff is in the prompt box. Press Enter to go on.`)
+    $.ui.toast(`effortless: ${why}, so the handoff is in the prompt box. ${isUnsure ? 'Press Enter only if this chat is empty; else cut it and paste it into a new chat.' : 'Press Enter to go on.'}`)
     return
   }
   const copied = await $.ui.copy({ text: message }).catch(() => ({ isCopied: false as const }))
   $.ui.toast(copied.isCopied ? `effortless: ${why}, so the handoff is copied. Paste it to go on.` : `effortless: ${why}, and neither the prompt box nor the clipboard took the handoff`)
+}
+
+/** Keeps a handoff whose chat stays, to paste into another: on the clipboard, else in the prompt box, to cut from
+ * there. Says which took it. Never throws. */
+async function copyHandoff($: EngineInterface, message: string): Promise<'copied' | 'box' | 'lost'> {
+  const copied = await $.ui.copy({ text: message }).catch(() => ({ isCopied: false as const }))
+  if (copied.isCopied) return 'copied'
+  const filled = await $.prompt.fill({ text: message, mode: 'append' }).catch(() => ({ isFilled: false }))
+  return filled.isFilled ? 'box' : 'lost'
 }
 
 /** Clears the chat and puts the written handoff into it, or copies it. Called off, rather than clearing, if anything
@@ -2691,19 +2703,22 @@ async function deliverHandoff($: EngineInterface, gen: number, moves: number) {
   const skill = handoffFull ? handoffSkillUsed || undefined : undefined
   handoffPhase = 'clearing'
   let cleared = false
+  let isUnsure = false
   const message = handoffMessage(text, handoffThen === 'copy' ? 'continue' : handoffThen, skill, handoffAutoWritten)
   try {
     if (handoffThen === 'copy') {
       // The chat stays: the handoff goes to the clipboard, ready to paste into another chat. Should the clipboard
       // refuse, it goes in the prompt box instead, to cut from there.
-      const copied = await $.ui.copy({ text: message }).catch(() => ({ isCopied: false as const }))
+      const kept = await copyHandoff($, message)
       // Under the reply already there, so the next reply takes it away.
       await setHandoffCard($, 'copied', handoffFull, true).catch(() => undefined)
-      if (copied.isCopied) $.ui.toast('effortless: handoff copied. Paste it into a new chat.')
-      else {
-        const filled = await $.prompt.fill({ text: message, mode: 'append' }).catch(() => ({ isFilled: false }))
-        $.ui.toast(filled.isFilled ? 'effortless: the clipboard refused, so the handoff is in the prompt box' : 'effortless: neither the clipboard nor the prompt box took the handoff')
-      }
+      $.ui.toast(
+        kept === 'copied'
+          ? 'effortless: handoff copied. Paste it into a new chat.'
+          : kept === 'box'
+            ? 'effortless: the clipboard refused, so the handoff is in the prompt box'
+            : 'effortless: neither the clipboard nor the prompt box took the handoff',
+      )
       return
     }
     await update($, handoffStage, () => 'clearing')
@@ -2712,8 +2727,11 @@ async function deliverHandoff($: EngineInterface, gen: number, moves: number) {
     if (gen !== handoffGen || !here || chatMoves !== moves || turnRunsOrWaits()) {
       if (gen === handoffGen) {
         // Written already (a turn's, read by the person, or a fork's): kept on the clipboard rather than thrown away.
-        const copied = await $.ui.copy({ text: message }).catch(() => ({ isCopied: false as const }))
-        const kept = copied.isCopied ? ' The handoff is copied.' : ''
+        const kept = {
+          copied: ' The handoff is copied.',
+          box: ' The handoff is in the prompt box: cut it and paste it into a new chat.',
+          lost: ' Neither the clipboard nor the prompt box took the handoff.',
+        }[await copyHandoff($, message)]
         $.ui.toast(
           (here
             ? 'effortless: handoff called off: something began just before the chat was cleared, so nothing was cleared.'
@@ -2723,36 +2741,39 @@ async function deliverHandoff($: EngineInterface, gen: number, moves: number) {
       await update($, handoffCard, () => null)
       return
     }
+    handoffClearHeard = false
     const turnsSeen = turnsBegun
     const endsSeen = turnsEnded
     const ran = await $.command.run({ command: 'clear', args: '' }).then(
       () => undefined,
       (error: unknown) => (error instanceof Error ? error.message : String(error)),
     )
-    if (ran !== undefined) {
-      // Refused (a Stop, a host's limit): /clear moves the chat to a new session id, so the same id means it was not
-      // cleared. The handoff is then not put in this chat's prompt box, where Enter would send it into the old chat.
-      const still = await sameChat($)
-      if (still) {
-        await update($, handoffCard, () => null).catch(() => undefined)
-        const copied = await $.ui.copy({ text: message }).catch(() => ({ isCopied: false as const }))
-        $.ui.toast(
-          `effortless: the chat was not cleared (${ran.slice(0, 80)})` +
-            (copied.isCopied ? ', so the handoff is copied. Paste it into a new chat.' : ', and the clipboard did not take the handoff'),
-        )
-        return
-      }
-      // Another id, or none read: it may be cleared, and the handoff is kept where it can be (below).
-      cleared = true
-      throw new Error(ran)
+    // Cleared when the old chat's end by a /clear was heard, or the chat has a new session id: both come before /clear
+    // returns (seen on 2.1.354). Neither, and it was not cleared: refused (a Stop, a host's limit), or answered by
+    // another mod's hook without running. The handoff is then not sent, and goes in this chat's prompt box, where Enter
+    // would send it into the old chat, only where the clipboard refuses it.
+    const nowIn = await $.session.id().catch(() => '')
+    if (!handoffClearHeard && nowIn === handoffChat) {
+      await update($, handoffCard, () => null).catch(() => undefined)
+      const kept = {
+        copied: 'so the handoff is copied. Paste it into a new chat.',
+        box: 'so the handoff is in the prompt box: cut it and paste it into a new chat.',
+        lost: 'and neither the clipboard nor the prompt box took the handoff',
+      }[await copyHandoff($, message)]
+      $.ui.toast(`effortless: the chat was not cleared (${(ran ?? '/clear returned, but this is still the same chat').slice(0, 80)}), ${kept}`)
+      return
     }
+    // It may be cleared: from here on the handoff is kept where it can be.
     cleared = true
+    isUnsure = !handoffClearHeard && !nowIn
+    if (ran !== undefined) throw new Error(ran)
     // /clear waits for the session to be idle: a turn that ran or ended before it (a message on its way at the last
     // look, a turn whose start went unheard) is not in the handoff. It is not carried on from by itself: the person
     // reads it first.
-    if (turnsBegun !== turnsSeen || turnsEnded !== endsSeen) {
+    const hadTurn = turnsBegun !== turnsSeen || turnsEnded !== endsSeen
+    if (hadTurn || isUnsure) {
       await update($, handoffCard, () => null).catch(() => undefined)
-      await keepHandoff($, message, 'a turn ran before the chat was cleared and the handoff does not cover it')
+      await keepHandoff($, message, hadTurn ? 'a turn ran before the chat was cleared and the handoff does not cover it' : 'whether the chat was cleared could not be told', isUnsure)
       return
     }
     // Under the first reply of the cleared chat, gone with the one after it. Its failure must not lose the handoff.
@@ -2767,7 +2788,7 @@ async function deliverHandoff($: EngineInterface, gen: number, moves: number) {
     await update($, handoffCard, () => null).catch(() => undefined)
     const said = `handoff failed: ${(error instanceof Error ? error.message : String(error)).slice(0, 140)}`
     // Past the clear (or its attempt) the chat may be gone: the handoff is kept where it can be.
-    if (cleared) await keepHandoff($, message, said)
+    if (cleared) await keepHandoff($, message, said, isUnsure)
     else $.ui.toast(`effortless: ${said}`)
   } finally {
     if (gen === handoffGen) {
@@ -5679,6 +5700,7 @@ export const register: Register = (on, options) => {
   // The chat a handoff was asked in is left (/clear, /resume): the module and the handoff's state go on in the next
   // chat, where nothing must be written or cleared for it. The handoff's own /clear is past this ('clearing').
   on('session.end', async ($, e, next) => {
+    if (e.reason === 'clear' && e.sessionId === handoffChat) handoffClearHeard = true
     if (e.reason !== 'unload' && e.sessionId === handoffChat && handoffPhase !== 'idle' && handoffPhase !== 'clearing')
       await callOffHandoff($, 'called off: its chat was left, so nothing was written or cleared').catch(() => undefined)
     return next(e)

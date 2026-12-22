@@ -2576,7 +2576,14 @@ describe('handoff', () => {
     const READY = 'Written while you were away'
 
     test('idle past the share for 3 minutes: a 10 s band, a quick handoff written, and it waits for the press to clear and carry on', AUTO, async ($, on) => {
-      const world = { ...handoffEngine(on, [], { chat: () => w.chat, stored: { handoffChoice: { kind: 'full', after: 'copy' } } }) }
+      const world = { ...handoffEngine(on, [], {
+        chat: () => w.chat,
+        run: command => {
+          if (command === 'clear') w.chat = 'chat-cleared'
+          return { text: 'ok' }
+        },
+        stored: { handoffChoice: { kind: 'full', after: 'copy' } },
+      }) }
       const w = autoWorld(on)
       const mocked = await autoStart($, on)
       await mocked.advance(170_000)
@@ -3403,6 +3410,55 @@ describe('handoff', () => {
     await footer.unmount()
   })
 
+  // What /clear does, whether its chat's end is heard, the id after it, whether the clipboard takes it, and where the
+  // handoff goes with what is said.
+  for (const [what, c] of Object.entries({
+    'answered by another mod without running': { after: 'chat-a', to: 'copied', toast: 'the chat was not cleared (/clear returned, but this is still the same chat), so the handoff is copied' },
+    'answered by another mod, with a clipboard that refuses': { after: 'chat-a', copyFails: true, to: 'filled', toast: 'was not cleared (/clear returned, but this is still the same chat), so the handoff is in the prompt box: cut it' },
+    'after which the chat id cannot be read': { after: '', to: 'filled', toast: 'whether the chat was cleared could not be told, so the handoff is in the prompt box. Press Enter only if this chat is empty' },
+    'its end heard, the id moving late': { after: 'chat-a', heard: true, to: 'submitted', toast: '' },
+    'its end heard, the id unreadable': { after: '', heard: true, to: 'submitted', toast: '' },
+    'refused, with another id after it': { after: 'chat-b', refused: true, to: 'filled', toast: ', so the handoff is in the prompt box. Press Enter to go on.' },
+    'refused, with the id unreadable': { after: '', refused: true, to: 'filled', toast: ', so the handoff is in the prompt box. Press Enter only if this chat is empty' },
+  } as Record<string, { after: string; heard?: boolean; refused?: boolean; copyFails?: boolean; to: string; toast: string }>)) {
+    test(`a /clear ${what}: the handoff is ${c.to}`, async ($, on) => {
+      const chat = { id: 'chat-a' }
+      const { ran, submitted } = handoffEngine(on, [], {
+        chat: () => chat.id,
+        run: async command => {
+          if (command !== 'clear') return { text: 'ok' }
+          if (c.heard) await $.session.end({ reason: 'clear', sessionId: 'chat-a' } as never)
+          chat.id = c.after
+          if (c.refused) throw new Error('stopped by a hook')
+          return { text: 'ok' }
+        },
+      })
+      const copied: string[] = []
+      on('ui.copy', (_$, e) => {
+        if (c.copyFails) return { value: { isCopied: false, reason: 'refused' } } as never
+        copied.push(e.text)
+        return { value: { isCopied: true } } as never
+      })
+      const filled: string[] = []
+      on('prompt.fill', (_$, e) => {
+        filled.push(String((e as { text?: string }).text))
+        return { isFilled: true } as never
+      })
+      const toasts = toastsOf(on)
+      const mocked = mock.clock(on)
+      await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
+      const footer = await $.ui.mount(FOOTER)
+      await handOff($, footer, ['handoff-quick'])
+      await mocked.advance(2500)
+      expect(ran.filter(r => r === 'clear')).toHaveLength(1)
+      // In one place, and in no other.
+      const went = Object.entries({ copied, filled, submitted }).filter(([, texts]) => texts.some(t => t.includes('Goal: quick.')))
+      expect(went.map(([where]) => where)).toEqual([c.to])
+      expect(toasts.join(' ')).toContain(c.toast)
+      await footer.unmount()
+    })
+  }
+
   test('a chat whose id cannot be read starts no handoff and says so', async ($, on) => {
     const { forked, ran } = handoffEngine(on, [], { chat: () => '' })
     const toasts = toastsOf(on)
@@ -3801,7 +3857,8 @@ describe('handoff', () => {
     mock.env(on, { EFFORTLESS_MODEL_UI: '1' })
     on('ui.status', () => ({ value: undefined }))
     on('session.messages', () => ({ value: [] }) as never)
-    on('session.id', () => ({ value: 'chat-a' }) as never)
+    let chatId = 'chat-a'
+    on('session.id', () => ({ value: chatId }) as never)
     on('session.model', () => ({ value: 'claude-opus-5-5' }))
     on('command.list', () => ({ value: [{ name: 'model' }, { name: 'effort' }] as never }))
     on('session.start', (_$, e) => ({ cwd: e.cwd }) as never)
@@ -3814,6 +3871,7 @@ describe('handoff', () => {
     const ran: string[] = []
     on('command.run', (_$, e) => {
       ran.push(e.command)
+      if (e.command === 'clear') chatId = 'chat-cleared'
       return { text: 'ok' }
     })
     const submitted: string[] = []
@@ -3840,7 +3898,8 @@ describe('handoff', () => {
     mock.env(on, { EFFORTLESS_MODEL_UI: '1' })
     on('ui.status', () => ({ value: undefined }))
     on('session.messages', () => ({ value: [] }) as never)
-    on('session.id', () => ({ value: 'chat-a' }) as never)
+    let chatId = 'chat-a'
+    on('session.id', () => ({ value: chatId }) as never)
     on('session.model', () => ({ value: 'claude-opus-5-5' }))
     on('command.list', () => ({ value: [{ name: 'model' }, { name: 'effort' }] as never }))
     on('session.start', (_$, e) => ({ cwd: e.cwd }) as never)
@@ -3848,6 +3907,7 @@ describe('handoff', () => {
     const ran: string[] = []
     on('command.run', (_$, e) => {
       ran.push(e.command)
+      if (e.command === 'clear') chatId = 'chat-cleared'
       return { text: 'ok' }
     })
     const submitted: string[] = []
@@ -3896,7 +3956,9 @@ describe('handoff', () => {
 
   test('a slow /clear runs once, however many ticks pass while it runs', async ($, on) => {
     let release: () => void = () => undefined
+    const chat = { id: 'chat-a' }
     const { ran, submitted } = handoffEngine(on, [], {
+      chat: () => chat.id,
       run: command => (command === 'clear' ? new Promise(r => { release = () => r({ text: 'ok' }) }) : { text: 'ok' }),
     })
     const mocked = mock.clock(on)
@@ -3904,6 +3966,7 @@ describe('handoff', () => {
     const footer = await $.ui.mount(FOOTER)
     await handOff($, footer, ['handoff-quick'])
     await mocked.advance(5000)
+    chat.id = 'chat-cleared'
     release()
     await mocked.advance(2500)
     expect(ran.filter(c => c === 'clear')).toHaveLength(1)
