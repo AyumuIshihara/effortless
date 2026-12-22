@@ -2430,6 +2430,35 @@ describe('compaction by Haiku', () => {
     expect(toasts.join(' ')).toContain('Haiku could not compact')
   })
 
+  test('a summary that may have been cut off at the token cap is not used: Claude Code compacts, and a toast says why', async ($, on) => {
+    engine(on, {}, 'claude-opus-5-5', said as never)
+    const ran = core(on)
+    const toasts: string[] = []
+    on('ui.toast', (_$, e) => {
+      toasts.push(String((e as { text?: string }).text ?? JSON.stringify(e)))
+      return { value: undefined } as never
+    })
+    // Answered as any other reply is: only its tokens tell.
+    let over = 0
+    const caps: number[] = []
+    on('model.complete', (_$, e) => {
+      caps.push(e.maxTokens!)
+      return { value: { isAnswered: true as const, text: SUMMARY, usage: { ...USAGE, output_tokens: e.maxTokens! + over } } }
+    })
+    await $.session.compact({})
+    // Claude Code adds room for thinking to the cap, so a cut reply comes back past it.
+    over = 2048
+    await $.session.compact({})
+    expect(ran.core).toBe(2)
+    expect(toasts.join(' ')).toContain('Haiku could not compact (its summary reached the token cap and may be cut off)')
+    over = -1
+    const out = (await $.session.compact({})) as { messages?: { text: string }[] }
+    expect(ran.core).toBe(2)
+    expect(out.messages?.[0].text).toContain('rename userId across the app')
+    // Room for the longest summaries of real chats (31,000 characters), which 16,000 tokens may cut.
+    expect(caps).toEqual([32_000, 32_000, 32_000])
+  })
+
   test("set to the chat's model, Claude Code compacts and Haiku is never asked", { options: { compactWith: 'session' } } as never, async ($, on) => {
     engine(on)
     const ran = core(on)
@@ -2904,6 +2933,49 @@ describe('handoff', () => {
       expect(forked).toEqual([])
       await footer.press({ key: 'handoff' })
       await footer.unmount()
+    })
+
+    test('on a cold cache, a handoff Haiku may have been cut off in is not kept: nothing is forked, shown or cleared', AUTO, async ($, on) => {
+      const { forked, ran, submitted } = handoffEngine(on, [{ role: 'user', text: 'build the thing' }, { role: 'assistant', text: 'built it' }])
+      autoWorld(on)
+      let asked = 0
+      let over = 0
+      on('model.complete', (_$, e) => {
+        asked++
+        return { value: { isAnswered: true as const, text: `Goal: from Haiku. ${'x'.repeat(120)}`, usage: { ...USAGE, output_tokens: e.maxTokens! + over } } }
+      })
+      const toasts = toastsOf(on)
+      const mocked = await autoStart($, on)
+      await $.command.run({ command: 'effortless', args: 'cold' })
+      await mocked.advance(200_000)
+      expect(asked).toBe(1)
+      expect(toasts.join(' ')).toContain('called off: no handoff was written (cold cache: Haiku failed, its handoff reached the token cap and may be cut off)')
+      expect(await bandSays($)).not.toContain(READY)
+      expect(forked).toEqual([])
+      expect(ran).not.toContain('clear')
+      expect(submitted).toEqual([])
+      // One token under the cap it is whole, and waits on the ready band as before.
+      over = -1
+      for (let gone = 0; gone < 900_000 && asked < 2; gone += 20_000) await mocked.advance(20_000)
+      expect(asked).toBe(2)
+      expect(await bandSays($)).toContain(READY)
+    })
+
+    test('on a cold cache, one called off while Haiku writes it forks nothing when Haiku then fails', AUTO, async ($, on) => {
+      const { forked, ran, submitted } = handoffEngine(on, [{ role: 'user', text: 'build the thing' }, { role: 'assistant', text: 'built it' }])
+      autoWorld(on)
+      let off = ''
+      on('model.complete', async (_$, e) => {
+        off = String((await $.command.run({ command: 'effortless', args: 'handoff off' })).text)
+        return { value: { isAnswered: true as const, text: `Goal: from Haiku. ${'x'.repeat(120)}`, usage: { ...USAGE, output_tokens: e.maxTokens! } } }
+      })
+      const mocked = await autoStart($, on)
+      await $.command.run({ command: 'effortless', args: 'cold' })
+      await mocked.advance(200_000)
+      expect(off).toContain('called off')
+      expect(forked).toEqual([])
+      expect(ran).not.toContain('clear')
+      expect(submitted).toEqual([])
     })
 
     test('the quiet is counted per chat: another chat starts it afresh', AUTO, async ($, on) => {
@@ -4170,6 +4242,88 @@ describe('handoff', () => {
     expect(forked).toEqual([])
     expect(asked.some(m => m.includes('haiku'))).toBe(true)
     expect(submitted.some(t => t.includes('Goal: from Haiku'))).toBe(true)
+    await footer.unmount()
+  })
+
+  test('on a cold cache, a handoff Haiku may have been cut off in is not used: a fork writes it, and that one is sent', async ($, on) => {
+    const { forked, submitted } = handoffEngine(on, [{ role: 'user', text: 'build the thing' }, { role: 'assistant', text: 'built it' }])
+    const caps: number[] = []
+    on('model.complete', (_$, e) => {
+      caps.push(e.maxTokens!)
+      return { value: { isAnswered: true as const, text: `Goal: from Haiku. ${'x'.repeat(120)}`, usage: { ...USAGE, output_tokens: e.maxTokens! } } }
+    })
+    const mocked = mock.clock(on)
+    await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
+    await $.command.run({ command: 'effortless', args: 'cold' })
+    const footer = await $.ui.mount(FOOTER)
+    await handOff($, footer, ['handoff-quick'])
+    await mocked.advance(2500)
+    // Room for the longest handoff of a real chat measured (6,660 tokens).
+    expect(caps).toEqual([16_000])
+    expect(forked).toEqual([HANDOFF_PROMPT])
+    expect(submitted.some(t => t.includes('Goal: quick.'))).toBe(true)
+    expect(submitted.some(t => t.includes('Goal: from Haiku'))).toBe(false)
+    // Why the whole chat was reread at full price stays readable after the fork.
+    expect(String((await $.command.run({ command: 'effortless', args: 'debug' })).text)).toContain('last fork: cold cache: Haiku failed (its handoff reached the token cap and may be cut off), forked: ')
+    await footer.unmount()
+  })
+
+  test('on a cold cache, a handoff called off while Haiku writes it forks nothing when Haiku then fails', async ($, on) => {
+    const { forked, ran, submitted } = handoffEngine(on, [{ role: 'user', text: 'build the thing' }, { role: 'assistant', text: 'built it' }])
+    let off = ''
+    on('model.complete', async () => {
+      off = String((await $.command.run({ command: 'effortless', args: 'handoff off' })).text)
+      throw new Error('model refused')
+    })
+    const mocked = mock.clock(on)
+    await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
+    await $.command.run({ command: 'effortless', args: 'cold' })
+    const footer = await $.ui.mount(FOOTER)
+    await handOff($, footer, ['handoff-quick'])
+    await mocked.advance(2500)
+    expect(off).toContain('called off')
+    expect(forked).toEqual([])
+    expect(ran).not.toContain('clear')
+    expect(submitted).toEqual([])
+    expect(String((await $.command.run({ command: 'effortless', args: 'debug' })).text)).toContain('last fork: cold cache: called off while Haiku wrote it')
+    await footer.unmount()
+  })
+
+  for (const after of ['continue', 'copy'] as const)
+    test(`on a cold cache, a turn begun while Haiku writes, which then fails (${after}): ${after === 'copy' ? 'the copy clears nothing, so a fork writes it' : 'called off, and nothing is forked'}`, { options: { handoffAfter: after } } as never, async ($, on) => {
+      const { forked, ran, submitted } = handoffEngine(on, [{ role: 'user', text: 'build the thing' }, { role: 'assistant', text: 'built it' }])
+      on('ui.copy', () => ({ value: { isCopied: true } }) as never)
+      const toasts = toastsOf(on)
+      let asked = 0
+      on('model.complete', async (_$, e) => {
+        asked++
+        await startTurn($, 'typed-meanwhile', 'one more thing')
+        return { value: { isAnswered: true as const, text: `Goal: from Haiku. ${'x'.repeat(120)}`, usage: { ...USAGE, output_tokens: e.maxTokens! } } }
+      })
+      const mocked = mock.clock(on)
+      await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
+      await $.command.run({ command: 'effortless', args: 'cold' })
+      const footer = await $.ui.mount(FOOTER)
+      await handOff($, footer, ['handoff-quick'])
+      await mocked.advance(2500)
+      expect(asked).toBe(1)
+      expect(forked).toEqual(after === 'copy' ? [HANDOFF_PROMPT] : [])
+      if (after !== 'copy') expect(toasts.join(' ')).toContain('called off: something began while it was written, so nothing was cleared')
+      expect(ran).not.toContain('clear')
+      expect(submitted).toEqual([])
+      await footer.unmount()
+    })
+
+  test('a handoff Haiku could not write says why in debug', async ($, on) => {
+    handoffEngine(on, [{ role: 'user', text: 'build the thing' }, { role: 'assistant', text: 'built it' }])
+    // No model.complete here: the engine refuses the call, and what it says is kept.
+    const mocked = mock.clock(on)
+    await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
+    await $.command.run({ command: 'effortless', args: 'cold' })
+    const footer = await $.ui.mount(FOOTER)
+    await handOff($, footer, ['handoff-quick'])
+    await mocked.advance(2500)
+    expect(String((await $.command.run({ command: 'effortless', args: 'debug' })).text)).toMatch(/last fork: cold cache: Haiku failed \([^)]*no implementation for model\.complete[^)]*\), forked: /)
     await footer.unmount()
   })
 

@@ -2343,19 +2343,31 @@ async function writeHandoff($: EngineInterface, gen: number) {
       return
     }
     let text: string | undefined
+    let haikuFail: string | undefined
     // A cold cache: a fork would reread the whole chat at full price and write it to the cache again (one handoff took
     // 8% of a person's 5-hour limit). Haiku writes it from the transcript instead, at a fraction of the price.
     const now = await $.clock.now().catch(() => Date.now())
     const cold = (await read($, cacheLeft)) === 0 || (cacheExpires > 0 && now >= cacheExpires)
     if (cold) {
-      const messages = await $.session.messages().catch(() => [])
-      const got = messages.length ? await haikuHandoff($, messages).catch(() => null) : null
-      await $.store.set('lastFork', { at: Date.now(), outcome: got ? 'cold cache: written by Haiku' : handoffAuto !== undefined ? 'cold cache: Haiku failed, auto handoff called off' : 'cold cache: Haiku failed, forked' }).catch(() => undefined)
-      if (got) text = got
+      const messages = await $.session.messages().catch(() => null)
+      const got = messages?.length
+        ? await haikuHandoff($, messages).catch((error: unknown) => ({ fail: String(error).slice(0, 80) }))
+        : { fail: messages ? 'the chat is empty' : 'the chat could not be read' }
+      if ('text' in got) text = got.text
+      else haikuFail = got.fail
+      // Called off, or to be called off below since something began, while Haiku wrote: no fork is paid for.
+      const moved = gen === handoffGen && text === undefined && handoffThen !== 'copy' && (await chatMoved($, moves))
+      const did = gen !== handoffGen || moved ? 'called off while Haiku wrote it' : haikuFail === undefined ? 'written by Haiku' : `Haiku failed (${haikuFail}), ${handoffAuto !== undefined ? 'auto handoff called off' : 'forked'}`
+      await $.store.set('lastFork', { at: Date.now(), outcome: `cold cache: ${did}` }).catch(() => undefined)
+      if (gen !== handoffGen) return
+      if (moved) {
+        await callOffHandoff($, calledOff)
+        return
+      }
     }
     let outcome = ''
     // An auto handoff no one asked for does not pay for a fork over a cold cache: Haiku alone, or nothing.
-    if (text === undefined && cold && handoffAuto !== undefined) outcome = 'cold cache: Haiku wrote nothing'
+    if (text === undefined && cold && handoffAuto !== undefined) outcome = `cold cache: Haiku failed, ${haikuFail}`
     else if (text === undefined) {
       // The built-in handoff is written by a fork: the same model over this chat as it stands, its start read from the
       // prompt cache, no tools and no turn in the chat. Much quicker than a turn that may go exploring first.
@@ -2363,7 +2375,7 @@ async function writeHandoff($: EngineInterface, gen: number) {
       const forked = await $.model.fork({ prompt: HANDOFF_PROMPT }).catch((error: unknown) => error)
       outcome = forkOutcome(forked, Date.now() - startedAt)
       // Kept in the store: before a chat's first message the mod's session may start afresh, and its variables with it.
-      await $.store.set('lastFork', { at: Date.now(), outcome }).catch(() => undefined)
+      await $.store.set('lastFork', { at: Date.now(), outcome: haikuFail === undefined ? outcome : `cold cache: Haiku failed (${haikuFail}), forked: ${outcome}` }).catch(() => undefined)
       const answered = forked as ModelForkResult
       if (answered?.isAnswered && answered.text.trim()) text = answered.text
     }
@@ -2412,7 +2424,7 @@ async function writeHandoff($: EngineInterface, gen: number) {
     }
     // An auto handoff never becomes a turn: it would run in the chat while the person is away.
     if (handoffAuto !== undefined) {
-      await callOffHandoff($, `called off: the fork wrote no handoff${outcome ? ` (${outcome})` : ''}`)
+      await callOffHandoff($, `called off: no handoff was written${outcome ? ` (${outcome})` : ''}`)
       return
     }
     // A dialog opened while the fork ran: a prompt sent now would be held back behind it and could run in the chat picked
@@ -5706,6 +5718,17 @@ export function compactTranscript(messages: readonly { role: string; text: strin
     .join('\n\n')
 }
 
+/** The caps sent for a summary and for a handoff. Real chats took up to 10,938 tokens for a summary of 14,000
+ * characters, and past summaries ran to 31,000 characters; the three handoffs measured took up to 6,660 (2026-12-22, on
+ * 2.1.354, thinking included). */
+const SUMMARY_MAX_TOKENS = 32_000
+const HANDOFF_MAX_TOKENS = 16_000
+/** Whether a reply may have been cut off at its cap: it comes back as answered, with nothing that says so. Its end holds
+ * the next steps, and what comes next has only this text, so it is not used. Claude Code adds room for thinking to the
+ * cap (2,048 tokens, measured at caps of 300 and 1,000), so a reply just past the cap may be whole: it is turned down as
+ * well. A reply cut short for another reason (the context window) is not seen here. */
+const mayBeCut = (usage: { output_tokens: number }, cap: number) => usage.output_tokens >= cap
+
 /** Haiku's summary of the transcript, or why there is none. */
 async function haikuCompaction($: EngineInterface, messages: Parameters<typeof compactTranscript>[0], instructions?: string): Promise<{ text: string } | { fail: string }> {
   let transcript = compactTranscript(messages)
@@ -5715,28 +5738,32 @@ async function haikuCompaction($: EngineInterface, messages: Parameters<typeof c
     model: COMPACT_MODEL,
     system: COMPACT_SYSTEM,
     prompt: `${transcript}\n\n---\nWrite the summary now.${instructions?.trim() ? `\nThe user asked the summary to keep or stress: ${instructions.trim()}` : ''}`,
-    maxTokens: 16000,
+    maxTokens: SUMMARY_MAX_TOKENS,
     effort: 'medium',
     timeoutMs: 240_000,
   })
   if (!r.isAnswered) return { fail: 'reason' in r ? String(r.reason) : 'no answer' }
+  if (mayBeCut(r.usage, SUMMARY_MAX_TOKENS)) return { fail: 'its summary reached the token cap and may be cut off' }
   return r.text.trim().length > 200 ? { text: r.text.trim() } : { fail: 'the summary came back empty' }
 }
 
-/** The quick handoff written by Haiku from the transcript, for a chat whose cache went cold; null when it fails. */
-async function haikuHandoff($: EngineInterface, messages: Parameters<typeof compactTranscript>[0]): Promise<string | null> {
+/** The quick handoff written by Haiku from the transcript, for a chat whose cache went cold, or why there is none. */
+async function haikuHandoff($: EngineInterface, messages: Parameters<typeof compactTranscript>[0]): Promise<{ text: string } | { fail: string }> {
   let transcript = compactTranscript(messages)
   if (transcript.length > COMPACT_MAX_CHARS) transcript = compactTranscript(messages, 300, 4000)
-  if (transcript.length > COMPACT_MAX_CHARS) return null
+  if (transcript.length > COMPACT_MAX_CHARS) return { fail: 'the chat is too long for Haiku' }
   const r = await $.model.complete({
     model: COMPACT_MODEL,
     system: 'You read a conversation between a user and Claude Code, an AI coding agent, and write the handoff the user asks for.',
     prompt: `${transcript}\n\n---\n${HANDOFF_PROMPT}`,
-    maxTokens: 4000,
+    maxTokens: HANDOFF_MAX_TOKENS,
     effort: 'medium',
+    // Someone waits on it: a reply at the cap takes some 90 seconds at the speed measured (about 200 tokens a second).
     timeoutMs: 120_000,
   })
-  return r.isAnswered && r.text.trim().length > 100 ? r.text.trim() : null
+  if (!r.isAnswered) return { fail: 'reason' in r ? String(r.reason) : 'no answer' }
+  if (mayBeCut(r.usage, HANDOFF_MAX_TOKENS)) return { fail: 'its handoff reached the token cap and may be cut off' }
+  return r.text.trim().length > 100 ? { text: r.text.trim() } : { fail: 'the handoff came back empty' }
 }
 
 export const register: Register = (on, options) => {
