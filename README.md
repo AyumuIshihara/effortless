@@ -138,7 +138,8 @@ list. Press Handoff again (or run `/effortless handoff off`) to call it off. A Q
 called off, with nothing cleared, if anything begins while it is written, and so is any handoff whose chat you leave
 (`/clear`, `/resume`) before it goes on. A handoff written as a turn (Full, or Quick when the fork writes nothing) is
 not cleared by itself: a band shows the start of what was written, and the chat is cleared only when you press its
-button (or run `/effortless handoff go`). A turn begun while it waits calls it off. The bars, Compact and the handoff
+button (or run `/effortless handoff go`). A turn begun while it waits calls it off. A chat of greetings and answered
+general questions only gets no Quick or auto handoff, and is not cleared. The bars, Compact and the handoff
 advice wait for subagents too.
 
 A handoff tells the next chat to check dated facts and git before it uses them, and lists what was skipped and what
@@ -150,7 +151,7 @@ at work, nothing typed in the prompt box and no bar open. A band counts down 10 
 handoff bar instead); then a Quick handoff is written (by Haiku if the cache has gone cold), and waits on the ready band. It
 never clears the chat by itself: press **Clear & carry on** when you are back, or ✕, or just send a message, which
 sets it aside. Commands still running in the background are not checked when you press, as with any handoff. **Not
-now**, ⇥, a handoff written and `/effortless handoff off` keep that chat quiet until its context grows 10 points; so
+now**, ⇥, a handoff written, nothing found to carry over and `/effortless handoff off` keep that chat quiet until its context grows 10 points; so
 do three that could not be written. The automatic compaction still runs if the chat reaches it first.
 
 <p align="center"><img src="docs/readme/handoff.png" alt="The Handoff bar with Quick and Full" width="100%"></p>

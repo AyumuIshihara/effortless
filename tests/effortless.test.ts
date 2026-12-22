@@ -1,7 +1,7 @@
 import { describe, expect, mock, test as baseTest } from 'claude-code/testing'
 import type { On } from 'claude-code'
 import type { Engine } from 'claude-code/testing'
-import { pastedKey, savedOnly, staysAt, contextShare, helperFloor, namedEffort, hotVisible, syncPlan, sameFolder, ownEntry, chatEntryOf, asUpdatedEntries, updatedFor, withUpdated, mayCopyIntoRunning, skipsReload, scopeArgs, folderOf, tipped, bounded, ceilingFor, modelCapped, helperCapped, loosestCeiling, heldToModel, judgedWhy, handoffEvidence, parseHandoffAnswer, withJevKey, parseVerdict, capped, resetLabel, HANDOFF_PROMPT, HANDOFF_FULL_PROMPT, handoffMessage, handoffStart, ownCommand, withAttachments, withMidTurn, helperQuestion, clipped, endsOnQuestion, keepsEffort, benchGrade, benchReport, judgeFailure, failureMessage, failureKind, jevModelOf, jevTested, contextFrom, userText, readConfig, asSpent, cacheColor, cacheLabel, cacheClock, cacheSafe, cacheTtlOf, mostlyCached, isFollowUp, parseJevAnswer, parseJevKey, savedText, forkOutcome, setupNext, setupBack, setupCounter, dashboardLines, flashColor, handoffGlowStep, weighted, handoffLook, isNewer, latestRelease, updateSnoozed, updateFailure, claudeCandidates, noClaudeHint, compactTranscript, judgeGlowSvg, judgeGlowAt, judgeBrightnessAt, JUDGE_RISE_MS, JUDGE_FADE_MS, JUDGE_PIECE_MS, marketplaceFromRoot, drawLine, drawLogged, updateLine, logDirOf, logFileOf, namedLines, renderLogName, timingLogName, newTimingBuffer, pushTiming } from '../hooks/register'
+import { saidNone, pastedKey, savedOnly, staysAt, contextShare, helperFloor, namedEffort, hotVisible, syncPlan, sameFolder, ownEntry, chatEntryOf, asUpdatedEntries, updatedFor, withUpdated, mayCopyIntoRunning, skipsReload, scopeArgs, folderOf, tipped, bounded, ceilingFor, modelCapped, helperCapped, loosestCeiling, heldToModel, judgedWhy, handoffEvidence, parseHandoffAnswer, withJevKey, parseVerdict, capped, resetLabel, HANDOFF_PROMPT, HANDOFF_FULL_PROMPT, handoffMessage, handoffStart, ownCommand, withAttachments, withMidTurn, helperQuestion, clipped, endsOnQuestion, keepsEffort, benchGrade, benchReport, judgeFailure, failureMessage, failureKind, jevModelOf, jevTested, contextFrom, userText, readConfig, asSpent, cacheColor, cacheLabel, cacheClock, cacheSafe, cacheTtlOf, mostlyCached, isFollowUp, parseJevAnswer, parseJevKey, savedText, forkOutcome, setupNext, setupBack, setupCounter, dashboardLines, flashColor, handoffGlowStep, weighted, handoffLook, isNewer, latestRelease, updateSnoozed, updateFailure, claudeCandidates, noClaudeHint, compactTranscript, judgeGlowSvg, judgeGlowAt, judgeBrightnessAt, JUDGE_RISE_MS, JUDGE_FADE_MS, JUDGE_PIECE_MS, marketplaceFromRoot, drawLine, drawLogged, updateLine, logDirOf, logFileOf, namedLines, renderLogName, timingLogName, newTimingBuffer, pushTiming } from '../hooks/register'
 import { artFrame, artPixel, MOVING } from '../hooks/art'
 import { isLight, lightHex, lightProps, setLight, setTheme, themedEls, themedSvg, tint, tintHex } from '../hooks/theme'
 
@@ -3321,6 +3321,9 @@ describe('handoff', () => {
     expect(HANDOFF_PROMPT).toContain('as of last check')
     expect(HANDOFF_PROMPT).toContain('Never present something planned, skipped or untested as done')
     expect(HANDOFF_PROMPT).toContain('Do not use tools')
+    // A chat of answered questions alone is not handed off; one with work, a decision or something open is.
+    expect(HANDOFF_PROMPT).toContain('general questions that were answered, with no work done, nothing read or looked up')
+    expect(HANDOFF_PROMPT).toContain('If in doubt, write the handoff')
     // Dated facts, skipped work and waiting approvals reach the full handoff too, which reuses the prompt's body.
     for (const p of [HANDOFF_PROMPT, HANDOFF_FULL_PROMPT]) {
       expect(p).toContain('the date the chat shows each was last checked')
@@ -3330,6 +3333,9 @@ describe('handoff', () => {
       expect(p).toContain('never a step to run')
     }
     expect(HANDOFF_FULL_PROMPT).not.toContain('Do not use tools')
+    // Full was asked for by name, and HANDOFF.md is written before the answer: it is never told to say NONE.
+    expect(HANDOFF_FULL_PROMPT).not.toContain('NONE')
+    expect(HANDOFF_FULL_PROMPT).toContain('no preamble or farewell.')
   })
 
   /** Presses ⇥ in the footer, makes the choices in the handoff bar, and presses Go. */
@@ -3743,6 +3749,57 @@ describe('handoff', () => {
       expect(forked).toEqual([])
       await footer.press({ key: 'handoff' })
       await footer.unmount()
+    })
+
+    test('an auto handoff that finds nothing to carry over is not tried again till the context grows 10 more', AUTO, async ($, on) => {
+      const { forked, ran, submitted } = handoffEngine(on, [], { fork: () => ({ value: { isAnswered: true, text: 'NONE', usage: USAGE } }) })
+      const world = autoWorld(on)
+      const toasts = toastsOf(on)
+      const mocked = await autoStart($, on)
+      for (let gone = 0; gone < 900_000; gone += 20_000) await mocked.advance(20_000)
+      expect(forked).toHaveLength(1)
+      expect(toasts.join(' ')).toContain('引き継ぐ内容がありません')
+      expect(toasts.join(' ')).not.toContain('作成できませんでした')
+      world.percent = 56
+      for (let gone = 0; gone < 400_000 && forked.length < 2; gone += 20_000) await mocked.advance(20_000)
+      expect(forked).toHaveLength(2)
+      expect(ran).not.toContain('clear')
+      expect(submitted).toEqual([])
+    })
+
+    test('NONE written of a chat that went on meanwhile does not hold it: it is asked again', AUTO, async ($, on) => {
+      let go: () => void = () => undefined
+      const gate = new Promise<void>(resolve => (go = resolve))
+      const { forked, ran } = handoffEngine(on, [], { fork: () => gate.then(() => ({ value: { isAnswered: true, text: 'NONE', usage: USAGE } })) })
+      autoWorld(on)
+      const toasts = toastsOf(on)
+      const mocked = await autoStart($, on)
+      for (let gone = 0; gone < 220_000 && forked.length === 0; gone += 1_000) await mocked.advance(1_000)
+      await startTurn($, 't1', 'build the thing')
+      go()
+      await mocked.advance(2_000)
+      await $.turn.complete({ turnId: 't1', answer: 'Built.', durationMs: 1, isAborted: false, reason: 'answer' } as never)
+      expect(toasts.join(' ')).not.toContain('引き継ぐ内容がありません')
+      expect(toasts.join(' ')).toContain('作成中に別の作業が始まりました')
+      for (let gone = 0; gone < 400_000 && forked.length < 2; gone += 5_000) await mocked.advance(5_000)
+      expect(forked).toHaveLength(2)
+      expect(ran).not.toContain('clear')
+    })
+
+    test('on a cold cache, NONE from Haiku holds the chat: Haiku is not asked again', AUTO, async ($, on) => {
+      const { forked, ran } = handoffEngine(on, [{ role: 'user', text: '1+1' }, { role: 'assistant', text: '2' }])
+      autoWorld(on)
+      let asked = 0
+      on('model.complete', () => {
+        asked++
+        return { value: { isAnswered: true as const, text: 'NONE', usage: USAGE } }
+      })
+      const mocked = await autoStart($, on)
+      await $.command.run({ command: 'effortless', args: 'cold' })
+      for (let gone = 0; gone < 900_000; gone += 20_000) await mocked.advance(20_000)
+      expect(asked).toBe(1)
+      expect(forked).toEqual([])
+      expect(ran).not.toContain('clear')
     })
 
     test('on a cold cache, a handoff Haiku may have been cut off in is not kept: nothing is forked, shown or cleared', AUTO, async ($, on) => {
@@ -5473,6 +5530,117 @@ describe('handoff', () => {
     expect(ran).not.toContain('clear')
     expect(submitted).toEqual([])
     expect(said.join(' ')).toContain('引き継ぐ内容がありません')
+    await footer.unmount()
+  })
+
+  test('saidNone takes NONE in marks or with more after it, and no handoff that only holds the word', () => {
+    for (const t of ['NONE', 'NONE\n', '**NONE**', '`NONE`.', '「NONE」', 'NONEです。', 'None.', '引き継ぐ内容はありません。NONE', `NONE\n\n${'x'.repeat(200)}`]) expect(saidNone(t)).toBe(true)
+    for (const t of ['', 'None of the tests ran.', 'NONEXISTENT.md is missing', 'Goal: ship. Blockers: NONE', `${'x'.repeat(120)}.\nNONE`, '- Project: demo\n- PRs: NONE']) expect(saidNone(t)).toBe(false)
+  })
+
+  test('NONE with a long explanation after it is still no handoff: nothing is cleared, sent or asked', async ($, on) => {
+    const { ran, submitted, forked } = handoffEngine(on, [], { fork: () => ({ value: { isAnswered: true, text: `**NONE**\n\n${'The chat held only a sum. '.repeat(10)}`, usage: USAGE } }) })
+    const said = toastsOf(on)
+    const mocked = mock.clock(on)
+    await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
+    const footer = await $.ui.mount(FOOTER)
+    await handOff($, footer, ['handoff-quick'])
+    await mocked.advance(2500)
+    expect(forked).toHaveLength(1)
+    expect(ran).not.toContain('clear')
+    expect(submitted).toEqual([])
+    expect(said.join(' ')).toContain('引き継ぐ内容がありません')
+    await footer.unmount()
+  })
+
+  test('NONE from a handoff written as a turn is not shown as one', async ($, on) => {
+    const { ran, submitted } = handoffEngine(on, [], { fork: () => ({ value: { isAnswered: false, reason: 'nothing-to-fork' } }) })
+    const said = toastsOf(on)
+    const mocked = mock.clock(on)
+    await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
+    const footer = await $.ui.mount(FOOTER)
+    await handOff($, footer, ['handoff-quick'])
+    await mocked.advance(1000)
+    expect(submitted.at(-1)).toBe(HANDOFF_PROMPT)
+    await startTurn($, 't9', HANDOFF_PROMPT)
+    await $.turn.complete({ turnId: 't9', answer: 'NONE', durationMs: 1, isAborted: false, reason: 'answer' } as never)
+    await mocked.advance(1500)
+    const band = await $.ui.mount(DESK_BAND)
+    expect(await drawn(band)).not.toContain('NONE')
+    await band.unmount()
+    expect(said.join(' ')).toContain('引き継ぐ内容がありません')
+    expect(said.join(' ')).not.toContain('作成できませんでした')
+    expect(ran).not.toContain('clear')
+    expect(submitted).toHaveLength(1)
+    await footer.unmount()
+  })
+
+  test('a full handoff whose answer opens with NONE is still shown: it was not told of the word', { options: { handoffSkill: 'session-handoff' } } as never, async ($, on) => {
+    const { ran } = handoffEngine(on)
+    const said = toastsOf(on)
+    const mocked = mock.clock(on)
+    await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
+    const footer = await $.ui.mount(FOOTER)
+    await handOff($, footer, ['handoff-full'])
+    await mocked.advance(1000)
+    await skillTurn($, 'session-handoff', 't9')
+    await $.turn.complete({ turnId: 't9', answer: 'NONE of the steps failed; saved to HANDOFF.md.', durationMs: 1, isAborted: false, reason: 'answer' } as never)
+    expect(ran).toContain('session-handoff')
+    expect(said.join(' ')).not.toContain('引き継ぐ内容がありません')
+    await footer.unmount()
+  })
+
+  test('after NONE, a handoff can be asked for again, and that one goes on', async ($, on) => {
+    let text = 'NONE'
+    const { forked, ran, submitted } = handoffEngine(on, [], { fork: () => ({ value: { isAnswered: true, text, usage: USAGE } }) })
+    const mocked = mock.clock(on)
+    await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
+    const footer = await $.ui.mount(FOOTER)
+    await handOff($, footer, ['handoff-quick'])
+    await mocked.advance(2500)
+    expect(ran).not.toContain('clear')
+    text = long('Goal: quick.')
+    await handOff($, footer, ['handoff-quick'])
+    await mocked.advance(2500)
+    expect(forked).toHaveLength(2)
+    expect(ran).toContain('clear')
+    expect(submitted.at(-1)).toContain('Goal: quick.')
+    await footer.unmount()
+  })
+
+  test('on a cold cache, NONE from Haiku ends the handoff: no fork is paid for', async ($, on) => {
+    const { forked, ran, submitted } = handoffEngine(on, [{ role: 'user', text: '1+1' }, { role: 'assistant', text: '2' }])
+    on('model.complete', () => ({ value: { isAnswered: true as const, text: 'NONE', usage: USAGE } }))
+    const said = toastsOf(on)
+    const mocked = mock.clock(on)
+    await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
+    await $.command.run({ command: 'effortless', args: 'cold' })
+    const footer = await $.ui.mount(FOOTER)
+    await handOff($, footer, ['handoff-quick'])
+    await mocked.advance(2500)
+    expect(forked).toEqual([])
+    expect(ran).not.toContain('clear')
+    expect(submitted).toEqual([])
+    expect(said.join(' ')).toContain('引き継ぐ内容がありません')
+    expect(String((await $.command.run({ command: 'effortless', args: 'debug' })).text)).toContain('キャッシュ切れ: Haiku の答えは引き継ぐ内容なし')
+    await footer.unmount()
+  })
+
+  test('on a cold cache, a chat read back with no text is not called empty: Haiku is not asked, a fork writes it', async ($, on) => {
+    const { forked } = handoffEngine(on, [{ role: 'user', text: '' }, { role: 'assistant', text: ' ' }])
+    let asked = 0
+    on('model.complete', () => {
+      asked++
+      return { value: { isAnswered: true as const, text: 'NONE', usage: USAGE } }
+    })
+    const mocked = mock.clock(on)
+    await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
+    await $.command.run({ command: 'effortless', args: 'cold' })
+    const footer = await $.ui.mount(FOOTER)
+    await handOff($, footer, ['handoff-quick'])
+    await mocked.advance(2500)
+    expect(asked).toBe(0)
+    expect(forked).toEqual([HANDOFF_PROMPT])
     await footer.unmount()
   })
 

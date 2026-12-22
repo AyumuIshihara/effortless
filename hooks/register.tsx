@@ -1991,6 +1991,13 @@ async function runCompact($: EngineInterface, note: string) {
 // The handoff: one click writes a handoff, clears the chat and sends the handoff into it as the first message.
 // The quick handoff is written by a fork, which has no tools: it says what the chat last saw and marks what it cannot
 // check. The full handoff (the person's own skill) is the one that inspects git and saves files.
+/** The one way a handoff may say there is nothing to carry over (see saidNone). Not in the full prompt: a person who
+ * picked Full asked for one, and HANDOFF.md would already be written over by the time it was said. */
+const HANDOFF_NONE =
+  ' If nothing in the chat needs carrying over, reply with only the word NONE instead: it holds only greetings, test ' +
+  'messages or general questions that were answered, with no work done, nothing read or looked up (files, web pages, ' +
+  'screens, command output), nothing changed, no decision, preference or limit stated, no request left undone, and nothing ' +
+  'waiting or left open. If in doubt, write the handoff.'
 export const HANDOFF_PROMPT = [
   'Write a handoff so this work can continue in a fresh chat that has no other context.',
   '',
@@ -2007,7 +2014,7 @@ export const HANDOFF_PROMPT = [
   'Give only the final state of anything that changed during the chat. Point to specs, plans and files instead of ' +
     'copying them. Leave out what is finished and no longer matters. Never include secrets, environment values or raw ' +
     'logs. Write in the language the user writes in. Short bullets, at most about 40 lines. Do not use tools. Reply ' +
-    'with the handoff only, no preamble or farewell. If the chat has no task, question or decision in it, only a greeting or a test, reply with only the word NONE.',
+    'with the handoff only, no preamble or farewell.' + HANDOFF_NONE,
 ].join('\n')
 
 /** The full handoff when no skill of the person's is picked: a turn that may check git and save the handoff, then
@@ -2025,6 +2032,7 @@ export const HANDOFF_FULL_PROMPT = [
     .slice(2)
     .join('\n')
     .replace('Do not use tools. ', '')
+    .replace(HANDOFF_NONE, '')
     .replace('as last seen in this chat. You cannot check now, so say "as of last check".', 'as checked in step 1.'),
 ].join('\n')
 
@@ -2215,6 +2223,19 @@ async function callOffHandoff($: EngineInterface, why = '取り消しました',
   return true
 }
 
+/** Ends a handoff whose writer found nothing to carry over: nothing is cleared. An auto handoff counts as written, not as
+ * missed: the same chat is not asked again till its context grows. `moves`: the chat's when the writing began; anything
+ * begun since was not seen by the writer, so it says nothing of the chat as it is now. */
+async function nothingToHandOff($: EngineInterface, moves?: number) {
+  if (moves !== undefined && (chatMoves !== moves || turnRunsOrWaits())) {
+    await callOffHandoff($, '取り消しました: 作成中に別の作業が始まりました。会話は消去していません')
+    return
+  }
+  if (handoffAuto !== undefined) autoHold.set(handoffChat, { quietBelow: handoffAuto + AUTO_REGROW, misses: 0 })
+  handoffAuto = undefined
+  await callOffHandoff($, 'やめました: この会話に引き継ぐ内容がありません。会話は消去していません')
+}
+
 /** Opens the handoff bar above the prompt: the footer's ⇥ and the swamp band's Handoff. Pressed again while a handoff
  * waits, it calls that handoff off. */
 async function openHandoffBar($: EngineInterface) {
@@ -2372,15 +2393,20 @@ async function writeHandoff($: EngineInterface, gen: number) {
       const got = messages?.length
         ? await haikuHandoff($, messages).catch((error: unknown) => ({ fail: String(error).slice(0, 80) }))
         : { fail: messages ? '会話が空です' : '会話を読み取れませんでした' }
+      const none = 'none' in got
       if ('text' in got) text = got.text
-      else haikuFail = got.fail
+      else if ('fail' in got) haikuFail = got.fail
       // Called off, or to be called off below since something began, while Haiku wrote: no fork is paid for.
       const moved = gen === handoffGen && text === undefined && handoffThen !== 'copy' ? await chatMoved($, moves) : ''
-      const did = gen !== handoffGen || moved ? 'Haiku の作成中に取り消し' : haikuFail === undefined ? 'Haiku が作成' : `Haiku が失敗（${haikuFail}）、${handoffAuto !== undefined ? '自動の引き継ぎを取り消し' : '会話のモデルで作成'}`
+      const did = gen !== handoffGen || moved ? 'Haiku の作成中に取り消し' : none ? 'Haiku の答えは引き継ぐ内容なし' : haikuFail === undefined ? 'Haiku が作成' : `Haiku が失敗（${haikuFail}）、${handoffAuto !== undefined ? '自動の引き継ぎを取り消し' : '会話のモデルで作成'}`
       await $.store.set('lastFork', { at: Date.now(), outcome: `キャッシュ切れ: ${did}` }).catch(() => undefined)
       if (gen !== handoffGen) return
       if (moved) {
         await callOffHandoff($, calledOff(moved))
+        return
+      }
+      if (none) {
+        await nothingToHandOff($, moves)
         return
       }
     }
@@ -2392,17 +2418,18 @@ async function writeHandoff($: EngineInterface, gen: number) {
       // prompt cache, no tools and no turn in the chat. Much quicker than a turn that may go exploring first.
       const startedAt = Date.now()
       const forked = await $.model.fork({ prompt: HANDOFF_PROMPT }).catch((error: unknown) => error)
-      outcome = forkOutcome(forked, Date.now() - startedAt)
+      const answered = forked as ModelForkResult
+      const none = answered?.isAnswered === true && saidNone(answered.text)
+      outcome = `${none ? '引き継ぐ内容なし: ' : ''}${forkOutcome(forked, Date.now() - startedAt)}`
       // Kept in the store: before a chat's first message the mod's session may start afresh, and its variables with it.
       await $.store.set('lastFork', { at: Date.now(), outcome: haikuFail === undefined ? outcome : `キャッシュ切れ: Haiku が失敗（${haikuFail}）、会話のモデルで作成: ${outcome}` }).catch(() => undefined)
-      const answered = forked as ModelForkResult
-      if (answered?.isAnswered && isHandoff(answered.text)) text = answered.text
-      else if (answered?.isAnswered) outcome = `応答が短すぎます: ${outcome}`
       // Nothing to hand off: a turn asked the same would only say so in the chat.
-      if (gen === handoffGen && answered?.isAnswered && answered.text.trim() === 'NONE') {
-        await callOffHandoff($, 'やめました: この会話に引き継ぐ内容がありません。会話は消去していません')
+      if (none) {
+        if (gen === handoffGen) await nothingToHandOff($, moves)
         return
       }
+      if (answered?.isAnswered && isHandoff(answered.text)) text = answered.text
+      else if (answered?.isAnswered) outcome = `応答が短すぎます: ${outcome}`
     }
     if (gen !== handoffGen) return
     // A copy clears nothing: what began meanwhile cuts nothing off.
@@ -5583,9 +5610,12 @@ const HANDOFF_MAX_TOKENS = 16_000
  * cap (2,048 tokens, measured at caps of 300 and 1,000), so a reply just past the cap may be whole: it is turned down as
  * well. A reply cut short for another reason (the context window) is not seen here. */
 const mayBeCut = (usage: { output_tokens: number }, cap: number) => usage.output_tokens >= cap
-/** Whether a reply is long enough to be a handoff: a word of failure ("I can't do that"), or the NONE that HANDOFF_PROMPT
- * asks for where there is nothing to hand off, must not take a chat's place. */
+/** Whether a reply is long enough to be a handoff: a word of failure ("I can't do that") must not take a chat's place. */
 const isHandoff = (text: string) => text.trim().length > 100
+/** Whether a reply opens with the NONE that HANDOFF_PROMPT asks for where there is nothing to hand off, in marks or with
+ * an explanation after it too, or a short reply that ends on it. Asked before isHandoff: an explanation may be long. */
+export const saidNone = (text: string) =>
+  /^[^\p{L}\p{N}]*NONE(?![A-Za-z0-9])/u.test(text) || (!isHandoff(text) && /(?:^|[\n.。])[^\p{L}\p{N}]*none[^\p{L}\p{N}]*$/iu.test(text))
 
 /** Haiku's summary of the transcript, or why there is none. */
 async function haikuCompaction($: EngineInterface, messages: Parameters<typeof compactTranscript>[0], instructions?: string): Promise<{ text: string } | { fail: string }> {
@@ -5607,7 +5637,9 @@ async function haikuCompaction($: EngineInterface, messages: Parameters<typeof c
 }
 
 /** The quick handoff written by Haiku from the transcript, for a chat whose cache went cold, or why there is none. */
-async function haikuHandoff($: EngineInterface, messages: Parameters<typeof compactTranscript>[0]): Promise<{ text: string } | { fail: string }> {
+async function haikuHandoff($: EngineInterface, messages: Parameters<typeof compactTranscript>[0]): Promise<{ text: string } | { fail: string } | { none: true }> {
+  // Nothing read: Haiku would find nothing to hand off in a chat that may hold work.
+  if (!messages.some(m => m.text.trim() || m.toolUses?.length || m.toolResults?.length)) return { fail: '会話を読み取れませんでした' }
   const transcript = transcriptForHaiku(messages)
   if (transcript === undefined) return { fail: '会話が長すぎて Haiku に送れません' }
   const r = await $.model.complete({
@@ -5621,6 +5653,7 @@ async function haikuHandoff($: EngineInterface, messages: Parameters<typeof comp
   })
   if (!r.isAnswered) return { fail: 'reason' in r ? String(r.reason) : '応答がありません' }
   if (mayBeCut(r.usage, HANDOFF_MAX_TOKENS)) return { fail: '引き継ぎが長さの上限に達し、途中で切れたおそれがあります' }
+  if (saidNone(r.text)) return { none: true }
   return isHandoff(r.text) ? { text: r.text.trim() } : { fail: '引き継ぎが短すぎます' }
 }
 
@@ -5874,7 +5907,10 @@ export const register: Register = (on, options) => {
     const handoffTurn = !e.agentId && handoffPhase === 'turn' && handoffTurnId !== undefined && e.turnId === handoffTurnId
     // The handoff this turn answered: what is done below, after the waits, is done to it only.
     const turnGen = handoffGen
-    const handoffAnswer = handoffTurn && e.reason === 'answer' && e.answer.trim() ? e.answer : undefined
+    const answered = handoffTurn && e.reason === 'answer' && e.answer.trim() ? e.answer : undefined
+    // The quick prompt's NONE is no handoff. A full one's answer is its own: neither prompt nor skill told of the word.
+    const nothing = answered !== undefined && !handoffFull && saidNone(answered)
+    const handoffAnswer = nothing ? undefined : answered
     // Written: the ready band shows its start and waits for the person.
     if (handoffAnswer !== undefined) {
       handoffText = handoffAnswer
@@ -5885,6 +5921,18 @@ export const register: Register = (on, options) => {
       result = await next(e)
     } finally {
       // The turn is over even when a hook after this one failed: a handoff must not wait on it for good.
+      if (handoffTurn && handoffAnswer === undefined && turnGen === handoffGen && handoffPhase === 'turn') {
+        if (nothing) {
+          await $.store.set('lastFork', { at: Date.now(), outcome: '会話の中で作成: 引き継ぐ内容なし' }).catch(() => undefined)
+          if (turnGen === handoffGen) await nothingToHandOff($).catch(() => undefined)
+        } else {
+          // Its own turn ended with no answer: nothing to send, nothing cleared.
+          resetHandoff()
+          await update($, handoffStage, () => null).catch(() => undefined)
+          await update($, handoffCard, () => null).catch(() => undefined)
+          $.ui.toast('effortless: 引き継ぎを作成できませんでした。会話は消去していません')
+        }
+      }
       if (!e.agentId) {
         // A message sent during this turn may begin one of its own next: it is given SENT_TURN_WAIT_MS from here, once
         // the hooks beneath have passed the end on.
@@ -5908,13 +5956,6 @@ export const register: Register = (on, options) => {
     if (handoffAnswer !== undefined && turnGen === handoffGen && handoffPhase === 'ready') {
       await update($, handoffCard, () => null)
       $.ui.invalidate('ui.render')
-    }
-    // Its own turn ended with no answer: nothing to send, nothing cleared.
-    if (handoffTurn && handoffAnswer === undefined && turnGen === handoffGen && handoffPhase === 'turn') {
-      resetHandoff()
-      await update($, handoffStage, () => null)
-      await update($, handoffCard, () => null)
-      $.ui.toast('effortless: 引き継ぎを作成できませんでした。会話は消去していません')
     }
     return result
   })

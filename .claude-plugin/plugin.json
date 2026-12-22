@@ -1,6 +1,6 @@
 {
   "name": "effortless",
-  "version": "1.74.1",
+  "version": "1.74.2",
   "description": "メッセージごとにエフォートを自動で選び、入力欄の近くに表示する。プロンプトキャッシュの残り時間の表示、会話の引き継ぎと圧縮も行う。",
   "types": "./types/index.d.ts",
   "engines": {
