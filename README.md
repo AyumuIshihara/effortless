@@ -43,10 +43,9 @@ it is built for. effortless uses it in three places:
 | | |
 |---|---|
 | **The judge** | reads each prompt and picks the effort, in about a second, on your own Claude login |
-| **Cheaper model when it can** | experimental, off by default. When on, a prompt the judge calls simple may run on Haiku 5.5 (or Sonnet 5.6, or Opus 5.6 from a Fable or Mythos chat; both need Claude Code 2.1.354 or later), never above your chat's model, but only when the switch pays: each model keeps its own prompt cache, so in a chat that is in use a switch to a model whose cache is cold often costs more than it saves ([why](#why-model-switching-is-off)) |
 | **Compaction** | every compaction, `/compact` and the automatic one included, is summarized by Haiku 5.5. If Haiku fails, Claude Code compacts as usual |
 
-The cheaper model is switched on in Settings → Model; compaction is switched in Settings → Handoff → Compact with.
+Compaction is switched in Settings → Handoff & alerts → Compact with.
 
 ## Install
 
@@ -205,17 +204,13 @@ Limits: four tasks, three runs each, mostly easy work where effortless goes low.
 saves less. Fresh chats through the API, not long chats on a plan. Run it again with `bash bench/agentic/run.sh`;
 all numbers and limits are in [bench/RESULTS.md](bench/RESULTS.md).
 
-## Why model switching is off
+## Why the model never changes
 
-Moving a simple prompt to Haiku looks cheap on a single prompt: the cheaper answers were good enough in 27 of 30 and
-cost 60 to 77% less. But each model keeps its own prompt cache, so a prompt moved mid-chat has to write the whole chat
-into the other model's cache first. Measured on an 80k-token chat, that costs about 5 times what staying on a warm
-Opus does (10 times for Sonnet). So **Cheaper model when it can** is off by default and marked experimental.
-That was measured at earlier prices. At Haiku 5.5's prices, writing a chat of under 90k tokens into a cold Haiku cache
-costs what reading it from a warm Opus 5.6 or 5.5 cache does, so when the option is on such a prompt on an Opus, Fable or
-Mythos chat now moves to Haiku; on a longer chat Haiku charges five times (a prompt over 100k tokens) and the prompt
-stays. On a Sonnet chat a cold Haiku still costs more, and so does a cold Sonnet anywhere. The check uses the chat's
-size before the prompt goes out, so a moved prompt whose tool calls grow it past 100k tokens pays the higher price.
+Only the effort changes; every prompt runs on the model you picked. Moving a simple prompt to Haiku looks cheap on a
+single prompt: the cheaper answers were good enough in 27 of 30 and cost 60 to 77% less. But each model keeps its own
+prompt cache, so a prompt moved mid-chat has to write the whole chat into the other model's cache first. Measured on an
+80k-token chat, that cost about 5 times what staying on a warm Opus did (10 times for Sonnet). The option to do it, and
+the offer to switch the chat to another model, were taken out in 1.73.1.
 [Details](bench/RESULTS.md#3-why-model-switching-is-off-node-benchquality-mjs).
 
 ## How often the judge is right
@@ -247,7 +242,7 @@ What this does and does not show:
 
 Effort only changes on Opus 5.6 and 5.5, Sonnet 5.6 and 5.5, Fable 5.2 and Mythos 5.2. On other models Auto pauses and the footer says `Paused`: on older models a change of effort between requests rewrote most of the prompt cache, which costs more than it saves. Haiku 5.5 has effort levels too, but in a chat on Haiku effortless leaves the effort as Claude Code set it.
 
-Mythos 5.2 is the same model as Fable 5.2, open to organizations Anthropic has verified. Its Max is the Fable/Mythos max above and a prompt is never moved to it. A suggestion never switches between Fable and Mythos; where the chat is on another model and the judge names Mythos, it offers Fable. The model row shows a Mythos button only on a Mythos chat, and it runs `/model claude-mythos-5-2`, as Claude Code has no alias for it. A subagent given an effort of its own (the Agent call's or its definition's) keeps that effort on every model. A measurement on Claude Code 2.1.330 (2026-11-23) read the same cache after low → high and high → low as with an unchanged effort.
+Mythos 5.2 is the same model as Fable 5.2, open to organizations Anthropic has verified. Its Max is the Fable/Mythos max above. A subagent given an effort of its own (the Agent call's or its definition's) keeps that effort on every model. A measurement on Claude Code 2.1.330 (2026-11-23) read the same cache after low → high and high → low as with an unchanged effort.
 
 Opus 5.6 and Sonnet 5.6 were added in this fork. They need Claude Code 2.1.354 or later. A measurement on that version (2026-12-22), in a chat of 104k tokens, read the whole cache after low → high, high → low, low → medium and medium → xhigh, as with an unchanged effort (max was not measured). Opus 4.8, measured the same way, rewrote it on three of the four changes.
 

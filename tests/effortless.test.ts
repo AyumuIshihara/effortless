@@ -1,7 +1,7 @@
 import { describe, expect, mock, test as baseTest } from 'claude-code/testing'
 import type { On } from 'claude-code'
 import type { Engine } from 'claude-code/testing'
-import { contextShare, routeTo, asOffered, modelArg, MODEL_PRICE, MODEL_READ, longPromptFactor, helperFloor, namedEffort, hotVisible, looksLikeRedo, REDO_STAY_PROMPTS, routeWorth, syncPlan, sameFolder, ownEntry, chatEntryOf, asUpdatedEntries, updatedFor, withUpdated, mayCopyIntoRunning, skipsReload, scopeArgs, folderOf, tipped, bounded, ceilingFor, modelCapped, helperCapped, loosestCeiling, heldToModel, judgedWhy, handoffEvidence, parseHandoffAnswer, withJevKey, parseVerdict, capped, resetLabel, HANDOFF_PROMPT, HANDOFF_FULL_PROMPT, handoffMessage, handoffStart, ownCommand, withAttachments, withMidTurn, helperQuestion, clipped, endsOnQuestion, keepsEffort, benchGrade, benchReport, judgeFailure, failureMessage, failureKind, jevModelOf, jevTested, contextFrom, userText, readConfig, asSpent, cacheColor, cacheLabel, cacheClock, cacheSafe, cacheTtlOf, mostlyCached, isFollowUp, parseJevAnswer, parseJevKey, savedText, forkOutcome, setupNext, setupBack, setupCounter, dashboardLines, flashColor, handoffGlowStep, weighted, handoffLook, isNewer, latestRelease, updateSnoozed, updateFailure, claudeCandidates, noClaudeHint, compactTranscript, judgeGlowSvg, judgeGlowAt, judgeBrightnessAt, JUDGE_RISE_MS, JUDGE_FADE_MS, JUDGE_STEP_MS, JUDGE_PIECE_MS, marketplaceFromRoot, drawLine, drawLogged, updateLine, logDirOf, logFileOf, namedLines, renderLogName, timingLogName, newTimingBuffer, pushTiming } from '../hooks/register'
+import { contextShare, helperFloor, namedEffort, hotVisible, syncPlan, sameFolder, ownEntry, chatEntryOf, asUpdatedEntries, updatedFor, withUpdated, mayCopyIntoRunning, skipsReload, scopeArgs, folderOf, tipped, bounded, ceilingFor, modelCapped, helperCapped, loosestCeiling, heldToModel, judgedWhy, handoffEvidence, parseHandoffAnswer, withJevKey, parseVerdict, capped, resetLabel, HANDOFF_PROMPT, HANDOFF_FULL_PROMPT, handoffMessage, handoffStart, ownCommand, withAttachments, withMidTurn, helperQuestion, clipped, endsOnQuestion, keepsEffort, benchGrade, benchReport, judgeFailure, failureMessage, failureKind, jevModelOf, jevTested, contextFrom, userText, readConfig, asSpent, cacheColor, cacheLabel, cacheClock, cacheSafe, cacheTtlOf, mostlyCached, isFollowUp, parseJevAnswer, parseJevKey, savedText, forkOutcome, setupNext, setupBack, setupCounter, dashboardLines, flashColor, handoffGlowStep, weighted, handoffLook, isNewer, latestRelease, updateSnoozed, updateFailure, claudeCandidates, noClaudeHint, compactTranscript, judgeGlowSvg, judgeGlowAt, judgeBrightnessAt, JUDGE_RISE_MS, JUDGE_FADE_MS, JUDGE_STEP_MS, JUDGE_PIECE_MS, marketplaceFromRoot, drawLine, drawLogged, updateLine, logDirOf, logFileOf, namedLines, renderLogName, timingLogName, newTimingBuffer, pushTiming } from '../hooks/register'
 import { ART_COLUMNS, artFrame, artPixel, MOVING } from '../hooks/art'
 import { isLight, lightHex, lightProps, setLight, setTheme, themedEls, themedSvg, tint, tintHex } from '../hooks/theme'
 
@@ -57,7 +57,7 @@ function engine(on: On, env: Record<string, string> = {}, sessionModel = 'claude
     }) as never)
     on('store.keys', (() => ({ value: Object.keys(stored) })) as never)
   } else mock.store(on, stored)
-  mock.env(on, { EFFORTLESS_MODEL_UI: '1', ...env })
+  mock.env(on, env)
   on('prompt.submit', (_$, e) => ({ text: e.text }))
   on('ui.status', () => ({ value: undefined }))
   on('session.messages', () => ({ value: said }) as never)
@@ -65,21 +65,19 @@ function engine(on: On, env: Record<string, string> = {}, sessionModel = 'claude
   on('command.list', () => ({ value: [{ name: 'model' }, { name: 'effort' }, { name: 'session-handoff', source: 'user' }] as never }))
 }
 
-/** What the app does before a command returns (measured on 2.1.354): /model says the switch, /compact runs the
+/** What the app does before a command returns (measured on 2.1.354): /compact runs the
  * session.compact event, /clear ends the chat. A mock that only answers stands for another mod's hook. */
 const asApp = {
-  model: ($: Engine, to: string) => $.classic.PostModelSwitch({ from_model: 'claude-opus-5-5', to_model: to, requested_model: null, source: 'command', context_tokens: 0 } as never),
   compact: ($: Engine) => $.session.compact({ messages: [{ role: 'user', text: 'The chat.', toolUses: [] }] } as never),
   clear: ($: Engine, sessionId: string) => $.session.end({ reason: 'clear', sessionId } as never),
 }
 
 /** Records the slash commands the mod runs, as the person's own /model and /effort. */
-function recordCommands(on: On, app?: Engine) {
+function recordCommands(on: On) {
   const ran: string[] = []
   on('classic.PostModelSwitch', () => ({}) as never)
   on('command.run', async (_$, e) => {
     ran.push(`/${e.command} ${e.args}`)
-    if (app && e.command === 'model') await asApp.model(app, `claude-${e.args}-5-5`)
     return { text: 'ok' }
   })
   return ran
@@ -157,7 +155,7 @@ async function clickable(ui: { drawn: () => Promise<unknown> }, layer: string) {
 }
 
 describe('auto', () => {
-  test('with the cheaper model off, effort follows the judge and the model stays the one in use', { options: { modelAuto: 'off' } } as never, async ($, on) => {
+  test('effort follows the judge and the model stays the one in use, whatever model the judge names', async ($, on) => {
     engine(on)
     judgeSays(on, '{"model":"haiku","effort":"low","why":"simple question"}')
     const sent = recordSteps(on)
@@ -184,60 +182,6 @@ describe('auto', () => {
     expect(sent[2].effort).toBe('xhigh')
   })
 
-  test('routeWorth: a switch to a cold model pays only when it still comes out cheaper', () => {
-    const big = 100_000
-    // Opus chat, cache warm: a cold Sonnet writes the whole chat and costs more; a warm Sonnet is far cheaper.
-    expect(routeWorth('sonnet', 'opus', big, { to: false, inUse: true })).toBe(false)
-    expect(routeWorth('sonnet', 'opus', big, { to: true, inUse: true })).toBe(true)
-    // Haiku 5.5 charges a prompt over 100k tokens five times its price. In a chat over that, a cold Haiku writes the whole
-    // chat ($1 a million tokens) against a warm Opus read ($0.20): more. A warm Haiku ($0.05) reads it for less.
-    const long = 200_000
-    expect(routeWorth('haiku', 'opus', long, { to: false, inUse: true })).toBe(false)
-    expect(routeWorth('haiku', 'opus', long, { to: true, inUse: true })).toBe(true)
-    // Well below 100k tokens, a cold Haiku writes the chat ($0.20) for what a warm Opus reads it for, and routeWorth sends
-    // a switch at the same cost to the cheaper model. Within a tenth of 100k, the new message may take the prompt over it,
-    // so the chat is taken for a long one at five times the price.
-    expect(routeWorth('haiku', 'opus', 89_999, { to: false, inUse: true })).toBe(true)
-    expect(routeWorth('haiku', 'opus', 90_000, { to: false, inUse: true })).toBe(false)
-    expect(longPromptFactor('haiku', 89_999)).toBe(1)
-    expect(longPromptFactor('haiku', 90_000)).toBe(5)
-    expect(longPromptFactor('opus', 1_000_000)).toBe(1)
-    // The chat's own cache gone cold: staying would write it all again on Opus, so Sonnet wins even cold.
-    expect(routeWorth('sonnet', 'opus', big, { to: false, inUse: false })).toBe(true)
-    // No context size known: route as before.
-    expect(routeWorth('sonnet', 'opus', 0, { to: false, inUse: true })).toBe(true)
-  })
-
-  test('routeWorth: a warm cache is read at each model\'s own cache price, not one share of its input price', () => {
-    // At today's prices the decisions are the ones the old share gave too; the MODEL_READ lines at the end hold the prices.
-    const big = 100_000
-    // A cache read is $0.20 a million tokens on Mythos 5.2, Fable 5.2 and Opus 5.5 alike: moving from a warm Mythos or
-    // Fable chat to a warm Opus reads the context at the same cost, and the prompt and answer cost less on Opus, so it pays.
-    expect(routeWorth('opus', 'mythos', big, { to: true, inUse: true })).toBe(true)
-    expect(routeWorth('opus', 'fable', big, { to: true, inUse: true })).toBe(true)
-    expect(routeWorth('sonnet', 'mythos', big, { to: true, inUse: true })).toBe(true)
-    // A cold Sonnet writes the whole chat, far more than reading the warm Mythos cache.
-    expect(routeWorth('sonnet', 'mythos', big, { to: false, inUse: true })).toBe(false)
-    // A cold Opus writes the whole chat, far more than reading Mythos's warm cache.
-    expect(routeWorth('opus', 'mythos', big, { to: false, inUse: true })).toBe(false)
-    expect(MODEL_READ.mythos).toBe(MODEL_READ.opus)
-    expect(MODEL_READ.sonnet).toBe(MODEL_READ.opus / 2)
-  })
-
-  test('a prompt the judge calls simple runs on Haiku 5.5; the next hard one is back on the chat model', { options: { modelAuto: 'on' } } as never, async ($, on) => {
-    engine(on)
-    let verdict = '{"model":"haiku","effort":"low","why":"simple question"}'
-    on('model.complete', () => ({ value: { isAnswered: true as const, text: verdict, usage: USAGE } }))
-    const sent = recordSteps(on)
-    await $.prompt.submit({ text: 'vad heter mappen?', wait: false, origin: { kind: 'composer' } })
-    await step($)
-    expect(sent[0]).toEqual({ model: 'claude-haiku-5-5', effort: 'low' })
-    verdict = '{"model":"opus","effort":"high","why":"big refactor"}'
-    await $.prompt.submit({ text: 'refactor the whole auth layer', wait: false, origin: { kind: 'composer' } })
-    await step($)
-    expect(sent[1]).toEqual({ model: 'claude-opus-5-5', effort: 'high' })
-  })
-
   for (const id of ['claude-opus-5-6', 'claude-sonnet-5-6']) {
     test(`Auto runs on ${id}: the judged effort goes out, and the footer is not Paused`, async ($, on) => {
       engine(on, {}, id)
@@ -255,22 +199,7 @@ describe('auto', () => {
     })
   }
 
-  test('a Fable chat routed to Opus keeps to the Max for every model, not Fable max', { options: { modelAuto: 'on', effortCeiling: 'medium', fableEffortCeiling: 'xhigh' } } as never, async ($, on) => {
-    engine(on, {}, 'claude-fable-5-2')
-    on('model.complete', () => ({ value: { isAnswered: true as const, text: '{"model":"opus","effort":"xhigh","why":"x"}', usage: USAGE } }))
-    const sent = recordSteps(on)
-    const footer = await $.ui.mount(FOOTER)
-    await $.prompt.submit({ text: 'tidy the helper names', wait: false, origin: { kind: 'composer' } })
-    for await (const _ of $.turn.step({ turnId: 't1', index: 0, model: 'claude-fable-5-2', effort: 'high', messageCount: 1 })) {
-      // drain
-    }
-    expect(sent[0]).toEqual({ model: 'claude-opus-5-6', effort: 'medium' })
-    // The band follows: it shows the effort that went out.
-    expect(await drawn(footer)).toContain('Medium')
-    await footer.unmount()
-  })
-
-  test('a typed skill is judged like a prompt (told what it is); the app\'s own commands are not', { options: { modelAuto: 'on' } } as never, async ($, on) => {
+  test('a typed skill is judged like a prompt (told what it is); the app\'s own commands are not', async ($, on) => {
     engine(on)
     const asked: string[] = []
     on('model.complete', (_$, e) => {
@@ -283,7 +212,7 @@ describe('auto', () => {
     await step($)
     expect(asked.length).toBe(1)
     expect(asked[0]).toContain('slash command that runs a skill')
-    expect(sent[0].model).toBe('claude-haiku-5-5')
+    expect(sent[0].effort).toBe('low')
     // /model is the app's own: never judged.
     await $.prompt.submit({ text: '/model', wait: false, origin: { kind: 'composer' } })
     expect(asked.length).toBe(1)
@@ -398,17 +327,7 @@ describe('manual effort', () => {
 })
 
 describe('model in use', () => {
-  test('a Mythos chat shows a Mythos button among the models', { options: { modelAuto: 'off' } } as never, async ($, on) => {
-    engine(on, {}, 'claude-mythos-5-2')
-    judgeSays(on, '{"model":"mythos","effort":"high","why":"x"}')
-    await $.prompt.submit({ text: 'ok', wait: false, origin: { kind: 'composer' } })
-    const ui = await $.ui.mount({ plugin: 'effortless', surface: 'terminal', ...BAND })
-    await ui.redraw()
-    expect((await ui.find({ key: 'm-mythos' }))?.text).toContain('Mythos')
-    expect((await ui.find({ key: 'm-fable' }))?.text).toContain('Fable')
-  })
-
-  test('a switch in the app moves the band, and effort applies to the new model at once', { options: { modelAuto: 'off' } } as never, async ($, on) => {
+  test('a switch in the app moves the band, and effort applies to the new model at once', async ($, on) => {
     engine(on)
     judgeSays(on, '{"model":"haiku","effort":"low","why":"kort"}')
     const sent = recordSteps(on)
@@ -421,14 +340,10 @@ describe('model in use', () => {
     await $.prompt.submit({ text: 'ok', wait: false, origin: { kind: 'composer' } })
     const ui = await $.ui.mount({ plugin: 'effortless', surface: 'terminal', ...BAND })
     await ui.redraw()
-    expect((await ui.find({ key: 'm-haiku' }))?.text).toContain('Haiku')
 
     // The person picks Opus in the app.
     await switchTo('claude-haiku-5-5', 'claude-opus-5-5')
     await ui.redraw()
-    expect((await ui.find({ key: 'm-opus' }))?.text).toContain('Opus')
-    // Mythos is offered only on a Mythos chat.
-    expect(await ui.find({ key: 'm-mythos' })).toBeUndefined()
 
     await step($, 'medium')
     expect(sent[0]).toEqual({ model: 'claude-opus-5-5', effort: 'low' })
@@ -436,43 +351,19 @@ describe('model in use', () => {
   })
 })
 
-describe('two autos', () => {
-  test('Auto for model starts off: effort follows the judge and no model is suggested', async ($, on) => {
+describe('auto off', () => {
+  test('no judge is asked, and the effort is left alone', async ($, on) => {
     engine(on)
-    judgeSays(on, '{"model":"sonnet","effort":"low","why":"simple"}')
-    const ran = recordCommands(on)
+    const asked = judgeSays(on, '{"model":"haiku","effort":"low","why":"simple"}')
     const sent = recordSteps(on)
+    mock.clock(on)
     const ui = await $.ui.mount({ plugin: 'effortless', surface: 'terminal', ...BAND })
     expect((await ui.find({ key: 'auto' }))?.text).toContain('Auto on')
-    expect((await ui.find({ key: 'auto-model' }))?.text).toContain('Auto off')
-
-    await $.prompt.submit({ text: 'hej', wait: false, origin: { kind: 'composer' } })
-    await ui.redraw()
-    expect(await ui.find({ key: 'accept' })).toBeUndefined()
-
-    await step($, 'medium')
-    expect(sent[0].effort).toBe('low')
-    expect(ran).toEqual([])
-    await ui.unmount()
-  })
-
-  test('Auto for effort off: the judge may still suggest a model, effort is left alone', async ($, on) => {
-    engine(on)
-    judgeSays(on, '{"model":"haiku","effort":"low","why":"simple"}')
-    const ran = recordCommands(on)
-    const mocked = mock.clock(on)
-    on('turn.complete', () => ({ text: '' }))
-    const ui = await $.ui.mount({ plugin: 'effortless', surface: 'terminal', ...BAND })
     await ui.press({ key: 'auto' })
-    await ui.press({ key: 'auto-model' })
-
     await $.prompt.submit({ text: 'hej', wait: false, origin: { kind: 'composer' } })
-    await ui.redraw()
-    expect(await ui.find({ key: 'accept' })).toBeDefined()
-
-    await $.turn.complete({ turnId: 't1', answer: '', durationMs: 1, isAborted: false, reason: 'completed' } as never)
-    await mocked.advance(10)
-    expect(ran).toEqual([])
+    await step($, 'medium')
+    expect(asked).toEqual([])
+    expect(sent[0]).toEqual({ model: 'claude-opus-5-5', effort: 'medium' })
     await ui.unmount()
   })
 })
@@ -487,32 +378,6 @@ describe('typed commands', () => {
     })
     return filled
   }
-
-  test('a model click types /model into an empty box for you to send', async ($, on) => {
-    engine(on)
-    const filled = box(on, '')
-    const ran = recordCommands(on)
-    const ui = await $.ui.mount({ plugin: 'effortless', surface: 'terminal', ...BAND })
-
-    await ui.press({ key: 'm-haiku' })
-
-    expect(filled).toEqual(['/model haiku'])
-    expect(ran).toEqual([])
-    await ui.unmount()
-  })
-
-  test('with a draft in the box nothing is overwritten and the mod runs the model switch itself', async ($, on) => {
-    engine(on)
-    const filled = box(on, 'ett halvskrivet meddelande')
-    const ran = recordCommands(on, $)
-    const ui = await $.ui.mount({ plugin: 'effortless', surface: 'terminal', ...BAND })
-
-    await ui.press({ key: 'm-haiku' })
-
-    expect(filled).toEqual([])
-    expect(ran).toEqual(['/model haiku'])
-    await ui.unmount()
-  })
 
   test('an effort click sets the effort at once and also types /effort for the app', async ($, on) => {
     engine(on)
@@ -732,29 +597,6 @@ describe('footer text', () => {
   test('nothing is drawn above the prompt on desktop', async ($, on) => {
     engine(on)
     await drawsNothing($, DESK_BAND)
-  })
-
-  test('a model suggestion still asks above the prompt on desktop', async ($, on) => {
-    engine(on)
-    judgeSays(on, '{"model":"haiku","effort":"low","why":"simple"}')
-    mock.clock(on)
-    const rows = await $.ui.mount({ plugin: 'effortless', surface: 'terminal', ...BAND })
-    await rows.press({ key: 'auto-model' })
-
-    await $.prompt.submit({ text: 'hej', wait: false, origin: { kind: 'composer' } })
-    const ask = await $.ui.mount(DESK_BAND)
-    expect(await ask.find({ key: 'accept' })).toBeDefined()
-    await ask.unmount()
-    await rows.unmount()
-  })
-
-  test('the model row is paused: effort only, unless EFFORTLESS_MODEL_UI=1', async ($, on) => {
-    engine(on, { EFFORTLESS_MODEL_UI: '0' })
-    const ui = await $.ui.mount({ plugin: 'effortless', surface: 'terminal', ...BAND })
-    expect(await ui.find({ key: 'e-high' })).toBeDefined()
-    expect(await ui.find({ key: 'm-opus' })).toBeUndefined()
-    expect(await ui.find({ key: 'auto-model' })).toBeUndefined()
-    await ui.unmount()
   })
 })
 
@@ -1235,76 +1077,6 @@ describe('a command that returns without having run', () => {
     const own = (await $.session.compact({ trigger: 'manual', messages: [{ role: 'user', text: 'Another chat.', toolUses: [] }] } as never)) as { skip?: string }
     expect(own.skip).toBeUndefined()
   })
-
-  for (const [what, to] of [['an id with no family in its name (a gateway)', 'my-gateway-small'], ['a model of another family (an alias set so)', 'claude-sonnet-5-5']]) test(`/model that switched to ${what} is taken for the switch`, async ($, on) => {
-    engine(on)
-    judgeSays(on, '{"model":"haiku","effort":"low","why":"simple"}')
-    on('classic.PostModelSwitch', () => ({}) as never)
-    on('command.run', async () => {
-      await asApp.model($, to)
-      return { text: 'done' }
-    })
-    const toasts: string[] = []
-    on('ui.toast', (_$, e) => {
-      toasts.push(String((e as { text?: string }).text ?? e))
-      return { value: undefined } as never
-    })
-    const mocked = mock.clock(on)
-    const ui = await $.ui.mount({ plugin: 'effortless', surface: 'terminal', ...BAND })
-    await ui.press({ key: 'auto-model' })
-    await $.prompt.submit({ text: 'hej', wait: false, origin: { kind: 'composer' } })
-    expect(await ui.find({ key: 'accept' })).toBeDefined()
-    await $.command.run({ command: 'effortless', args: 'switch' })
-    await mocked.advance(1000)
-    expect(toasts.join(' ')).not.toContain('the model was not switched')
-    await ui.redraw()
-    expect(await ui.find({ key: 'accept' })).toBeUndefined()
-    await ui.unmount()
-  })
-
-  test("/model answered by another mod is not taken for a switch by a resumed chat's own model", async ($, on) => {
-    engine(on)
-    judgeSays(on, '{"model":"haiku","effort":"low","why":"simple"}')
-    on('classic.PostModelSwitch', () => ({}) as never)
-    on('command.run', async () => {
-      await $.classic.PostModelSwitch({ from_model: 'claude-opus-5-5', to_model: 'claude-sonnet-5-5', requested_model: null, source: 'resume', context_tokens: 0 } as never)
-      return { text: 'answered by another mod' }
-    })
-    const toasts: string[] = []
-    on('ui.toast', (_$, e) => {
-      toasts.push(String((e as { text?: string }).text ?? e))
-      return { value: undefined } as never
-    })
-    const mocked = mock.clock(on)
-    const ui = await $.ui.mount({ plugin: 'effortless', surface: 'terminal', ...BAND })
-    await ui.press({ key: 'auto-model' })
-    await $.prompt.submit({ text: 'hej', wait: false, origin: { kind: 'composer' } })
-    await $.command.run({ command: 'effortless', args: 'switch' })
-    await mocked.advance(1000)
-    expect(toasts.join(' ')).toContain('the model was not switched (answered by another mod)')
-    await ui.unmount()
-  })
-
-  test('/model answered by another mod is not taken for a switch: a toast says so and the suggestion stays', async ($, on) => {
-    engine(on)
-    judgeSays(on, '{"model":"haiku","effort":"low","why":"simple"}')
-    on('command.run', () => ({ text: 'answered by another mod' }))
-    const toasts: string[] = []
-    on('ui.toast', (_$, e) => {
-      toasts.push(String((e as { text?: string }).text ?? e))
-      return { value: undefined } as never
-    })
-    const mocked = mock.clock(on)
-    const ui = await $.ui.mount({ plugin: 'effortless', surface: 'terminal', ...BAND })
-    await ui.press({ key: 'auto-model' })
-    await $.prompt.submit({ text: 'hej', wait: false, origin: { kind: 'composer' } })
-    await $.command.run({ command: 'effortless', args: 'switch' })
-    await mocked.advance(1000)
-    expect(toasts.join(' ')).toContain('the model was not switched (answered by another mod)')
-    await ui.redraw()
-    expect(await ui.find({ key: 'accept' })).toBeDefined()
-    await ui.unmount()
-  })
 })
 
 describe('cache guard', () => {
@@ -1370,7 +1142,7 @@ describe('cache guard', () => {
     expect(helperCapped('high', 'claude-opus-5-5', { ceiling: 'max', fableCeiling: 'low' })).toBe('high')
   })
 
-  test('Mythos 5.2 is the same model as Fable 5.2: it keeps to Fable max and is never routed to', () => {
+  test('Mythos 5.2 is the same model as Fable 5.2: it keeps to Fable max', () => {
     const cfg = { floor: 'low', ceiling: 'max', fableCeiling: 'high' } as const
     expect(ceilingFor('mythos', cfg)).toBe('high')
     expect(ceilingFor('mythos', { ceiling: 'xhigh', fableCeiling: 'same' })).toBe('xhigh')
@@ -1383,26 +1155,6 @@ describe('cache guard', () => {
     const p = { model: 'mythos', effort: 'xhigh', why: 'hard', by: 'haiku' } as const
     expect(heldToModel(p, null, 'mythos', opts).current).toMatchObject({ effort: 'medium', why: 'your settings' })
     expect(heldToModel(p, null, 'opus', opts).current).toMatchObject({ effort: 'xhigh', why: 'hard' })
-    // A verdict of Fable or Mythos never moves the prompt; a cheaper verdict can leave a Mythos chat, like a Fable one.
-    expect(routeTo('mythos', 'mythos')).toBeNull()
-    expect(routeTo('mythos', 'sonnet')).toBeNull()
-    expect(routeTo('fable', 'mythos')).toBeNull()
-    expect(routeTo('sonnet', 'mythos')).toBe('sonnet')
-    expect(routeTo('sonnet', 'fable')).toBe('sonnet')
-    expect(routeTo('opus', 'mythos')).toBe('opus')
-    expect(routeTo('sonnet', 'opus')).toBe('sonnet')
-    expect(MODEL_PRICE.mythos).toBe(MODEL_PRICE.fable)
-    // A suggestion never swaps Fable and Mythos, and offers Fable where the chat is on neither (Mythos needs a verified organization).
-    expect(asOffered('mythos', 'fable')).toBe('fable')
-    expect(asOffered('fable', 'mythos')).toBe('mythos')
-    expect(asOffered('mythos', 'mythos')).toBe('mythos')
-    expect(asOffered('mythos', 'opus')).toBe('fable')
-    expect(asOffered('fable', 'opus')).toBe('fable')
-    expect(asOffered('sonnet', 'mythos')).toBe('sonnet')
-    // Claude Code has no alias for Mythos: /model is given its full id.
-    expect(modelArg('mythos')).toBe('claude-mythos-5-2')
-    expect(modelArg('fable')).toBe('fable')
-    expect(modelArg('sonnet')).toBe('sonnet')
     // The judge's answers name it.
     expect(parseVerdict('{"model":"mythos","effort":"high","why":"x"}')?.model).toBe('mythos')
     expect(parseVerdict('{"model":"claude-mythos-5-2","effort":"high","why":"x"}')?.model).toBe('mythos')
@@ -1439,7 +1191,7 @@ describe('cache guard', () => {
     let model = 'claude-opus-5-5'
     // engine() with a session model that changes partway.
     mock.store(on)
-    mock.env(on, { EFFORTLESS_MODEL_UI: '1' })
+    mock.env(on, {})
     on('prompt.submit', (_$, e) => ({ text: e.text }))
     on('ui.status', () => ({ value: undefined }))
     on('session.messages', () => ({ value: [] }) as never)
@@ -1483,7 +1235,7 @@ describe('cache guard', () => {
   test('typed mid-turn on Fable, a named level above what runs there raises the turn at once', { options: { fableEffortCeiling: 'medium' } } as never, async ($, on) => {
     let model = 'claude-opus-5-5'
     mock.store(on)
-    mock.env(on, { EFFORTLESS_MODEL_UI: '1' })
+    mock.env(on, {})
     on('prompt.submit', (_$, e) => ({ text: e.text }))
     on('ui.status', () => ({ value: undefined }))
     on('session.messages', () => ({ value: [] }) as never)
@@ -1580,45 +1332,6 @@ describe('footer', () => {
     expect(sent[0].effort).toBe('low')
     expect(ran).toEqual([])
   })
-
-  test('a different model is only suggested, and /effortless switch switches it', async ($, on) => {
-    engine(on)
-    judgeSays(on, '{"model":"haiku","effort":"low","why":"simple"}')
-    const ran = recordCommands(on, $)
-    const mocked = mock.clock(on)
-    const ui = await $.ui.mount({ plugin: 'effortless', surface: 'terminal', ...BAND })
-    await ui.press({ key: 'auto-model' })
-
-    await $.prompt.submit({ text: 'hej', wait: false, origin: { kind: 'composer' } })
-    await mocked.advance(10)
-    expect(ran.some(c => c.startsWith('/model'))).toBe(false)
-    await ui.redraw()
-    expect(await ui.find({ key: 'accept' })).toBeDefined()
-
-    await ui.press({ key: 'accept' })
-    expect(ran).toContain('/model haiku')
-    await ui.unmount()
-  })
-
-  test('Keep turns the suggestion down and it does not come back', async ($, on) => {
-    engine(on)
-    judgeSays(on, '{"model":"haiku","effort":"low","why":"simple"}')
-    recordCommands(on)
-    const mocked = mock.clock(on)
-    const ui = await $.ui.mount({ plugin: 'effortless', surface: 'terminal', ...BAND })
-    await ui.press({ key: 'auto-model' })
-
-    await $.prompt.submit({ text: 'hej', wait: false, origin: { kind: 'composer' } })
-    await mocked.advance(10)
-    await ui.redraw()
-    await ui.press({ key: 'decline' })
-    await $.prompt.submit({ text: 'hej igen', wait: false, origin: { kind: 'composer' } })
-    await mocked.advance(10)
-    await ui.redraw()
-
-    expect(await ui.find({ key: 'accept' })).toBeUndefined()
-    await ui.unmount()
-  })
 })
 
 describe('band', () => {
@@ -1701,24 +1414,12 @@ describe('review fixes', () => {
     expect(sent[1].effort).toBe('low')
   })
 
-  test('/effortless switch switches to the suggested model and /effortless keep turns it down', async ($, on) => {
+  test('/effortless with a word it does not know says what it takes', async ($, on) => {
     engine(on)
-    judgeSays(on, '{"model":"haiku","effort":"low","why":"simple"}')
-    const ran = recordCommands(on, $)
-    const mocked = mock.clock(on)
-    const ui = await $.ui.mount({ plugin: 'effortless', surface: 'terminal', ...BAND })
-    await ui.press({ key: 'auto-model' })
-
-    await $.prompt.submit({ text: 'hej', wait: false, origin: { kind: 'composer' } })
-    const result = await $.command.run({ command: 'effortless', args: 'switch' })
-    await mocked.advance(10)
-    expect(String(result.text)).toContain('haiku')
-    expect(ran).toContain('/model haiku')
-
-    await $.prompt.submit({ text: 'a new question about something else', wait: false, origin: { kind: 'composer' } })
-    const kept = await $.command.run({ command: 'effortless', args: 'keep' })
-    expect(String(kept.text)).toContain('Keeping')
-    await ui.unmount()
+    mock.clock(on)
+    const ran = recordCommands(on)
+    expect(String((await $.command.run({ command: 'effortless', args: 'switch' })).text)).toContain('No such command: switch')
+    expect(ran).toEqual([])
   })
 })
 
@@ -1747,7 +1448,6 @@ describe('judge choice (plugin settings)', () => {
       compactWith: 'haiku',
       handoffButton: 'advised',
       autoHandoff: 'off',
-      modelAuto: 'off',
       helpers: 'off',
       theme: 'violet',
       appearance: 'auto',
@@ -2894,7 +2594,7 @@ describe('handoff', () => {
     let chatId = 'chat-a'
     let clears = 0
     on('session.id', () => ({ value: over.chat ? over.chat() : chatId }) as never)
-    mock.env(on, { EFFORTLESS_MODEL_UI: '1' })
+    mock.env(on, {})
     on('ui.status', () => ({ value: undefined }))
     on('session.messages', () => ({ value: said }) as never)
     on('session.model', () => ({ value: 'claude-opus-5-5' }))
@@ -4786,7 +4486,7 @@ describe('handoff', () => {
 
   test('the handoff is written by a fork: no turn in the chat, then cleared and sent', async ($, on) => {
     mock.store(on)
-    mock.env(on, { EFFORTLESS_MODEL_UI: '1' })
+    mock.env(on, {})
     on('ui.status', () => ({ value: undefined }))
     on('session.messages', () => ({ value: [] }) as never)
     let chatId = 'chat-a'
@@ -4831,7 +4531,7 @@ describe('handoff', () => {
   test('without a fork (no reply yet, or it failed) the handoff is written as a turn, then cleared and sent', async ($, on) => {
     // engine() without its prompt.submit, so this test can see what the mod sends.
     mock.store(on)
-    mock.env(on, { EFFORTLESS_MODEL_UI: '1' })
+    mock.env(on, {})
     on('ui.status', () => ({ value: undefined }))
     on('session.messages', () => ({ value: [] }) as never)
     let chatId = 'chat-a'
@@ -4979,7 +4679,7 @@ describe('handoff', () => {
 
   test('a fork that writes nothing says why: in a toast and in /effortless debug, and the turn takes over', async ($, on) => {
     mock.store(on)
-    mock.env(on, { EFFORTLESS_MODEL_UI: '1' })
+    mock.env(on, {})
     on('ui.status', () => ({ value: undefined }))
     on('session.messages', () => ({ value: [] }) as never)
     on('session.id', () => ({ value: 'chat-a' }) as never)
@@ -5323,7 +5023,7 @@ describe('swamp band and setup entry', () => {
   test('the judge is told the effort that runs now, held to Fable max', { options: { fableEffortCeiling: 'medium' } } as never, async ($, on) => {
     let model = 'claude-opus-5-5'
     mock.store(on)
-    mock.env(on, { EFFORTLESS_MODEL_UI: '1' })
+    mock.env(on, {})
     on('prompt.submit', (_$, e) => ({ text: e.text }))
     on('ui.status', () => ({ value: undefined }))
     on('session.messages', () => ({ value: [] }) as never)
@@ -5921,7 +5621,7 @@ describe('settings panel', () => {
       return { value: undefined }
     }) as never)
     on('store.keys', (() => ({ value: Object.keys(w.held) })) as never)
-    mock.env(on, { EFFORTLESS_MODEL_UI: '1' })
+    mock.env(on, {})
     on('prompt.submit', (_$, e) => ({ text: e.text }))
     on('ui.status', () => ({ value: undefined }))
     on('session.messages', () => ({ value: [] }) as never)
@@ -6301,15 +6001,8 @@ describe('settings panel', () => {
     await panel.select({ key: 'settings-skill', value: 'session-handoff' })
     expect(await panel.find({ key: 'show-box-swamp' })).toBeDefined()
     expect(await panel.find({ key: 'show-box-cold' })).toBeDefined()
-    await panel.press({ key: 'settings-back' })
-    // Model has its own card: two choices, and the card says which is on. Off by default.
-    expect(await drawn(panel)).toContain("Always the chat's")
-    await panel.press({ key: 'settings-card-model' })
-    await panel.press({ key: 'settings-model-on' })
-    // Compact with is a model choice: it lives here, not in the Handoff card.
     expect(await panel.find({ key: 'settings-compact-with' })).toBeDefined()
     await panel.press({ key: 'settings-back' })
-    expect(await drawn(panel)).toContain('Cheaper when it can')
     // The cards say what is set, unsaved changes included.
     expect(await drawn(panel)).toContain('Smarter · medium to max · helpers')
     expect(await drawn(panel)).toContain('/session-handoff · compact alert at')
@@ -6327,7 +6020,6 @@ describe('settings panel', () => {
     expect(set).toContainEqual({ key: 'effortless.effortBias', value: '1' })
     expect(set).toContainEqual({ key: 'effortless.effortFloor', value: 'medium' })
     expect(set).toContainEqual({ key: 'effortless.judge', value: 'jev' })
-    expect(set).toContainEqual({ key: 'effortless.modelAuto', value: 'on' })
     expect(set).toContainEqual({ key: 'effortless.helpers', value: 'on' })
     expect(said.join(' | ')).toContain('key saved')
     expect(files['C:/Users/x/.config/jev/.env']).toBe('OTHER=1\nTYPESAFE_API_KEY=tk-new\n')
@@ -6474,140 +6166,6 @@ describe('dashboard', () => {
     await guide.press({ key: 'setup-close' })
     await guide.unmount()
   }
-
-  test('cache-aware routing: a Sonnet 5.5 cache does not count as warm for Sonnet 5.6; after one on 5.6 the prompt moves, and the next hard one is back on Opus 5.6', { ...LONG, options: { modelAuto: 'on' } } as never, async ($, on) => {
-    let chat = 'claude-sonnet-5-5'
-    mock.store(on)
-    mock.env(on, { EFFORTLESS_MODEL_UI: '1' })
-    on('prompt.submit', (_$, e) => ({ text: e.text }))
-    on('ui.status', () => ({ value: undefined }))
-    on('session.messages', () => ({ value: [] }) as never)
-    on('session.model', () => ({ value: chat }))
-    on('command.list', () => ({ value: [] }) as never)
-    const mocked = mock.clock(on)
-    on('session.usage', () => ({ value: { context: { tokens: 100_000, window: 1_000_000, percent: 10 } } }) as never)
-    let verdict = ''
-    on('model.complete', () => ({ value: { isAnswered: true as const, text: verdict, usage: USAGE } }))
-    const sent: string[] = []
-    const used = { input_tokens: 5, output_tokens: 40, cache_read_input_tokens: 90_000, cache_creation_input_tokens: 10_000, cache_creation: { ephemeral_1h_input_tokens: 10_000 } }
-    on('turn.step', async function* (_$, e) {
-      sent.push(e.model)
-      return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'end_turn', usage: used } as never
-    })
-    await start($, on)
-    await closeSetup($, DESK_BAND)
-    await mocked.advance(16_000)
-    const ask = async (model: string, said: string, text: string) => {
-      chat = model
-      verdict = said
-      await $.prompt.submit({ text, wait: false, origin: { kind: 'composer' } })
-      for await (const _ of $.turn.step({ turnId: 't1', index: 0, model, effort: 'high', messageCount: 1 })) {
-        // drain
-      }
-      return sent.at(-1)
-    }
-    const hard = '{"model":"opus","effort":"high","why":"hard"}'
-    const small = '{"model":"sonnet","effort":"low","why":"small fix"}'
-    await ask('claude-sonnet-5-5', small, 'add a log line here')
-    expect(await ask('claude-opus-5-6', hard, 'refactor the whole auth layer')).toBe('claude-opus-5-6')
-    expect(await ask('claude-opus-5-6', small, 'rename this variable to userId')).toBe('claude-opus-5-6')
-    await ask('claude-sonnet-5-6', small, 'fix the typo in the log line')
-    expect(await ask('claude-opus-5-6', small, 'fix another typo in the log line')).toBe('claude-sonnet-5-6')
-    expect(await ask('claude-opus-5-6', hard, 'debug the race in the queue')).toBe('claude-opus-5-6')
-  })
-
-  test('cache-aware routing, live through the hooks: a cold Sonnet is skipped on a big warm Opus chat, Haiku moves, a cold chat moves, and a routed reply leaves the countdown alone', { ...LONG, options: { modelAuto: 'on' } } as never, async ($, on) => {
-    engine(on)
-    const mocked = mock.clock(on)
-    on('session.usage', () => ({ value: { context: { tokens: 100_000, window: 1_000_000, percent: 10 } } }) as never)
-    let verdict = '{"model":"opus","effort":"high","why":"big refactor"}'
-    on('model.complete', () => ({ value: { isAnswered: true as const, text: verdict, usage: USAGE } }))
-    const sent: string[] = []
-    const used = { input_tokens: 5, output_tokens: 40, cache_read_input_tokens: 90_000, cache_creation_input_tokens: 10_000, cache_creation: { ephemeral_1h_input_tokens: 10_000 } }
-    on('turn.step', async function* (_$, e) {
-      sent.push(e.model)
-      return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'end_turn', usage: used } as never
-    })
-    await start($, on)
-    await closeSetup($, DESK_BAND)
-    await mocked.advance(16_000)
-    const ask = async (v: string, text: string) => {
-      verdict = v
-      await $.prompt.submit({ text, wait: false, origin: { kind: 'composer' } })
-      await step($)
-    }
-    const cacheLine = async () => String((await $.command.run({ command: 'effortless', args: 'debug' })).text).split(' | ').find(l => l.startsWith('cache:')) ?? ''
-    // A hard prompt on the chat's own model warms the Opus cache.
-    await ask('{"model":"opus","effort":"high","why":"big refactor"}', 'refactor the whole auth layer')
-    expect(sent.at(-1)).toBe('claude-opus-5-5')
-    // Sonnet has never answered: its cache is cold, and writing 100k tokens there costs more than reading them on Opus.
-    await ask('{"model":"sonnet","effort":"low","why":"small fix"}', 'rename this variable to userId')
-    expect(sent.at(-1)).toBe('claude-opus-5-5')
-    // A cold Haiku loses to a warm Opus read as well: on a chat of 100k tokens Haiku charges five times.
-    await mocked.advance(30 * 60_000)
-    await ask('{"model":"haiku","effort":"low","why":"lookup"}', 'what is the folder called')
-    expect(sent.at(-1)).toBe('claude-opus-5-5')
-    // An hour and more on, the Opus cache is cold too: staying would write it all again, so Sonnet is worth it now.
-    await mocked.advance(61 * 60_000)
-    await ask('{"model":"sonnet","effort":"low","why":"small fix"}', 'add a log line here')
-    expect(sent.at(-1)).toBe('claude-sonnet-5-6')
-    // Opus warm again, Sonnet warm from the last reply: the switch reads a warm cache and goes ahead.
-    await ask('{"model":"opus","effort":"high","why":"hard"}', 'debug the race in the queue')
-    expect(sent.at(-1)).toBe('claude-opus-5-5')
-    await ask('{"model":"sonnet","effort":"low","why":"small fix"}', 'fix the typo in the log line')
-    expect(sent.at(-1)).toBe('claude-sonnet-5-6')
-    // Twenty minutes on, a routed reply from the warm Sonnet must not restart the chat's countdown: Opus is still 40 min out.
-    await mocked.advance(20 * 60_000)
-    await ask('{"model":"sonnet","effort":"low","why":"small fix"}', 'fix another typo in the log line')
-    expect(sent.at(-1)).toBe('claude-sonnet-5-6')
-    expect(await cacheLine()).toContain('40 min left')
-  })
-
-  test('looksLikeRedo: a correction after a cheaper answer, not a thank-you or a new task', () => {
-    for (const yes of ["no, that's wrong", 'Nope. still fails on line 3', 'wrong, it is the other file', "that doesn't work", 'still broken', 'try again please', 'funkar inte', 'fel, det ska vara src', 'inte rätt', "it still doesn't compile"])
-      expect(looksLikeRedo(yes)).toBe(true)
-    for (const no of ['no problem, thanks', 'nothing else to fix', 'now add a test for it', 'looks right, ship it', 'what does this function do', 'normal', 'felsök det här', 'ok'])
-      expect(looksLikeRedo(no)).toBe(false)
-  })
-
-  test('a redone cheaper answer: the retry and the next prompts stay on the chat model, and stats count it', { ...LONG, options: { modelAuto: 'on' } } as never, async ($, on) => {
-    engine(on)
-    const mocked = mock.clock(on)
-    on('session.usage', () => ({ value: { context: { tokens: 100_000, window: 1_000_000, percent: 10 } } }) as never)
-    let verdict = '{"model":"opus","effort":"high","why":"big refactor"}'
-    on('model.complete', () => ({ value: { isAnswered: true as const, text: verdict, usage: USAGE } }))
-    const sent: string[] = []
-    const used = { input_tokens: 5, output_tokens: 40, cache_read_input_tokens: 90_000, cache_creation_input_tokens: 10_000, cache_creation: { ephemeral_1h_input_tokens: 10_000 } }
-    on('turn.step', async function* (_$, e) {
-      sent.push(e.model)
-      return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'end_turn', usage: used } as never
-    })
-    await start($, on)
-    await closeSetup($, DESK_BAND)
-    await mocked.advance(16_000)
-    const HAIKU = '{"model":"haiku","effort":"low","why":"lookup"}'
-    const ask = async (v: string, text: string) => {
-      verdict = v
-      await $.prompt.submit({ text, wait: false, origin: { kind: 'composer' } })
-      await step($)
-    }
-    await ask('{"model":"opus","effort":"high","why":"big refactor"}', 'refactor the whole auth layer')
-    // Once the Opus cache has gone cold, a Haiku move is cheaper than writing it all again.
-    await mocked.advance(61 * 60_000)
-    await ask(HAIKU, 'what is the folder called')
-    expect(sent.at(-1)).toBe('claude-haiku-5-5')
-    // The person says it was wrong: the retry runs on Opus, and so do the next ones, though the judge still says Haiku.
-    await ask(HAIKU, "no that's wrong, it is the src folder")
-    expect(sent.at(-1)).toBe('claude-opus-5-5')
-    for (let i = 1; i < REDO_STAY_PROMPTS; i++) {
-      await ask(HAIKU, `which file holds the config number ${i}`)
-      expect(sent.at(-1)).toBe('claude-opus-5-5')
-    }
-    await ask(HAIKU, 'what is the folder for the tests')
-    expect(sent.at(-1)).toBe('claude-haiku-5-5')
-    const stats = String((await $.command.run({ command: 'effortless', args: 'stats' })).text)
-    expect(stats).toContain('Cheaper model: 2 prompts moved down, 1 redone (50 %)')
-  })
 
   test('light appearance: surfaces come out pale, text reads on them, alpha and hue are kept', () => {
     const lum = (hex: string) => {
@@ -6814,35 +6372,6 @@ describe('dashboard', () => {
     expect(await debug()).toContain('last request: app asked claude-opus-5-5 at xhigh, sent claude-opus-5-5 at xhigh (unchanged)')
     // The model that ran is also on a line of its own.
     expect((await debug()).split(String.fromCharCode(10)).at(-1)).toBe('model used: claude-opus-5-5 at xhigh')
-  })
-
-  test('a thank-you after a cheaper answer is not a redo', { ...LONG, options: { modelAuto: 'on' } } as never, async ($, on) => {
-    engine(on)
-    const mocked = mock.clock(on)
-    on('session.usage', () => ({ value: { context: { tokens: 100_000, window: 1_000_000, percent: 10 } } }) as never)
-    let verdict = '{"model":"opus","effort":"high","why":"big refactor"}'
-    on('model.complete', () => ({ value: { isAnswered: true as const, text: verdict, usage: USAGE } }))
-    const sent: string[] = []
-    const used = { input_tokens: 5, output_tokens: 40, cache_read_input_tokens: 90_000, cache_creation_input_tokens: 10_000, cache_creation: { ephemeral_1h_input_tokens: 10_000 } }
-    on('turn.step', async function* (_$, e) {
-      sent.push(e.model)
-      return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'end_turn', usage: used } as never
-    })
-    await start($, on)
-    await closeSetup($, DESK_BAND)
-    await mocked.advance(16_000)
-    const HAIKU = '{"model":"haiku","effort":"low","why":"lookup"}'
-    const ask = async (v: string, text: string) => {
-      verdict = v
-      await $.prompt.submit({ text, wait: false, origin: { kind: 'composer' } })
-      await step($)
-    }
-    await ask('{"model":"opus","effort":"high","why":"big refactor"}', 'refactor the whole auth layer')
-    await mocked.advance(61 * 60_000)
-    await ask(HAIKU, 'what is the folder called')
-    await ask(HAIKU, 'no problem, now what is the tests folder called')
-    expect(sent.at(-1)).toBe('claude-haiku-5-5')
-    expect(String((await $.command.run({ command: 'effortless', args: 'stats' })).text)).toContain('0 redone')
   })
 
   test('the bench report says whether low confidence predicts a miss, and which models the judges picked', () => {
@@ -7281,7 +6810,7 @@ describe('a message typed while a turn runs', () => {
   test('a verdict held until the turn ends keeps to Fable max once the chat has switched to Fable', { options: { fableEffortCeiling: 'medium' } } as never, async ($, on) => {
     let model = 'claude-opus-5-5'
     mock.store(on)
-    mock.env(on, { EFFORTLESS_MODEL_UI: '1' })
+    mock.env(on, {})
     on('prompt.submit', (_$, e) => ({ text: e.text }))
     on('ui.status', () => ({ value: undefined }))
     on('session.messages', () => ({ value: [] }) as never)
