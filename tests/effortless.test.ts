@@ -692,6 +692,12 @@ describe('helpers', () => {
     // An empty line does not take the next one's value for the key.
     for (const nl of ['\n', '\r\n']) expect(parseJevKey(`TYPESAFE_API_KEY=${nl}OTHER=secret${nl}`)).toBeUndefined()
     expect(parseJevKey('A=1\r\nTYPESAFE_API_KEY=abc\r\nB=2\r\n')).toBe('abc')
+    // As a shell or PowerShell has it.
+    expect(pastedKey('export TYPESAFE_API_KEY=abc')).toBe('abc')
+    expect(pastedKey('$env:TYPESAFE_API_KEY="abc"')).toBe('abc')
+    expect(pastedKey('export TYPESAFE_API_KEY=')).toBeUndefined()
+    expect(pastedKey('export OTHER_KEY=abc')).toBeUndefined()
+    expect(pastedKey('MY_TYPESAFE_API_KEY=abc')).toBe('MY_TYPESAFE_API_KEY=abc')
     expect(pastedKey(' sk-1 ')).toBe('sk-1')
     expect(pastedKey('TYPESAFE_API_KEY="sk-1"')).toBe('sk-1')
     expect(pastedKey('TYPESAFE_API_KEY=')).toBeUndefined()
@@ -1946,13 +1952,23 @@ describe('settings kept in the store', () => {
       return { deny: 'no /config row' } as never
     })
     await start($, on)
-    expect(await inForce($)).toContain('Haiku')
+    const judgeShown = async () => {
+      await $.command.run({ command: 'effortless', args: '' })
+      const panel = await $.ui.mount(DESK_BAND)
+      if (await panel.find({ key: 'settings-card-judge' })) await panel.press({ key: 'settings-card-judge' })
+      const value = await valueOf(panel, 'settings-judge-pick')
+      await panel.unmount()
+      return value
+    }
+    // Nothing picked in the panel yet: the app's own value.
+    expect(await judgeShown()).toBe('jev')
     await pickJudge($, 'haiku')
     // One record, with what was there: a newer version's setting is kept too. The app's own settings are left alone.
     expect(stored.savedSettings).toEqual({ autoHandoff: '80', later: 'x', judge: 'haiku' })
     expect(set).toEqual([])
     await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
     expect(stored.savedSettings).toEqual({ autoHandoff: '80', later: 'x', judge: 'haiku' })
+    expect(await judgeShown()).toBe('haiku')
   })
 
   /** Counts what is sent to Jev, which answers. */
@@ -2019,6 +2035,79 @@ describe('settings kept in the store', () => {
     await send($, 'now split the relay into two modules')
     await send($, 'and then the parser into three')
     expect(said.filter(s => s.includes('設定を読み込めませんでした'))).toHaveLength(1)
+  })
+
+  test('settings never read since the load: said once that Haiku alone judges, with no judge-down band', async ($, on) => {
+    const stored: Record<string, unknown> = { setupDone: true }
+    Object.defineProperty(stored, 'savedSettings', { enumerable: true, get: () => { throw new Error('store unreadable') } })
+    engine(on, { TYPESAFE_API_KEY: 'k' }, 'claude-opus-5-5', [], stored, true)
+    mock.clock(on)
+    const fetched = jevAsked(on)
+    judgeSays(on, '{"effort":"low","why":"x"}')
+    const said = toastsOf(on)
+    await start($, on)
+    await send($)
+    await send($, 'now split the relay into two modules')
+    await send($, 'and then the parser into three')
+    expect(said.filter(s => s.includes('mod の設定を読み込めません'))).toHaveLength(1)
+    expect(fetched).toEqual([])
+    const band = await $.ui.mount(DESK_BAND)
+    expect(await drawn(band)).not.toContain('Jev で判定できません')
+    await band.unmount()
+  })
+
+  test('Jev picked with no key: said once, after the second message', { options: { judge: 'jev' } } as never, async ($, on) => {
+    engine(on, {}, 'claude-opus-5-5', [], { setupDone: true }, true)
+    mock.clock(on)
+    judgeSays(on, '{"effort":"low","why":"x"}')
+    const said = toastsOf(on)
+    await start($, on)
+    const told = () => said.filter(s => s.includes('TypeSafe のキーが見つかりません')).length
+    await send($)
+    expect(told()).toBe(0)
+    await send($, 'now split the relay into two modules')
+    await send($, 'and then the parser into three')
+    expect(told()).toBe(1)
+  })
+
+  test('an effort picked in the app that the store does not keep is said to hold in this chat only', async ($, on) => {
+    engine(on, {}, 'claude-opus-5-5', [], { setupDone: true }, (e, set) => {
+      if (e.key === 'isAuto') throw new Error('locked by another chat')
+      return set(e)
+    })
+    const said = toastsOf(on)
+    recordSteps(on)
+    await step($, 'high')
+    await step($, 'low')
+    expect(said.join(' ')).toContain('自動をオフにしました')
+    expect(said.join(' ')).toContain('この会話だけに効きます')
+  })
+
+  test('Auto on or off that cannot be read at the start is said', async ($, on) => {
+    const stored: Record<string, unknown> = { setupDone: true }
+    Object.defineProperty(stored, 'isAuto', { enumerable: true, get: () => { throw new Error('locked by another chat') } })
+    engine(on, {}, 'claude-opus-5-5', [], stored, true)
+    mock.clock(on)
+    const said = toastsOf(on)
+    await start($, on)
+    expect(said.join(' ')).toContain('自動のオン・オフを読み込めませんでした')
+  })
+
+  test('Compact with the settings unreadable: the model last read holds', async ($, on) => {
+    const stored: Record<string, unknown> = { setupDone: true }
+    let isLocked = false
+    Object.defineProperty(stored, 'savedSettings', { enumerable: true, get: () => {
+      if (isLocked) throw new Error('locked by another chat')
+      return { compactWith: 'session' }
+    } })
+    engine(on, {}, 'claude-opus-5-5', [], stored, true)
+    mock.clock(on)
+    const asked = judgeSays(on, 'x'.repeat(400))
+    on('session.compact', () => ({ messages: [{ role: 'user', text: 'The summary.', toolUses: [] }] }) as never)
+    await start($, on)
+    isLocked = true
+    await $.session.compact({ trigger: 'manual', messages: [{ role: 'user', text: 'The chat.', toolUses: [] }] } as never)
+    expect(asked.length).toBe(0)
   })
 
   test('a store that knows no versions (an older Claude Code) is not written over', async ($, on) => {
@@ -5373,6 +5462,20 @@ describe('handoff', () => {
     await footer.unmount()
   })
 
+  test('a chat with nothing to hand off (NONE) is not cleared, and no turn is asked in it', async ($, on) => {
+    const { ran, submitted } = handoffEngine(on, [], { fork: () => ({ value: { isAnswered: true, text: 'NONE\n', usage: USAGE } }) })
+    const said = toastsOf(on)
+    const mocked = mock.clock(on)
+    await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
+    const footer = await $.ui.mount(FOOTER)
+    await handOff($, footer, ['handoff-quick'])
+    await mocked.advance(2500)
+    expect(ran).not.toContain('clear')
+    expect(submitted).toEqual([])
+    expect(said.join(' ')).toContain('引き継ぐ内容がありません')
+    await footer.unmount()
+  })
+
   test('the handoff is written by a fork: no turn in the chat, then cleared and sent', async ($, on) => {
     mock.store(on)
     asTheApp(on)
@@ -6732,6 +6835,7 @@ describe('settings panel', () => {
     expect(bounded('max', 'low', 'high')).toBe('high')
     expect(withJevKey('A=1\nTYPESAFE_API_KEY=old\n', 'new')).toBe('A=1\nTYPESAFE_API_KEY=new\n')
     expect(withJevKey('A=1', 'new')).toBe('A=1\nTYPESAFE_API_KEY=new\n')
+    expect(withJevKey('export TYPESAFE_API_KEY=old\nB=2', 'new')).toBe('export TYPESAFE_API_KEY=new\nB=2')
     // A key is text, not a replacement pattern.
     expect(withJevKey('TYPESAFE_API_KEY=old', "a$&b$'c")).toBe("TYPESAFE_API_KEY=a$&b$'c")
     expect(parseVerdict('{"model":"opus","effort":"high","sure":0.7,"why":"x"}')?.sure).toBe(0.7)

@@ -35,6 +35,8 @@ Compaction is switched in Settings → Handoff & alerts → Compact with.
 
 ## Install
 
+effortless needs Claude Code 2.1.333 or later.
+
 This is the AyumuIshihara/effortless fork, installed as `effortless@effortless-ayumu`. If the upstream build
 (`effortless@effortless`) is installed, remove it first, so the two do not both run. Settings made in the upstream build
 are kept under `effortless@effortless` and do not carry over: copy them in `/plugin` → effortless → Configure. The
@@ -90,7 +92,7 @@ The screens are in Japanese from 1.74.0. This README and its pictures use the En
 | cache 59:00, Cold | キャッシュ 59:00, 期限切れ |
 | Handoff, Quick, Full | 引き継ぎ, 簡易, 詳細 |
 | Clear & carry on, Clear & wait, Keep chat & copy | 消去して続ける, 消去して待つ, 残してコピー |
-| Compact | 圧縮 |
+| Compact, Test | 圧縮, 応答を確認 |
 | Not now, Later, Update | 今はしない, 後で, 更新 |
 | Save mode | 節約モード |
 | Settings: Effort, Judge, Handoff & alerts, Customize | 設定: エフォート, 判定, 引き継ぎと通知, 表示 |
@@ -180,7 +182,7 @@ Haiku also picks the effort, unless you add Jev, TypeSafe's faster judge (about 
 | `jev` | Haiku and Jev, with a [TypeSafe](https://typesafe.ai) key from the settings, `TYPESAFE_API_KEY` or `~/.config/jev/.env` |
 | `auto` (default) | the same as `haiku`. Up to 1.74.0 it also asked Jev whenever a key was found |
 
-A value saved in the settings panel or the setup guide always goes before the same setting in `/plugin configure` or `settings.json`. To change it, change it in the panel. Saving needs a Claude Code whose store for mods takes conditional writes (checked on 2.1.355); on an older one the panel says so and changes nothing.
+A value saved in the settings panel or the setup guide always goes before the same setting in `/plugin configure` or `settings.json`. To change it, change it in the panel.
 
 A key set with `/plugin configure` is kept in Claude Code's secure storage. A key pasted in the setup guide or the Judge card is written in plain text to `~/.config/jev/.env` (the file the jev skills read), never to a file of this repo. If Jev fails or takes longer than 3 seconds, Haiku judges that prompt. Once Jev has failed on two prompts in a row, effortless tells you why once per session for each kind of failure (out of credits, key rejected, no answer), with the reason the server gave when it sent one (a key echoed in it is masked). Test on the Judge card waits up to 15 seconds for Jev and says how long it took and, when the reply names it, which Jev version answered; an answer slower than 3 seconds counts as a failure there, since the judge would not have waited for it. A Test clears the Judge down band only when it answered with the key the judge itself uses; when the judge uses another key (this one is pasted and not saved, or TYPESAFE_API_KEY overrides it) the line ends with 「判定で使うキーとは別のキーです」 (not the key the judge uses) and the band stays.
 
@@ -277,7 +279,7 @@ restart:
 { "env": { "CLAUDE_CODE_ENABLE_FUNCTION_HOOKS": "1" } }
 ```
 
-Tested on Claude Code 2.1.285 (stable), 2.1.286 and 2.1.288 at 80 and 120 columns. Below 90 columns the bands leave their art out.
+The bands were tested at 80 and 120 columns. Below 90 columns the bands leave their art out.
 
 ## Commands
 

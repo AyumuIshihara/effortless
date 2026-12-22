@@ -590,18 +590,21 @@ export function keepsEffort(message: string, context: string): boolean {
   return isFollowUp(message) && !endsOnQuestion(context)
 }
 
+// The line that holds the key, as an .env file, a shell (export) or PowerShell ($env:) has it: what is before the name, and
+// the value. Within the line: \s would run on past an empty value and take the next line for the key.
+const KEY_LINE = /^([^\S\r\n]*(?:export[^\S\r\n]+|\$env:)?)TYPESAFE_API_KEY[^\S\r\n]*=[^\S\r\n]*(.*?)[^\S\r\n]*$/m
 /** The TypeSafe key in a ~/.config/jev/.env file's text, the same file the jev-* skills read. */
 export function parseJevKey(text: string): string | undefined {
-  // Within the line: \s would run on past an empty value and take the next line for the key.
-  const value = text.match(/^[^\S\r\n]*TYPESAFE_API_KEY[^\S\r\n]*=[^\S\r\n]*(.*?)[^\S\r\n]*$/m)?.[1].replace(/^['"]|['"]$/g, '')
-  return value || undefined
+  return text.match(KEY_LINE)?.[2].replace(/^['"]|['"]$/g, '') || undefined
 }
 
-/** The key in what was pasted: the key itself, or an .env line that holds it. Nothing for a line with none in it. */
+/** The key in what was pasted: the key itself, or a line that holds it. Nothing for a line with none in it, or for
+ * other text: a key has no space. */
 export function pastedKey(text: string): string | undefined {
-  return /^\s*TYPESAFE_API_KEY\s*=/m.test(text) ? parseJevKey(text) : text.trim() || undefined
+  const key = KEY_LINE.test(text) ? parseJevKey(text) : text.trim()
+  return key && !/\s/.test(key) ? key : undefined
 }
-const NO_KEY_PASTED = '貼り付けた行にキーがありません'
+const NO_KEY_PASTED = '貼り付けた文字にキーがありません'
 
 /**
  * Jev's answer as a verdict. Below even odds on the effort it is unsure: Haiku is asked then, and an unsure call keeps
@@ -845,7 +848,12 @@ async function judge($: EngineInterface, prompt: string, current: Pick | null): 
   const isRead = await syncSettings($)
   const key = isRead ? await judgeJevKey($) : undefined
   // Said as any failure of Jev is, once it goes on: else Haiku would judge for good with nobody told.
-  if (!isRead && config.judge === 'jev') warnJudge($, 'Jev を使えません: mod の設定を読み込めませんでした')
+  if (config.judge === 'jev' && !key) warnJudge($, `Jev を使えません: ${isRead ? 'TypeSafe のキーが見つかりません' : 'mod の設定を読み込めませんでした'}`)
+  // Never read since the load: Jev may be what was picked, and nothing here knows.
+  if (!settingsRead && !warned.has('settings')) {
+    warned.add('settings')
+    $.ui.toast('effortless: mod の設定を読み込めません。読み込めるまで、Haiku だけで判定します。')
+  }
   if (key) {
     const jev = await askJev($, key, prompt, current, context)
     if (jev) return jev.verdict?.unsure ? haikuAfter($, jev, prompt, current, context) : jev
@@ -1999,7 +2007,7 @@ export const HANDOFF_PROMPT = [
   'Give only the final state of anything that changed during the chat. Point to specs, plans and files instead of ' +
     'copying them. Leave out what is finished and no longer matters. Never include secrets, environment values or raw ' +
     'logs. Write in the language the user writes in. Short bullets, at most about 40 lines. Do not use tools. Reply ' +
-    'with the handoff only, no preamble or farewell.',
+    'with the handoff only, no preamble or farewell. If the chat has no task, question or decision in it, only a greeting or a test, reply with only the word NONE.',
 ].join('\n')
 
 /** The full handoff when no skill of the person's is picked: a turn that may check git and save the handoff, then
@@ -2190,8 +2198,9 @@ async function lastHandoffChoice($: EngineInterface): Promise<HandoffChoice> {
   return { kind, after }
 }
 
-// From its last look on, the handoff goes on: /clear queued with the engine cannot be taken back, nor a copy made.
-const CLEARING_SAID = '引き継ぎを実行中のため、取り消せません。Claude の作業が終わり、ダイアログが閉じた時点で会話を消去します（コピーを選んだときはコピーします）。'
+// From its last look on, the handoff goes on: nothing here calls off a queued /clear (only other work does, where it runs),
+// nor a copy made.
+const CLEARING_SAID = '引き継ぎを実行中のため、取り消せません。Claude の作業が終わり、ダイアログが閉じた時点で会話を消去します。待つ間に別の作業が始まったときと、コピーを選んだときは、消去せずにコピーします。'
 
 /** Calls off a handoff not being cleared yet: waiting, being written, or written. A turn of its own still running
  * answers on, and its answer is not taken. `kept`: where what was written went (keptWhere). */
@@ -2259,7 +2268,7 @@ async function closeHandoffBar($: EngineInterface) {
 
 /** Go in the handoff bar: keeps the choice for next time and starts the handoff. */
 async function goHandoff($: EngineInterface, choice: HandoffChoice) {
-  await $.store.set('handoffChoice', choice).catch(() => undefined)
+  if (!(await keep($, 'handoffChoice', choice))) $.ui.toast('effortless: 引き継ぎの選択を保存できませんでした。次は前の選択のままです。')
   await closeHandoffBar($)
   if (handoffPhase !== 'idle') {
     $.ui.toast(handoffPhase === 'clearing' ? `effortless: ${CLEARING_SAID}` : 'effortless: 別の引き継ぎが進行中です。先に取り消すには、「引き継ぎ」をもう一度押すか /effortless handoff off を実行してください。')
@@ -2389,6 +2398,11 @@ async function writeHandoff($: EngineInterface, gen: number) {
       const answered = forked as ModelForkResult
       if (answered?.isAnswered && isHandoff(answered.text)) text = answered.text
       else if (answered?.isAnswered) outcome = `応答が短すぎます: ${outcome}`
+      // Nothing to hand off: a turn asked the same would only say so in the chat.
+      if (gen === handoffGen && answered?.isAnswered && answered.text.trim() === 'NONE') {
+        await callOffHandoff($, 'やめました: この会話に引き継ぐ内容がありません。会話は消去していません')
+        return
+      }
     }
     if (gen !== handoffGen) return
     // A copy clears nothing: what began meanwhile cuts nothing off.
@@ -2862,12 +2876,13 @@ async function clearIsOver($: EngineInterface, moves: number, left: string): Pro
   return held ? `${held}ため` : undefined
 }
 
-/** Clears the chat for the handoff: undefined once it ran, else why not.
+/** Clears the chat for the handoff. `why`: why it did not, left out once it ran.
  * In a terminal $.session.load swaps the chat at once or refuses with nothing changed (under a turn, an open dialog, a
  * hook's veto), so nothing is left queued to clear a chat the person moves to. Refused under an open dialog, it is tried
  * again each second for HANDOFF_CLEAR_WAIT_MS, as long as this is still the chat and nothing began. Elsewhere, on a
  * Claude Code without it, and in a terminal joined to a chat on another machine (which it refuses), /clear: it waits its
- * turn, is looked at once more where it runs (session.load), and another mod's hook can answer it without running it.
+ * turn, is looked at once more where it runs (session.load; not checked for a chat on another machine, whose swap this mod
+ * may not hear), and another mod's hook can answer it without running it.
  * `isRefused`: nothing was cleared. */
 async function clearForHandoff($: EngineInterface, moves: number): Promise<{ why?: string; isRefused?: true }> {
   const asCommand = async (): Promise<{ why?: string; isRefused?: true }> => {
@@ -3301,7 +3316,7 @@ async function saveDraft($: EngineInterface) {
   const key = (draft.judge ?? config.judge) === 'haiku' ? '' : (draft.key ?? '').trim()
   // Compared with what is kept now, not with what this chat last read: another one may have saved since.
   const changes = changesIn(draft, await syncSettings($))
-  // With a key, Jev and not Auto: that one reads the file the key goes to.
+  // With a key, Jev: a key is asked for only where it is picked.
   if (!(await (key ? saveJevKey($, key, { ...changes, judge: 'jev' }) : saveSettings($, changes)))) return
   if (!key && draft.key?.trim()) $.ui.toast('effortless: Haiku だけで判定するため、貼り付けたキーは保存していません。')
   await update($, settingsDraft, d => draftAfter(d, draft))
@@ -3313,8 +3328,7 @@ async function saveDraft($: EngineInterface) {
 /** A TYPESAFE_API_KEY line set in an .env file's text: replaced where it is, added where it is not. */
 export function withJevKey(text: string, key: string): string {
   const line = `TYPESAFE_API_KEY=${key}`
-  const held = /^[^\S\r\n]*TYPESAFE_API_KEY[^\S\r\n]*=.*$/m
-  if (held.test(text)) return text.replace(held, () => line)
+  if (KEY_LINE.test(text)) return text.replace(KEY_LINE, (_held, before: string) => before + line)
   return `${text}${text && !text.endsWith('\n') ? '\n' : ''}${line}\n`
 }
 
@@ -4340,7 +4354,7 @@ async function afterLoad($: EngineInterface) {
   loadChecked = true
   // A reload may have no session start, which reads them too.
   if (!settingsRead) await syncSettings($)
-  // The judge is Haiku alone (set here or in /config): a judge-down band left from before is no longer news.
+  // The judge is Haiku alone: a judge-down band left from before is no longer news.
   if (config.judge === 'haiku') void update($, judgeDown, () => null).catch(() => undefined)
   // A reload may have no session start, so this load reads its own version here too.
   ownVersion = (await installedVersion($)) ?? ownVersion
@@ -5569,7 +5583,8 @@ const HANDOFF_MAX_TOKENS = 16_000
  * cap (2,048 tokens, measured at caps of 300 and 1,000), so a reply just past the cap may be whole: it is turned down as
  * well. A reply cut short for another reason (the context window) is not seen here. */
 const mayBeCut = (usage: { output_tokens: number }, cap: number) => usage.output_tokens >= cap
-/** Whether a reply is long enough to be a handoff: a word of failure ("I can't do that") must not take a chat's place. */
+/** Whether a reply is long enough to be a handoff: a word of failure ("I can't do that"), or the NONE that HANDOFF_PROMPT
+ * asks for where there is nothing to hand off, must not take a chat's place. */
 const isHandoff = (text: string) => text.trim().length > 100
 
 /** Haiku's summary of the transcript, or why there is none. */
@@ -5643,7 +5658,8 @@ export const register: Register = (on, options) => {
     const asked = clearAsked
     if (!asked || !isClearAsked(e)) return next(e)
     asked.why = await clearIsOver($, asked.moves, '別の会話が開かれました')
-    return asked.why === undefined ? next(e) : { skip: asked.why }
+    // The person's own /clear typed meanwhile is told the same way: which clear it was is not said here.
+    return asked.why === undefined ? next(e) : { skip: `引き継ぎの消去を取りやめました（${asked.why}）` }
   }).catch(($, e, next) => {
     if (next.called || !clearAsked || !isClearAsked(e)) return next(e)
     clearAsked.why = '会話の状態を確認できませんでした'
@@ -5737,11 +5753,15 @@ export const register: Register = (on, options) => {
     settingsAskPending = true
     // Everything the first draw needs, asked for at once: one after the other they held the start (and with it the
     // band) for a second or more. What the draw does not need runs after, unawaited.
+    let isAutoUnread = false
     const [sid, , storedAuto, storedPick, setupDone] = await Promise.all([
       $.session.id().catch(() => '?'),
       syncSettings($),
       // Asked once more where they cannot be read: Auto switched off would be on again, and the guide open again.
-      $.store.get('isAuto').catch(() => $.store.get('isAuto')).catch(() => null),
+      $.store.get('isAuto').catch(() => $.store.get('isAuto')).catch(() => {
+        isAutoUnread = true
+        return null
+      }),
       $.store.get('pick').catch(() => $.store.get('pick')).catch(() => null) as Promise<Pick | null>,
       $.store.get('setupDone').catch(() => $.store.get('setupDone')).catch(() => true),
     ])
@@ -5754,6 +5774,7 @@ export const register: Register = (on, options) => {
       // The first time the mod runs, the setup guide opens above the prompt.
       setupDone !== true ? update($, setupStep, () => 'pick').then(() => update($, setupPending, () => true)) : null,
     ])
+    if (isAutoUnread) $.ui.toast('effortless: 自動のオン・オフを読み込めませんでした。この会話では自動がオンです。')
     // The command file lists /effortless before the session starts; registering it here makes plain /effortless the
     // mod's own command afterwards, instead of the file run as a skill.
     void $.command.register({ name: 'effortless', description: 'effortless の設定・引き継ぎ・統計など（settings, handoff, setup, bench, auto, save, stats, update, debug）' }).catch(() => undefined)
@@ -6095,8 +6116,8 @@ ${out}.md と .json に保存しました` }
     // (/compact, /clear, /model) and effortless's never are. The judge is told what the command is, since its name alone says little.
     const slash = text.trim().startsWith('/')
     const skill = slash && byPerson ? await typedSkill($, text) : undefined
-    // The judge below reads the settings another chat saved since; where none is asked they are read here.
-    if (byPerson && !wantsEffort) void syncSettings($)
+    // What another chat saved since. The judge below waits for its own reading; where none is asked this one is all.
+    if (byPerson) void syncSettings($)
     if (!byPerson || (slash && !skill) || !wantsEffort) return next(e)
     // Only the app's reminders, nothing the person wrote: the effort in force stays rather than the judge guessing.
     if (!text && !e.attachments?.length) return next(e)
@@ -6236,8 +6257,9 @@ ${text}` : text
       const takesApp = isFirst && pickCarried && !(await read($, isAuto)) && (await read($, pick))?.effort !== seen
       if (isByPerson || takesApp) {
         await update($, isAuto, () => false)
-        await keep($, 'isAuto', false)
-        await choose($, { model: await sessionModel($), effort: seen, why: 'アプリの操作で選択', by: 'manual' })
+        const isAutoKept = await keep($, 'isAuto', false)
+        const isPickKept = await choose($, { model: await sessionModel($), effort: seen, why: 'アプリの操作で選択', by: 'manual' })
+        if (!isAutoKept || !isPickKept) $.ui.toast(AUTO_NOT_KEPT)
         void proof($, `request ${e.index}: you set effort ${seen} yourself, Auto off`)
         // The app has no event for its effort picker: this is the first request after the pick, so say it plainly.
         $.ui.toast(`effortless: ${EFFORT_LABELS[seen as Effort] ?? seen} を手動で選んだため、自動をオフにしました。自動に戻すには、自動をオンにしてください。`)
@@ -6403,6 +6425,8 @@ ${text}` : text
     // On a chat whose model is not cacheSafe (a Bedrock id, say), the judged level would not be sent: no judge is asked.
     const chatModel = await $.session.model().catch(() => undefined)
     const judgeable = !(typeof chatModel === 'string' && chatModel !== '' && !cacheSafe(chatModel))
+    // Another chat may have switched Helpers since.
+    await syncSettings($)
     const helper = config.helpers === 'on' && !e.fork && !e.isTeammate && !e.workflow && judgeable
       ? await helperEffort($, e.prompt, e.subagentType).catch(() => null)
       : null
