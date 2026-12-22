@@ -54,7 +54,7 @@ export type SettingsDraft = {
   compactWith?: string
   /** advised (the slot is Compact until Haiku advises a handoff) or always (the slot is the Handoff button). */
   handoffButton?: string
-  /** off, or 40 to 80: the share of the compaction window from which an idle chat gets a handoff written, to clear and carry on when pressed. */
+  /** off, or 40 to 80: the share of the compaction window from which an idle chat is handed off by itself: a handoff written, the chat cleared and carried on. */
   autoHandoff?: string
   /** on: each subagent gets an effort picked by the judge before it starts; off: it runs at the chat's effort. */
   helpers?: string

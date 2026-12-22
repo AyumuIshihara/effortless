@@ -136,9 +136,14 @@ A handoff asked for while Claude is still answering, or that would clear the cha
 background, waits for them before it is written. In a terminal it also waits for an open dialog, such as the `/resume`
 list. Press Handoff again (or run `/effortless handoff off`) to call it off. A Quick handoff that clears the chat is
 called off, with nothing cleared, if anything begins while it is written, and so is any handoff whose chat you leave
-(`/clear`, `/resume`) before it goes on. A handoff written as a turn (Full, or Quick when the fork writes nothing) is
-not cleared by itself: a band shows the start of what was written, and the chat is cleared only when you press its
-button (or run `/effortless handoff go`). A turn begun while it waits calls it off. A chat of greetings and answered
+(`/clear`, `/resume`) before it goes on. Once a handoff is written, the rest follows by itself, with nothing to press.
+One written as a turn (Full, or Quick when the fork writes nothing), or by auto handoff, shows its start on a band for 5
+seconds first, with ✕ to stop it. It waits while Claude, a subagent or a compaction is at work, a dialog, the app's survey
+or the settings panel is open, or the prompt box holds text (in the desktop app a draft cannot be seen). The band waits
+for its button instead (or `/effortless handoff go`) when the answer may not be the handoff (it asks you something at its
+end, or is very short; a skill that only says it saved a file is one), when a turn that wrote it was sent something else
+or left work in the background, and when you run a command or compact the chat while it is up. A turn begun meanwhile
+calls it off. A chat of greetings and answered
 general questions only gets no Quick or auto handoff, and is not cleared. The bars, Compact and the handoff
 advice wait for subagents too.
 
@@ -147,12 +152,14 @@ waits on you as "needs user", never as a step to run.
 
 **Auto handoff** (Settings → Handoff, off by default) writes a handoff by itself once a chat's context reaches the
 share you set (40% to 80% of the compaction window) and it has sat idle for 3 minutes: no answer running, no subagent
-at work, nothing typed in the prompt box and no bar open. A band counts down 10 seconds with **Not now** (⇥ opens the
-handoff bar instead); then a Quick handoff is written (by Haiku if the cache has gone cold), and waits on the ready band. It
-never clears the chat by itself: press **Clear & carry on** when you are back, or ✕, or just send a message, which
-sets it aside. Commands still running in the background are not checked when you press, as with any handoff. **Not
-now**, ⇥, a handoff written, nothing found to carry over and `/effortless handoff off` keep that chat quiet until its context grows 10 points; so
-do three that could not be written. The automatic compaction still runs if the chat reaches it first.
+at work, nothing typed in the prompt box and no bar open (a collapsed band holds it too). A band counts down 10 seconds with **Not now** (⇥ opens the
+handoff bar instead); then a Quick handoff is written (by Haiku if the cache has gone cold), the chat is cleared and the
+work carries on in the fresh one, without you. Text in the prompt box holds it (in the desktop app a draft cannot be
+seen). The chat before it can be opened again with `/resume`. It also waits while something Claude started
+runs in the background (a long test, a dev server) or a `/loop` is set, and after an answer you stopped or that failed,
+until the next one is done; a handoff you ask for does not. **Not now**, ⇥, a handoff written, nothing found to carry over and `/effortless handoff off` keep
+that chat quiet until its context grows 10 points; so do three that could not be written, and the fresh chat starts out
+quiet the same way. The automatic compaction still runs if the chat reaches it first.
 
 <p align="center"><img src="docs/readme/handoff.png" alt="The Handoff bar with Quick and Full" width="100%"></p>
 
@@ -290,8 +297,8 @@ The bands were tested at 80 and 120 columns. Below 90 columns the bands leave th
 | `/effortless setup` | runs the setup again |
 | `/effortless auto` | Auto on or off |
 | `/effortless handoff` / `handoff full` | hands off without the bar, with your last choice of what follows |
-| `/effortless handoff go` | goes on with a handoff waiting on its band (written as a turn, or by an auto handoff), as the band's button does: clears the chat and sends it, or copies it if that was your last choice |
-| `/effortless handoff off` | calls off a handoff that has not cleared the chat yet; with auto handoff on, also holds this chat off |
+| `/effortless handoff go` | goes on with a handoff waiting on its band, as the band's button does: clears the chat and sends it, or copies it if that was picked for it |
+| `/effortless handoff off` | calls off a handoff that has not begun to clear the chat; with auto handoff on, also holds this chat off |
 | `/effortless save` | Save mode on or off: Auto stays at medium or below until the usage limit resets |
 | `/effortless stats` | what the prompts Auto steered cost this session, per effort, and what the judge took |
 | `/effortless bench` | scores each judge you have on the labelled prompts in [`bench/judge-cases.json`](bench/judge-cases.json) |
