@@ -1,7 +1,7 @@
 {
   "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
   "name": "effortless-ayumu",
-  "description": "A mod for Claude Code: automatic reasoning effort and a cache countdown.",
+  "description": "Claude Code の mod。エフォートの自動選択と、キャッシュの残り時間の表示。",
   "owner": {
     "name": "AyumuIshihara",
     "url": "https://github.com/AyumuIshihara"
@@ -9,7 +9,7 @@
   "plugins": [
     {
       "name": "effortless",
-      "description": "Sets the reasoning effort for every prompt automatically and shows a prompt-cache countdown with one-click Compact.",
+      "description": "メッセージごとにエフォートを自動で選び、プロンプトキャッシュの残り時間を表示する。会話の引き継ぎと圧縮もボタンで行える。",
       "source": {
         "source": "url",
         "url": "https://github.com/AyumuIshihara/effortless.git",

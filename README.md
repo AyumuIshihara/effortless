@@ -78,6 +78,30 @@ Updates come to you: when a new version is out, a card above the prompt offers *
 new version in the chat you pressed it in, with nothing to type. Where an install of another scope or project uses the
 same folder as that chat, the new version loads in a new chat instead, and the card says so.
 
+## Names on the screen
+
+The screens are in Japanese from 1.74.0. This README and its pictures use the English names they had before:
+
+| Here | On the screen |
+|---|---|
+| Auto, Off, Paused | 自動, オフ, 一時停止 |
+| Deciding | 判定中 |
+| cache 59:00, Cold | キャッシュ 59:00, 期限切れ |
+| Handoff, Quick, Full | 引き継ぎ, 簡易, 詳細 |
+| Clear & carry on, Clear & wait, Keep chat & copy | 消去して続ける, 消去して待つ, 残してコピー |
+| Compact | 圧縮 |
+| Not now, Later, Update | 今はしない, 後で, 更新 |
+| Save mode | 節約モード |
+| Settings: Effort, Judge, Handoff & alerts, Customize | 設定: エフォート, 判定, 引き継ぎと通知, 表示 |
+| Min, Max, Fable/Mythos max, same as Max | 下限, 上限, Fable/Mythos の上限, 上限と同じ |
+| Cheaper, Balanced, Smarter | 節約, 標準, 品質 |
+| Helpers | サブエージェント |
+| Compact alert at, Compact with | 圧縮をすすめる使用率, 圧縮のモデル |
+| Handoff button (When advised, Always), Auto handoff | 引き継ぎのボタン（おすすめの時だけ, 常に表示）, 自動の引き継ぎ |
+| Dashboard, Minimal, Appearance, Theme | ダッシュボード, 最小表示, 明るさ, テーマ |
+
+The effort levels (Low to Max) and the model names stay in English.
+
 ## What the bar shows
 
 <p align="center"><img src="docs/readme/hero.gif" alt="The bar: Deciding, then Low for a quick question, then High for a refactor" width="100%"></p>

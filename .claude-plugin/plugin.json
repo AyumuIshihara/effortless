@@ -1,13 +1,13 @@
 {
   "name": "effortless",
-  "version": "1.73.2",
-  "description": "Sets the reasoning effort for every prompt automatically, shows it under the prompt box, and counts down how long the prompt cache stays warm.",
+  "version": "1.74.0",
+  "description": "メッセージごとにエフォートを自動で選び、入力欄の近くに表示する。プロンプトキャッシュの残り時間の表示、会話の引き継ぎと圧縮も行う。",
   "types": "./types/index.d.ts",
   "userConfig": {
     "judge": {
       "type": "string",
-      "title": "Judge",
-      "description": "Haiku (your own Claude login, no key) always judges handoffs and, unless Jev answers, the effort. auto: Jev as well when a TypeSafe key is set. haiku: Haiku only. jev: Jev as well, and its key may also come from ~/.config/jev/.env.",
+      "title": "判定",
+      "description": "Haiku（自分の Claude のログインで動き、キーは不要）が引き継ぎの時機を判定し、Jev が答えないときはエフォートも判定する。auto: TypeSafe のキーがあれば Jev も使う。haiku: Haiku だけ。jev: Jev も使い、キーを ~/.config/jev/.env からも読む。",
       "default": "auto",
       "options": [
         "auto",
@@ -17,21 +17,21 @@
     },
     "typesafeKey": {
       "type": "string",
-      "title": "TypeSafe API key (optional, only for jev)",
-      "description": "For the jev judge. Stored as a secret by Claude Code. Left empty, TYPESAFE_API_KEY is used, and with judge set to jev also ~/.config/jev/.env.",
+      "title": "TypeSafe の API キー（任意、Jev 用）",
+      "description": "Jev の判定に使う。Claude Code が秘密の値として保管する。空なら環境変数 TYPESAFE_API_KEY を使い、判定が jev のときは ~/.config/jev/.env も読む。",
       "sensitive": true,
       "default": ""
     },
     "handoffSkill": {
       "type": "string",
-      "title": "Handoff skill (optional)",
-      "description": "A skill or slash command that writes the Full handoff, e.g. session-handoff. Empty: effortless writes it itself (checks git, saves HANDOFF.md). Quick is always a fast fork with the built-in prompt.",
+      "title": "引き継ぎのスキル（任意）",
+      "description": "詳細な引き継ぎを作るスキルかスラッシュコマンド（例: session-handoff）。空なら effortless が作る（git の状態を確認し、HANDOFF.md に保存する）。簡易な引き継ぎには使わない。",
       "default": ""
     },
     "handoffAfter": {
       "type": "string",
-      "title": "After a handoff (first choice)",
-      "description": "What the handoff bar starts on; it then remembers your last choice. continue: clear and carry on. confirm: clear, the new chat says where things stand and waits. copy: keep the chat and copy the handoff.",
+      "title": "引き継ぎの後（最初の選択）",
+      "description": "引き継ぎの帯で最初に選ばれている動作。2 回目からは前回の選択になる。continue: 会話を消去して続ける。confirm: 会話を消去し、状況を伝えて指示を待つ。copy: 会話を残して引き継ぎをコピーする。",
       "default": "continue",
       "options": [
         "continue",
@@ -41,8 +41,8 @@
     },
     "effortBias": {
       "type": "string",
-      "title": "Effort slider",
-      "description": "-2 cheaper to 2 smarter. Tips the judge's close calls that way; sure calls stay. 0: as the judge says.",
+      "title": "エフォートの傾向",
+      "description": "-2（節約）から 2（品質）まで。判定の確信が低いときに、低め・高めのどちらへ寄せるか。確信が高い判定は変えない。0 は判定のとおり。",
       "default": "0",
       "options": [
         "-2",
@@ -54,8 +54,8 @@
     },
     "effortFloor": {
       "type": "string",
-      "title": "Never below",
-      "description": "Auto never picks a lower effort than this.",
+      "title": "エフォートの下限",
+      "description": "自動では、これより低い水準を選ばない。",
       "default": "low",
       "options": [
         "low",
@@ -67,8 +67,8 @@
     },
     "effortCeiling": {
       "type": "string",
-      "title": "Never above",
-      "description": "Auto never picks a higher effort than this.",
+      "title": "エフォートの上限",
+      "description": "自動では、これより高い水準を選ばない。",
       "default": "max",
       "options": [
         "low",
@@ -80,8 +80,8 @@
     },
     "fableEffortCeiling": {
       "type": "string",
-      "title": "Never above on Fable/Mythos",
-      "description": "On Fable and Mythos, Auto never picks a higher effort than this. same follows Never above.",
+      "title": "Fable/Mythos のエフォートの上限",
+      "description": "Fable と Mythos では、自動でこれより高い水準を選ばない。same は「エフォートの上限」と同じ。",
       "default": "same",
       "options": [
         "same",
@@ -94,14 +94,14 @@
     },
     "hide": {
       "type": "string",
-      "title": "Switched off",
-      "description": "Comma-separated: handoff (the footer button), timer (the cache countdown), reason (the judge's line), swamp (the context alert), hot (the running-low alert), cold (the cold-cache alert). Empty shows everything. The judge's line is off unless switched on.",
+      "title": "表示しない項目",
+      "description": "カンマ区切り。handoff（引き継ぎのボタン）、timer（キャッシュの残り時間）、reason（判定の理由）、swamp（コンテキスト増加の通知）、hot（利用上限の通知）、cold（キャッシュ切れの通知）。空ならすべて表示する。判定の理由は、初期値では表示しない。",
       "default": "reason"
     },
     "helpers": {
       "type": "string",
-      "title": "Effort for helpers",
-      "description": "on: every subagent (helper) the chat sends off gets an effort picked by the judge before it starts, so a quick search runs at low instead of the chat's effort. off (default): helpers run at the chat's effort.",
+      "title": "サブエージェントのエフォート",
+      "description": "on: サブエージェントごとに、始める前にエフォートを判定する。off（初期値）: 会話と同じエフォートで動かす。",
       "default": "off",
       "options": [
         "on",
@@ -110,8 +110,8 @@
     },
     "handoffButton": {
       "type": "string",
-      "title": "Handoff button",
-      "description": "The dashboard's button. advised: it is Compact, and turns into a glowing Handoff when Haiku says a fresh chat would pay off. always: it is always Handoff. The minimal footer's ⇥ lights up with Haiku's advice either way.",
+      "title": "引き継ぎのボタン",
+      "description": "ダッシュボードのボタン。advised: ふだんは「圧縮」で、新しい会話に移るほうがよいと Haiku が判定すると「引き継ぎ」に変わる。always: 常に「引き継ぎ」。最小表示の ⇥ は、どちらでも Haiku の判定に合わせて強調される。",
       "default": "advised",
       "options": [
         "advised",
@@ -120,8 +120,8 @@
     },
     "autoHandoff": {
       "type": "string",
-      "title": "Auto handoff",
-      "description": "off, or the share of the compaction window from which a chat that has sat idle for 3 minutes gets a handoff written: a band counts down 10 seconds to call it off, then a quick handoff is written and waits for your press to clear the chat and carry on.",
+      "title": "自動の引き継ぎ",
+      "description": "off、または自動で引き継ぎを作る使用率（圧縮までの範囲に対する %）。使用率に達した会話を 3 分間操作しないと、10 秒の予告の後に簡易な引き継ぎを作る。会話の消去は、ボタンを押すまで行わない。",
       "default": "off",
       "options": [
         "off",
@@ -134,8 +134,8 @@
     },
     "compactWith": {
       "type": "string",
-      "title": "Compact with",
-      "description": "haiku: Haiku 5.5 writes the summary when the chat is compacted (far cheaper). session: the chat's own model, as Claude Code does it.",
+      "title": "圧縮のモデル",
+      "description": "haiku: 会話を圧縮するときの要約を Haiku 5.5 が書く（費用が大幅に下がる）。session: Claude Code の標準どおり、会話のモデルが書く。",
       "default": "haiku",
       "options": [
         "haiku",
@@ -144,8 +144,8 @@
     },
     "swampAt": {
       "type": "string",
-      "title": "Swamped at",
-      "description": "The swamp band shows once the context fills this percent of the window.",
+      "title": "圧縮をすすめる使用率",
+      "description": "コンテキストの使用率がこの % に達すると、通知の帯を出す。",
       "default": "70",
       "options": [
         "10",
@@ -160,8 +160,8 @@
     },
     "appearance": {
       "type": "string",
-      "title": "Appearance",
-      "description": "auto: light panels when Claude Code's theme is light, dark otherwise. dark and light fix it.",
+      "title": "明るさ",
+      "description": "auto: Claude Code のテーマに合わせる。dark・light: 固定する。",
       "default": "auto",
       "options": [
         "auto",
@@ -171,8 +171,8 @@
     },
     "theme": {
       "type": "string",
-      "title": "Theme",
-      "description": "The accent colour of everything effortless draws. violet: the brand colour. orange: Claude Code orange. rose: cherry-blossom pink, with falling petals.",
+      "title": "テーマ",
+      "description": "強調色。violet: 紫。orange: Claude Code のオレンジ。rose: 桜色で、花びらが落ちる。",
       "default": "violet",
       "options": [
         "violet",
@@ -182,8 +182,8 @@
     },
     "layout": {
       "type": "string",
-      "title": "Look",
-      "description": "default: a dashboard band above the prompt (effort, Auto, cache, context, handoff). minimal: small buttons in the footer, no band.",
+      "title": "レイアウト",
+      "description": "default: 入力欄の上に帯を出す（エフォート、自動、キャッシュ、コンテキスト、引き継ぎ）。minimal: 帯を出さず、入力欄の下に小さなボタンを並べる。",
       "default": "default",
       "options": [
         "default",

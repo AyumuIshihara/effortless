@@ -194,7 +194,7 @@ describe('auto', () => {
       }
       expect(sent[0]).toEqual({ model: id, effort: 'low' })
       expect(await drawn(footer)).toContain('Low')
-      expect(await drawn(footer)).not.toContain('Paused')
+      expect(await drawn(footer)).not.toContain('一時停止')
       await footer.unmount()
     })
   }
@@ -318,7 +318,7 @@ describe('manual effort', () => {
     await drain(1, 'low')
     expect(sent[1].effort).toBe('low')
     const ui = await $.ui.mount({ plugin: 'effortless', surface: 'terminal', ...BAND })
-    expect((await ui.find({ key: 'auto' }))?.text).toContain('Auto off')
+    expect((await ui.find({ key: 'auto' }))?.text).toContain('自動オフ')
     await ui.unmount()
 
     await drain(2, 'low')
@@ -358,7 +358,7 @@ describe('auto off', () => {
     const sent = recordSteps(on)
     mock.clock(on)
     const ui = await $.ui.mount({ plugin: 'effortless', surface: 'terminal', ...BAND })
-    expect((await ui.find({ key: 'auto' }))?.text).toContain('Auto on')
+    expect((await ui.find({ key: 'auto' }))?.text).toContain('自動オン')
     await ui.press({ key: 'auto' })
     await $.prompt.submit({ text: 'hej', wait: false, origin: { kind: 'composer' } })
     await step($, 'medium')
@@ -415,7 +415,7 @@ describe('footer text', () => {
     const footer = await $.ui.mount(FOOTER)
     const text = await drawn(footer)
     expect(text).toContain(`"color":"${PURPLE}"`)
-    expect(text).toContain('"children":[" Auto "]')
+    expect(text).toContain('"children":[" 自動 "]')
     // The only button is the small switch for Auto: no label other than the power glyph, not the lit look.
     // The Auto switch, the setup (or settings gear) and the handoff symbol.
     expect(text.match(/"type":"Button"/g)?.length).toBe(3)
@@ -452,7 +452,7 @@ describe('footer text', () => {
 
     await footer.press({ key: 'auto' })
     const off = await drawn(footer)
-    expect(off).toContain('"children":[" Off "]')
+    expect(off).toContain('"children":[" オフ "]')
     expect(off).not.toContain(`"color":"${PURPLE}"`)
     await $.prompt.submit({ text: 'en till', wait: false, origin: { kind: 'composer' } })
     expect(asked.length).toBe(1)
@@ -461,8 +461,8 @@ describe('footer text', () => {
     expect(await drawn(footer)).toContain(`"color":"${PURPLE}"`)
 
     // The command does the same.
-    expect(await auto($)).toContain('Auto off')
-    expect(await drawn(footer)).toContain('"children":[" Off "]')
+    expect(await auto($)).toContain('自動をオフにしました')
+    expect(await drawn(footer)).toContain('"children":[" オフ "]')
     await footer.unmount()
   })
 
@@ -477,7 +477,7 @@ describe('footer text', () => {
 
     // The person picks another effort in the app between two requests.
     await step($, 'low')
-    expect(await drawn(footer)).toContain('"children":[" Off "]')
+    expect(await drawn(footer)).toContain('"children":[" オフ "]')
     await footer.unmount()
   })
 
@@ -521,15 +521,15 @@ describe('footer text', () => {
       return { value: { isAnswered: true as const, text: '{"model":"sonnet","effort":"high","why":"x"}', usage: USAGE } } as never
     })
     const footer = await $.ui.mount(FOOTER)
-    expect(await drawn(footer)).not.toContain('Deciding')
+    expect(await drawn(footer)).not.toContain('判定中')
 
     const submitted = $.prompt.submit({ text: 'hej', wait: false, origin: { kind: 'composer' } })
     await mocked.advance(100)
-    expect(await drawn(footer)).toContain('"children":[" Deciding… "]')
+    expect(await drawn(footer)).toContain('"children":[" 判定中… "]')
 
     await mocked.advance(600)
     await submitted
-    expect(await drawn(footer)).not.toContain('Deciding')
+    expect(await drawn(footer)).not.toContain('判定中')
     expect(await drawn(footer)).toContain('"children":[" High "]')
     await footer.unmount()
   })
@@ -570,17 +570,17 @@ describe('footer text', () => {
         usage: { input_tokens: 100, output_tokens: 600, cache_read_input_tokens: 10000, cache_creation_input_tokens: 800, model: 'claude-opus-5-5' },
       } as never
     })
-    expect(await asked($)).toContain('nothing measured yet')
+    expect(await asked($)).toContain('まだ計測した物がありません')
 
     await $.prompt.submit({ text: 'hej', wait: false, origin: { kind: 'composer' } })
     await step($, 'high')
 
     // 100 in + 800 written x1.25 + 10000 read x0.1 + 600 out x5 = 100 + 1000 + 1000 + 3000 = 5100.
     const text = await asked($)
-    expect(text).toContain('1 prompts, 1 requests, cost about 5.1k')
-    expect(text).toContain('cache reads 20 %, cache writes 20 %, output 59 %')
-    expect(text).toContain('Low 1, average 5.1k')
-    expect(text).toContain('Judge: Jev 0, Haiku 1')
+    expect(text).toContain('メッセージ 1 件、リクエスト 1 件、費用は価格で重み付けして約 5.1k')
+    expect(text).toContain('キャッシュの読み取り 20 %、書き込み 20 %、出力 59 %')
+    expect(text).toContain('Low 1 件、平均 5.1k')
+    expect(text).toContain('判定: Jev 0 件、Haiku 1 件')
     expect(text).not.toContain('saved about')
   })
 
@@ -590,7 +590,7 @@ describe('footer text', () => {
     const rows = await $.ui.mount({ plugin: 'effortless', surface: 'terminal', ...BAND })
     await rows.press({ key: 'e-low' })
     await step($, 'high')
-    expect(await asked($)).toContain('nothing measured yet')
+    expect(await asked($)).toContain('まだ計測した物がありません')
     await rows.unmount()
   })
 
@@ -807,13 +807,13 @@ describe('cache countdown', () => {
     expect(cacheTtlOf({ cache_creation: { ephemeral_1h_input_tokens: 900, ephemeral_5m_input_tokens: 0 } })).toBe('1h')
     expect(cacheTtlOf({ cache_creation: { ephemeral_1h_input_tokens: 0, ephemeral_5m_input_tokens: 10 } })).toBe('5m')
     expect(cacheTtlOf({ input_tokens: 1 })).toBeUndefined()
-    expect(cacheLabel(60)).toBe('59m')
+    expect(cacheLabel(60)).toBe('59分')
     expect(cacheClock(3_521_000)).toBe('58:41')
     expect(cacheClock(59_400)).toBe('1:00')
     expect(cacheClock(5_000)).toBe('0:05')
-    expect(cacheClock(0)).toBe('❄ Cold')
-    expect(cacheLabel(1)).toBe('<1m')
-    expect(cacheLabel(0)).toBe('❄ Cold')
+    expect(cacheClock(0)).toBe('❄ 期限切れ')
+    expect(cacheLabel(1)).toBe('1分未満')
+    expect(cacheLabel(0)).toBe('❄ 期限切れ')
     expect(cacheColor(60)).toBeUndefined()
     expect(cacheColor(22)).toBeUndefined()
     expect(cacheColor(21)).toBe('#e0a33a')
@@ -834,13 +834,13 @@ describe('cache countdown', () => {
     await start($, on)
     const footer = await $.ui.mount(FOOTER)
     await step($)
-    expect(await drawn(footer)).toContain(shows('59m'))
+    expect(await drawn(footer)).toContain(shows('59分'))
     told = { isWarm: true, expiresAt: mocked.now() + 3 * 60_000, ttl: '5m' }
     await mocked.advance(16_000)
-    // 2 minutes 44 seconds left, drawn as the minutes started, as 60 minutes left reads 59m.
-    expect(await drawn(footer)).toContain(shows('2m'))
+    // 2 minutes 44 seconds left, drawn as the minutes started, as 60 minutes left reads 59分.
+    expect(await drawn(footer)).toContain(shows('2分'))
     await mocked.advance(3 * 60_000)
-    expect(await drawn(footer)).toContain(shows('❄ Cold'))
+    expect(await drawn(footer)).toContain(shows('❄ 期限切れ'))
     await footer.unmount()
   })
 
@@ -851,7 +851,7 @@ describe('cache countdown', () => {
     await start($, on)
     const footer = await $.ui.mount(FOOTER)
     await mocked.advance(16_000)
-    expect(await drawn(footer)).not.toMatch(/"children":\["(\d+m|<1m|❄ Cold)"\]/)
+    expect(await drawn(footer)).not.toMatch(/"children":\["(\d+分|1分未満|❄ 期限切れ)"\]/)
     await footer.unmount()
   })
 
@@ -861,29 +861,29 @@ describe('cache countdown', () => {
     answer(on, { ephemeral_1h_input_tokens: 500, ephemeral_5m_input_tokens: 0 })
     await start($, on)
     const footer = await $.ui.mount(FOOTER)
-    expect(await drawn(footer)).not.toContain('Cold')
+    expect(await drawn(footer)).not.toContain('期限切れ')
 
     await step($)
-    expect(await drawn(footer)).toContain(shows('59m'))
+    expect(await drawn(footer)).toContain(shows('59分'))
 
     // No request in between: the session's own timer moves it.
     await mocked.advance(30 * 60_000)
-    expect(await drawn(footer)).toContain(shows('29m'))
+    expect(await drawn(footer)).toContain(shows('29分'))
 
     expect(await drawn(footer)).not.toContain('"color":"#e')
     await mocked.advance(10 * 60_000)
-    expect(await drawn(footer)).toContain(shows('19m'))
+    expect(await drawn(footer)).toContain(shows('19分'))
     expect(await drawn(footer)).toContain('"color":"#e0a33a"')
     await mocked.advance(16 * 60_000)
     const late = await drawn(footer)
-    expect(late).toContain(shows('3m'))
+    expect(late).toContain(shows('3分'))
     expect(late).toContain('"color":"#e5534b"')
 
     await mocked.advance(5 * 60_000)
-    expect(await drawn(footer)).toContain(shows('❄ Cold'))
+    expect(await drawn(footer)).toContain(shows('❄ 期限切れ'))
 
     await step($)
-    expect(await drawn(footer)).toContain(shows('59m'))
+    expect(await drawn(footer)).toContain(shows('59分'))
     await footer.unmount()
   })
 
@@ -894,7 +894,7 @@ describe('cache countdown', () => {
     await start($, on)
     const footer = await $.ui.mount(FOOTER)
     await step($)
-    expect(await drawn(footer)).toContain(shows('59m'))
+    expect(await drawn(footer)).toContain(shows('59分'))
     await footer.unmount()
   })
 
@@ -905,9 +905,9 @@ describe('cache countdown', () => {
     await start($, on)
     const footer = await $.ui.mount(FOOTER)
     await step($)
-    expect(await drawn(footer)).toContain(shows('4m'))
+    expect(await drawn(footer)).toContain(shows('4分'))
     await mocked.advance(6 * 60_000)
-    expect(await drawn(footer)).toContain(shows('❄ Cold'))
+    expect(await drawn(footer)).toContain(shows('❄ 期限切れ'))
     await footer.unmount()
   })
 
@@ -963,8 +963,8 @@ describe('cache countdown', () => {
     const footer = await $.ui.mount(FOOTER)
     await step($)
     const reply = await $.command.run({ command: 'effortless', args: 'cold' })
-    expect(String(reply.text)).toContain('cold')
-    expect(await drawn(footer)).toContain(shows('❄ Cold'))
+    expect(String(reply.text)).toContain('キャッシュ切れの表示を試しに出しました')
+    expect(await drawn(footer)).toContain(shows('❄ 期限切れ'))
     expect(await footer.find({ key: 'compact' })).toBeUndefined()
     const band = await coldBand($)
     expect(await band.find({ key: 'cold-compact' })).toBeDefined()
@@ -994,8 +994,8 @@ describe('cache countdown', () => {
     await band.press({ key: 'cold-compact' })
     // The bar asks for an optional note first; Compact runs it.
     await band.press({ key: 'compact-go' })
-    expect(toasts.join(' ')).toContain('compact failed')
-    expect(await drawn(footer)).toContain(shows('❄ Cold'))
+    expect(toasts.join(' ')).toContain('圧縮できませんでした')
+    expect(await drawn(footer)).toContain(shows('❄ 期限切れ'))
     await band.unmount()
     await footer.unmount()
   })
@@ -1036,18 +1036,18 @@ describe('a command that returns without having run', () => {
   }
 
   for (const [what, run, why] of [
-    ['answered by another mod', () => ({ text: 'answered by another mod' }), 'compact failed: answered by another mod'],
-    ['answered by another mod with nothing', () => ({}), 'compact failed: nothing shows that /compact ran'],
-    ['refused by the app', () => ({ text: 'Not enough messages to compact.' }), 'compact failed: Not enough messages to compact.'],
+    ['answered by another mod', () => ({ text: 'answered by another mod' }), '圧縮できませんでした: answered by another mod'],
+    ['answered by another mod with nothing', () => ({}), '圧縮できませんでした: /compact が実行されたことを確認できません'],
+    ['refused by the app', () => ({ text: 'Not enough messages to compact.' }), '圧縮できませんでした: Not enough messages to compact.'],
     ['turned down by a hook above this one', async ($: Engine) => {
       await asApp.compact($)
       return { text: 'Not compacted · on hold' }
-    }, 'compact failed: Not compacted · on hold'],
+    }, '圧縮できませんでした: Not compacted · on hold'],
   ] as [string, ($: Engine) => unknown, string][])
     test(`/compact ${what} is not said to be complete`, async ($, on) => {
       const { toasts, says } = await pressCompact($, on, run)
       expect(toasts).toContain(why)
-      expect(says).not.toContain('Compact complete')
+      expect(says).not.toContain('圧縮完了')
     })
 
   test('/compact that ran is complete, heard or told by the context the app counts afresh', async ($, on) => {
@@ -1056,8 +1056,8 @@ describe('a command that returns without having run', () => {
       tokens = undefined
       return {}
     }, () => tokens)
-    expect(toasts).not.toContain('compact failed')
-    expect(says).toContain('Compact complete')
+    expect(toasts).not.toContain('圧縮できませんでした')
+    expect(says).toContain('圧縮完了')
   })
 
   test('/compact that waited its turn while another chat was opened does not compact that chat', async ($, on) => {
@@ -1070,9 +1070,9 @@ describe('a command that returns without having run', () => {
       turnedDown = got.skip
       return { text: `Not compacted · ${got.skip}` }
     })
-    expect(turnedDown).toBe('Compact was pressed in another chat')
-    expect(toasts).toContain('compact failed: Not compacted · Compact was pressed in another chat')
-    expect(says).not.toContain('Compact complete')
+    expect(turnedDown).toBe('別の会話で圧縮が押されました')
+    expect(toasts).toContain('圧縮できませんでした: Not compacted · 別の会話で圧縮が押されました')
+    expect(says).not.toContain('圧縮完了')
     // A /compact of the person's own there is not turned down.
     const own = (await $.session.compact({ trigger: 'manual', messages: [{ role: 'user', text: 'Another chat.', toolUses: [] }] } as never)) as { skip?: string }
     expect(own.skip).toBeUndefined()
@@ -1096,7 +1096,7 @@ describe('cache guard', () => {
     }
     expect(asked.length).toBe(0)
     expect(sent).toEqual(['xhigh'])
-    expect(await drawn(footer)).toContain('"children":[" Paused "]')
+    expect(await drawn(footer)).toContain('"children":[" 一時停止 "]')
     await footer.unmount()
   })
 
@@ -1128,7 +1128,7 @@ describe('cache guard', () => {
     // nothing on this model is not shown.
     const opts = { floor: 'low', ceiling: 'max', fableCeiling: 'medium' } as const
     const p = { model: 'fable', effort: 'xhigh', why: 'hard', by: 'haiku' } as const
-    expect(heldToModel(p, null, 'fable', opts).current).toMatchObject({ effort: 'medium', why: 'your settings' })
+    expect(heldToModel(p, null, 'fable', opts).current).toMatchObject({ effort: 'medium', why: '設定の範囲に調整' })
     expect(heldToModel(p, null, 'opus', opts).current).toMatchObject({ effort: 'xhigh', why: 'hard' })
     expect(heldToModel({ ...p, by: 'named' }, null, 'fable', opts).current?.effort).toBe('xhigh')
     expect(heldToModel({ ...p, by: 'manual' }, null, 'fable', opts).current?.effort).toBe('xhigh')
@@ -1153,7 +1153,7 @@ describe('cache guard', () => {
     expect(helperCapped('high', 'claude-mythos-5-2', { ceiling: 'max', fableCeiling: 'low' })).toBe('low')
     const opts = { floor: 'low', ceiling: 'max', fableCeiling: 'medium' } as const
     const p = { model: 'mythos', effort: 'xhigh', why: 'hard', by: 'haiku' } as const
-    expect(heldToModel(p, null, 'mythos', opts).current).toMatchObject({ effort: 'medium', why: 'your settings' })
+    expect(heldToModel(p, null, 'mythos', opts).current).toMatchObject({ effort: 'medium', why: '設定の範囲に調整' })
     expect(heldToModel(p, null, 'opus', opts).current).toMatchObject({ effort: 'xhigh', why: 'hard' })
     // The judge's answers name it.
     expect(parseVerdict('{"model":"mythos","effort":"high","why":"x"}')?.model).toBe('mythos')
@@ -1296,7 +1296,7 @@ describe('cache guard', () => {
     }
     expect(asked.length).toBeGreaterThan(0)
     expect(sent).toEqual(['low'])
-    expect(await drawn(footer)).not.toContain(' Paused ')
+    expect(await drawn(footer)).not.toContain(' 一時停止 ')
     await footer.unmount()
   })
 
@@ -1343,10 +1343,10 @@ describe('band', () => {
       const ran = recordCommands(on)
 
       const ui = await $.ui.mount({ plugin: 'effortless', surface, ...BAND })
-      expect((await ui.find({ key: 'auto' }))?.text).toContain('Auto on')
+      expect((await ui.find({ key: 'auto' }))?.text).toContain('自動オン')
 
       await ui.press({ key: 'e-xhigh' })
-      expect((await ui.find({ key: 'auto' }))?.text).toContain('Auto off')
+      expect((await ui.find({ key: 'auto' }))?.text).toContain('自動オフ')
       expect(ran).toEqual([])
 
       await $.prompt.submit({ text: 'hej', wait: false, origin: { kind: 'composer' } })
@@ -1356,7 +1356,7 @@ describe('band', () => {
       expect(sent[0]).toEqual({ model: 'claude-opus-5-5', effort: 'xhigh' })
 
       await ui.press({ key: 'auto' })
-      expect((await ui.find({ key: 'auto' }))?.text).toContain('Auto on')
+      expect((await ui.find({ key: 'auto' }))?.text).toContain('自動オン')
       await ui.unmount()
     })
   }
@@ -1418,7 +1418,7 @@ describe('review fixes', () => {
     engine(on)
     mock.clock(on)
     const ran = recordCommands(on)
-    expect(String((await $.command.run({ command: 'effortless', args: 'switch' })).text)).toContain('No such command: switch')
+    expect(String((await $.command.run({ command: 'effortless', args: 'switch' })).text)).toContain('「switch」というコマンドはありません')
     expect(ran).toEqual([])
   })
 })
@@ -1801,13 +1801,13 @@ describe('setup guide', () => {
     await band.press({ key: 'setup-done' })
     await band.unmount()
     await mocked.advance(16_000)
-    expect(said.join(' ')).not.toContain('could not save')
+    expect(said.join(' ')).not.toContain('保存できませんでした')
     await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
     await $.command.run({ command: 'effortless', args: 'settings' })
     const panel = await $.ui.mount(DESK)
     expect(await drawn(panel)).toContain('Haiku')
     await panel.press({ key: 'settings-card-judge' })
-    expect(await drawn(panel)).toContain('Haiku only')
+    expect(await drawn(panel)).toContain('Haiku のみ')
     expect(await drawn(panel)).not.toContain('custom')
     await panel.unmount()
   })
@@ -1843,8 +1843,8 @@ describe('setup guide', () => {
     await clickable(band, 'setup-actions')
     // Branded: the name in the footer's purple, the step counter beside it.
     expect(await drawn(band)).toContain('"color":"#a79cf7"')
-    expect(await drawn(band)).toContain('✦ effortless setup  1/4')
-    expect(await drawn(band)).toContain('Just Haiku (no key)')
+    expect(await drawn(band)).toContain('✦ effortless の初期設定  1/4')
+    expect(await drawn(band)).toContain('Haiku だけ（キー不要）')
     // The right side: a still SVG (every click redraws the band, and a redrawn animation flickers) with the gradient.
     const first = await drawn(band)
     expect(first).toContain('"type":"Svg"')
@@ -1853,13 +1853,13 @@ describe('setup guide', () => {
     await band.press({ key: 'setup-haiku' })
     // Nothing is saved yet: each saved setting reloads the plugin and puts a notice in the chat.
     expect(set).toEqual([])
-    expect(said.join(' ')).toContain('Haiku 5.5 judges')
+    expect(said.join(' ')).toContain('Haiku 5.5 が判定します')
 
     // 2/4 the lean: each stop is named and says what it does; the track lights toward the marker.
     expect(await drawn(band)).toContain('2/4')
-    expect(await drawn(band)).toContain('Balanced: ')
+    expect(await drawn(band)).toContain('標準: ')
     await band.press({ key: 'setup-bias4' })
-    expect(await drawn(band)).toContain('Smartest: ')
+    expect(await drawn(band)).toContain('品質（強）: ')
     expect(await drawn(band)).toContain('{"color":"#a79cf7"},"children":["──"]')
     await band.press({ key: 'setup-next' })
 
@@ -1871,14 +1871,14 @@ describe('setup guide', () => {
 
     // 4/4 the look: match Claude Code, dark or light. Light is picked here.
     expect(await drawn(band)).toContain('4/4')
-    expect(await drawn(band)).toContain('Dark or light panels?')
-    expect(await drawn(band)).toContain('◉ Match Claude Code')
+    expect(await drawn(band)).toContain('画面の明るさを選んでください')
+    expect(await drawn(band)).toContain('◉ Claude Code に合わせる')
     await band.press({ key: 'setup-look-light' })
-    expect(await drawn(band)).toContain('◉ Light')
+    expect(await drawn(band)).toContain('◉ ライト')
     await band.press({ key: 'setup-next' })
 
     // The last word: the footer's buttons and Fable; no step of ticks. Back goes to the look step.
-    expect(await drawn(band)).toContain('Auto pauses on Fable 5.1.')
+    expect(await drawn(band)).toContain('Fable 5.1 では自動を一時停止します。')
     expect(await band.find({ key: 'setup-box-timer' })).toBeUndefined()
     await band.press({ key: 'setup-back' })
     expect(await drawn(band)).toContain('4/4')
@@ -1949,7 +1949,7 @@ describe('setup guide', () => {
     await start($, on)
     const band = await $.ui.mount(DESK)
     await band.press({ key: 'setup-jev' })
-    expect(said.join(' ')).toContain('Jev judges')
+    expect(said.join(' ')).toContain('Jev が判定します')
     expect(await drawn(band)).toContain('2/4')
     await band.press({ key: 'setup-close' })
     await band.unmount()
@@ -1959,24 +1959,24 @@ describe('setup guide', () => {
 
 describe('judge failures are said', () => {
   test('judgeFailure names the cause', () => {
-    expect(judgeFailure('Jev', 402)).toContain('out of credits')
-    expect(judgeFailure('Jev', 429)).toContain('rate limited')
-    expect(judgeFailure('Jev', 401)).toContain('rejected the key')
-    expect(judgeFailure('Jev', 'timeout')).toContain('did not answer')
+    expect(judgeFailure('Jev', 402)).toContain('残高がありません')
+    expect(judgeFailure('Jev', 429)).toContain('利用回数の上限に達しました')
+    expect(judgeFailure('Jev', 401)).toContain('キーを受け付けませんでした')
+    expect(judgeFailure('Jev', 'timeout')).toContain('時間内に応答しませんでした')
   })
 
   test("judgeFailure adds the server's own reason from a JSON error body, and nothing else", () => {
     const unknown = '{"detail":{"error_type":"api_usage_error","message":"Unknown model: jev-latest"}}'
-    expect(judgeFailure('Jev', 400, unknown)).toBe('Jev failed (400): Unknown model: jev-latest')
-    expect(judgeFailure('Jev', 404, '{"detail":"Not Found"}')).toBe('Jev failed (404): Not Found')
-    expect(judgeFailure('Jev', 402, '{"error":{"message":"No credits left"}}')).toBe('Jev is out of credits (402): No credits left')
-    expect(judgeFailure('Jev', 402, 'payment required')).toBe('Jev is out of credits (402)')
-    expect(judgeFailure('Jev', 502, '<html><body>Bad gateway</body></html>')).toBe('Jev failed (502)')
-    expect(judgeFailure('Jev', 422, '{"detail":[{"loc":["body"],"msg":"field required"}]}')).toBe('Jev failed (422)')
-    expect(judgeFailure('Jev', 400, '')).toBe('Jev failed (400)')
-    expect(judgeFailure('Jev', 400, '{"detail":"   "}')).toBe('Jev failed (400)')
-    expect(judgeFailure('Jev', 400, 'null')).toBe('Jev failed (400)')
-    expect(judgeFailure('Jev', 'timeout', unknown)).toBe('Jev did not answer in time')
+    expect(judgeFailure('Jev', 400, unknown)).toBe('Jev がエラーを返しました (400): Unknown model: jev-latest')
+    expect(judgeFailure('Jev', 404, '{"detail":"Not Found"}')).toBe('Jev がエラーを返しました (404): Not Found')
+    expect(judgeFailure('Jev', 402, '{"error":{"message":"No credits left"}}')).toBe('Jev の残高がありません (402): No credits left')
+    expect(judgeFailure('Jev', 402, 'payment required')).toBe('Jev の残高がありません (402)')
+    expect(judgeFailure('Jev', 502, '<html><body>Bad gateway</body></html>')).toBe('Jev がエラーを返しました (502)')
+    expect(judgeFailure('Jev', 422, '{"detail":[{"loc":["body"],"msg":"field required"}]}')).toBe('Jev がエラーを返しました (422)')
+    expect(judgeFailure('Jev', 400, '')).toBe('Jev がエラーを返しました (400)')
+    expect(judgeFailure('Jev', 400, '{"detail":"   "}')).toBe('Jev がエラーを返しました (400)')
+    expect(judgeFailure('Jev', 400, 'null')).toBe('Jev がエラーを返しました (400)')
+    expect(judgeFailure('Jev', 'timeout', unknown)).toBe('Jev が時間内に応答しませんでした')
   })
 
   test('failureMessage keeps one short line and masks the key', () => {
@@ -2007,9 +2007,9 @@ describe('judge failures are said', () => {
   })
 
   test('failureKind is the failure without the server words', () => {
-    expect(failureKind('Jev failed (400): Unknown model: jev-latest')).toBe('Jev failed (400)')
-    expect(failureKind('Jev is rate limited (429)')).toBe('Jev is rate limited (429)')
-    expect(failureKind('Jev could not be reached')).toBe('Jev could not be reached')
+    expect(failureKind('Jev がエラーを返しました (400): Unknown model: jev-latest')).toBe('Jev がエラーを返しました (400)')
+    expect(failureKind('Jev の利用回数の上限に達しました (429)')).toBe('Jev の利用回数の上限に達しました (429)')
+    expect(failureKind('Jev に接続できませんでした')).toBe('Jev に接続できませんでした')
   })
 
   test("Jev's 400: the toast says the server's reason once, even when its words change, and masks the key", async ($, on) => {
@@ -2033,8 +2033,8 @@ describe('judge failures are said', () => {
     await $.prompt.submit({ text: 'third question here', wait: false, origin: { kind: 'composer' } })
     expect(calls).toBeGreaterThanOrEqual(3)
     // Told at the second failure in a row, and not again for the third's new words.
-    const told = said.filter(t => t.includes('Jev failed (400)'))
-    expect(told).toEqual(['effortless: Jev failed (400): Unknown model: jev-latest (request 2, key …). Haiku judges for now.'])
+    const told = said.filter(t => t.includes('Jev がエラーを返しました (400)'))
+    expect(told).toEqual(['effortless: Jev がエラーを返しました (400): Unknown model: jev-latest (request 2, key …)。当面は Haiku が判定します。'])
     expect(said.join(' ')).not.toContain(key)
   })
 
@@ -2055,14 +2055,14 @@ describe('judge failures are said', () => {
       await band.press({ key: 'setup-haiku' })
       await band.press({ key: 'setup-close' })
     }
-    expect(await drawn(band)).toContain('Jev failed (400): Unknown model, try 2. Haiku stands in.')
+    expect(await drawn(band)).toContain('Jev がエラーを返しました (400): Unknown model, try 2。代わりに Haiku が判定しています。')
     await band.press({ key: 'down-close' })
     await $.prompt.submit({ text: 'third question here', wait: false, origin: { kind: 'composer' } })
     expect(calls).toBeGreaterThanOrEqual(3)
-    expect(await drawn(band)).not.toContain('Haiku stands in')
+    expect(await drawn(band)).not.toContain('代わりに Haiku が判定しています')
     status = 402
     await $.prompt.submit({ text: 'fourth question here', wait: false, origin: { kind: 'composer' } })
-    expect(await drawn(band)).toContain('Jev is out of credits (402): Unknown model, try')
+    expect(await drawn(band)).toContain('Jev の残高がありません (402): Unknown model, try')
     await band.unmount()
   })
 
@@ -2079,8 +2079,8 @@ describe('judge failures are said', () => {
     await $.prompt.submit({ text: 'first question here', wait: false, origin: { kind: 'composer' } })
     await $.prompt.submit({ text: 'second question here', wait: false, origin: { kind: 'composer' } })
     expect(asked.length).toBe(2)
-    expect(said.filter(t => t.includes('out of credits')).length).toBe(1)
-    expect(said[0]).toContain('Haiku judges for now')
+    expect(said.filter(t => t.includes('残高がありません')).length).toBe(1)
+    expect(said[0]).toContain('当面は Haiku が判定します')
   })
 
   test('the Jev request is canceled shortly after the judge gives up on it', async ($, on) => {
@@ -2116,7 +2116,7 @@ describe('judge failures are said', () => {
       await mocked.advance(3000)
       await submitted
     }
-    expect(said).toEqual(['effortless: Jev did not answer in time. Haiku judges for now.'])
+    expect(said).toEqual(['effortless: Jev が時間内に応答しませんでした。当面は Haiku が判定します。'])
   })
 
   test('one Jev timeout alone is not told', async ($, on) => {
@@ -2155,7 +2155,7 @@ describe('judge failures are said', () => {
     await $.prompt.submit({ text: 'fix the third bug', wait: false, origin: { kind: 'composer' } })
     expect(said).toEqual([])
     await $.prompt.submit({ text: 'fix the fourth bug', wait: false, origin: { kind: 'composer' } })
-    expect(said).toEqual(['effortless: Jev could not be reached. Haiku judges for now.'])
+    expect(said).toEqual(['effortless: Jev に接続できませんでした。当面は Haiku が判定します。'])
   })
 
   test('a failed request whose words say timeout is not taken for the judge giving up', async ($, on) => {
@@ -2168,7 +2168,7 @@ describe('judge failures are said', () => {
     const said = toasts(on)
     await $.prompt.submit({ text: 'fix the bug', wait: false, origin: { kind: 'composer' } })
     await $.prompt.submit({ text: 'fix the other bug', wait: false, origin: { kind: 'composer' } })
-    expect(said).toEqual(['effortless: Jev could not be reached. Haiku judges for now.'])
+    expect(said).toEqual(['effortless: Jev に接続できませんでした。当面は Haiku が判定します。'])
   })
 
   test('jevModelOf reads the model id a reply names, and only one that looks like an id', () => {
@@ -2180,10 +2180,10 @@ describe('judge failures are said', () => {
   })
 
   test('jevTested: an answer within the limit passes with its time and model, a slower one fails', () => {
-    expect(jevTested('Jev answered: low', { ms: 420, model: 'jev-1.14.0' })).toEqual({ ok: true, text: 'Jev answered: low in 0.4 s (jev-1.14.0)' })
-    expect(jevTested('Jev answered: low', { ms: 3000 })).toEqual({ ok: true, text: 'Jev answered: low in 3.0 s' })
-    expect(jevTested('Jev answered: low', { ms: 4200, model: 'jev-1.14.0' })).toEqual({ ok: false, text: 'Jev answered in 4.2 s (jev-1.14.0), over the 3 s limit' })
-    expect(jevTested('Jev answered: low', { ms: 3001 }).text).toBe('Jev answered in 3.1 s, over the 3 s limit')
+    expect(jevTested('Jev が応答しました: low', { ms: 420, model: 'jev-1.14.0' })).toEqual({ ok: true, text: 'Jev が応答しました: low（0.4 秒、jev-1.14.0）' })
+    expect(jevTested('Jev が応答しました: low', { ms: 3000 })).toEqual({ ok: true, text: 'Jev が応答しました: low（3.0 秒）' })
+    expect(jevTested('Jev が応答しました: low', { ms: 4200, model: 'jev-1.14.0' })).toEqual({ ok: false, text: 'Jev の応答に 4.2 秒かかりました（jev-1.14.0）。判定で待つのは 3 秒までです' })
+    expect(jevTested('Jev が応答しました: low', { ms: 3001 }).text).toBe('Jev の応答に 3.1 秒かかりました。判定で待つのは 3 秒までです')
   })
 })
 
@@ -2205,14 +2205,14 @@ describe('judge benchmark', () => {
       { id: 'b', judge: 'haiku', effort: 'medium', ms: 500, tokens: 10 },
     ])
     expect(report).toContain('| haiku | 50% | 1 | 0 | 0 | 500 |')
-    expect(report).toContain('haiku b: said medium, wanted high')
-    expect(report).not.toContain('Fallbacks:')
+    expect(report).toContain('haiku b: 答え medium、正解 high')
+    expect(report).not.toContain('代わりの判定:')
     // A judge that fell back to Haiku says how often, even where Haiku's answers were right.
     const fell = benchReport(cases, [
       { id: 'a', judge: 'jev', effort: 'low', by: 'haiku', ms: 300, tokens: 10 },
       { id: 'b', judge: 'jev', effort: 'high', by: 'jev', ms: 200, tokens: 10 },
     ])
-    expect(fell).toContain('Fallbacks:\n- jev: 1 of 2 answers came from haiku')
+    expect(fell).toContain('代わりの判定:\n- jev: 2 件中 1 件は次の判定の答え: haiku')
   })
 
   test('/effortless bench runs every case through Haiku, keeps follow-ups, and writes the report', async ($, on) => {
@@ -2384,7 +2384,7 @@ describe('compaction by Haiku', () => {
     await $.session.compact({ messages: [{ role: 'user', text: '字'.repeat(1_000_000), toolUses: [] }] } as never)
     expect(asked).toBe(0)
     expect(ran.core).toBe(1)
-    expect(toasts.join(' ')).toContain('the chat is too long for Haiku')
+    expect(toasts.join(' ')).toContain('会話が長すぎて Haiku に送れません')
   })
 
   test('Haiku 5.5 writes the summary, with the note typed after /compact; Claude Code does not compact', async ($, on) => {
@@ -2413,7 +2413,7 @@ describe('compaction by Haiku', () => {
     on('model.complete', () => ({ value: { isAnswered: false as const, reason: 'api-error', status: 500 } }) as never)
     await $.session.compact({})
     expect(ran.core).toBe(1)
-    expect(toasts.join(' ')).toContain('Haiku could not compact')
+    expect(toasts.join(' ')).toContain('Haiku で圧縮できませんでした')
   })
 
   test('a summary that may have been cut off at the token cap is not used: Claude Code compacts, and a toast says why', async ($, on) => {
@@ -2436,7 +2436,7 @@ describe('compaction by Haiku', () => {
     over = 2048
     await $.session.compact({})
     expect(ran.core).toBe(2)
-    expect(toasts.join(' ')).toContain('Haiku could not compact (its summary reached the token cap and may be cut off)')
+    expect(toasts.join(' ')).toContain('Haiku で圧縮できませんでした（要約が長さの上限に達し、途中で切れたおそれがあります）')
     over = -1
     const out = (await $.session.compact({})) as { messages?: { text: string }[] }
     expect(ran.core).toBe(2)
@@ -2511,7 +2511,7 @@ describe('cold band', () => {
     await guide.unmount()
     await $.command.run({ command: 'effortless', args: 'cold' })
     const band = await $.ui.mount(DESK)
-    expect(await drawn(band)).toContain('Chat went cold')
+    expect(await drawn(band)).toContain('キャッシュが切れました')
     expect(await drawn(band)).toContain('class=\\"f\\"')
     await band.press({ key: 'cold-hide' })
     await band.unmount()
@@ -2660,7 +2660,7 @@ describe('handoff', () => {
     expect(forked).toEqual([])
     expect(ran).not.toContain('clear')
     // Said once, not every second it waits.
-    expect(said.filter(t => t.includes('waits for 1 subagent'))).toHaveLength(1)
+    expect(said.filter(t => t.includes('サブエージェント 1 件が終わってから'))).toHaveLength(1)
     agent.status = 'completed'
     await mocked.advance(2500)
     expect(forked).toEqual([HANDOFF_PROMPT])
@@ -2744,7 +2744,7 @@ describe('handoff', () => {
     async function untilAsked($: Engine, mocked: { advance: (ms: number) => Promise<unknown> }, most: number): Promise<boolean> {
       for (let gone = 0; gone < most; gone += 5_000) {
         await mocked.advance(5_000)
-        if ((await bandSays($)).includes('Auto handoff')) return true
+        if ((await bandSays($)).includes('自動の引き継ぎ')) return true
       }
       return false
     }
@@ -2753,7 +2753,7 @@ describe('handoff', () => {
       await band.press({ key: 'auto-handoff-cancel' })
       await band.unmount()
     }
-    const READY = 'Written while you were away'
+    const READY = '離れている間に自動で作成しました'
 
     test('idle past the share for 3 minutes: a 10 s band, a quick handoff written, and it waits for the press to clear and carry on', AUTO, async ($, on) => {
       const world = { ...handoffEngine(on, [], {
@@ -2769,12 +2769,12 @@ describe('handoff', () => {
       const w = autoWorld(on)
       const mocked = await autoStart($, on)
       await mocked.advance(170_000)
-      expect(await bandSays($)).not.toContain('Auto handoff')
+      expect(await bandSays($)).not.toContain('自動の引き継ぎ')
       await mocked.advance(15_000)
       const band = await bandSays($)
-      expect(band).toContain('Auto handoff')
-      expect(band).toContain('At 45%')
-      expect(band).toContain('when you are back')
+      expect(band).toContain('自動の引き継ぎ')
+      expect(band).toContain('コンテキストが 45%')
+      expect(band).toContain('戻ってからボタンを押すまで')
       expect(world.forked).toEqual([])
       await mocked.advance(15_000)
       expect(world.forked).toEqual([HANDOFF_PROMPT])
@@ -2796,7 +2796,7 @@ describe('handoff', () => {
       // The person's last choice in the handoff bar is theirs alone: the bar still opens on it.
       const footer = await $.ui.mount(FOOTER)
       await footer.press({ key: 'handoff' })
-      expect(await bandSays($)).toContain('Full handoff')
+      expect(await bandSays($)).toContain('詳細な引き継ぎ')
       await footer.press({ key: 'handoff' })
       await footer.unmount()
     })
@@ -2826,12 +2826,12 @@ describe('handoff', () => {
       const mocked = await autoStart($, on, 'terminal')
       expect(await untilAsked($, mocked, 200_000)).toBe(true)
       // The band is gone and the handoff begun, to be written at the timer's next second.
-      for (let i = 0; i < 12 && (await bandSays($)).includes('Auto handoff'); i++) await mocked.advance(1_000)
+      for (let i = 0; i < 12 && (await bandSays($)).includes('自動の引き継ぎ'); i++) await mocked.advance(1_000)
       expect(forked).toEqual([])
       state = { status: 'waiting', waitingFor: 'dialog open' }
       await mocked.advance(3_000)
       expect(forked).toEqual([])
-      expect(toasts.join(' ')).toContain('something began after the auto handoff was shown')
+      expect(toasts.join(' ')).toContain('自動の引き継ぎの表示後に別の作業が始まりました')
     })
 
     test('the countdown runs its full 10 s before anything is written', AUTO, async ($, on) => {
@@ -2895,11 +2895,11 @@ describe('handoff', () => {
       const mocked = await autoStart($, on)
       w.usageFails = true
       await mocked.advance(400_000)
-      expect(await bandSays($)).not.toContain('Auto handoff')
+      expect(await bandSays($)).not.toContain('自動の引き継ぎ')
       w.usageFails = false
       agents.fails = true
       await mocked.advance(400_000)
-      expect(await bandSays($)).not.toContain('Auto handoff')
+      expect(await bandSays($)).not.toContain('自動の引き継ぎ')
       expect(forked).toEqual([])
       agents.fails = false
       expect(await untilAsked($, mocked, 200_000)).toBe(true)
@@ -2913,8 +2913,8 @@ describe('handoff', () => {
       const footer = await $.ui.mount(FOOTER)
       await footer.press({ key: 'handoff' })
       const band = await bandSays($)
-      expect(band).not.toContain('Auto handoff')
-      expect(band).toContain('Quick handoff')
+      expect(band).not.toContain('自動の引き継ぎ')
+      expect(band).toContain('簡易な引き継ぎ')
       await mocked.advance(15_000)
       expect(forked).toEqual([])
       await footer.press({ key: 'handoff' })
@@ -2935,7 +2935,7 @@ describe('handoff', () => {
       await $.command.run({ command: 'effortless', args: 'cold' })
       await mocked.advance(200_000)
       expect(asked).toBe(1)
-      expect(toasts.join(' ')).toContain('called off: no handoff was written (cold cache: Haiku failed, its handoff reached the token cap and may be cut off)')
+      expect(toasts.join(' ')).toContain('取り消しました: 引き継ぎを作成できませんでした（キャッシュ切れで、Haiku も失敗: 引き継ぎが長さの上限に達し、途中で切れたおそれがあります）')
       expect(await bandSays($)).not.toContain(READY)
       expect(forked).toEqual([])
       expect(ran).not.toContain('clear')
@@ -2958,7 +2958,7 @@ describe('handoff', () => {
       const mocked = await autoStart($, on)
       await $.command.run({ command: 'effortless', args: 'cold' })
       await mocked.advance(200_000)
-      expect(off).toContain('called off')
+      expect(off).toContain('取り消しました')
       expect(forked).toEqual([])
       expect(ran).not.toContain('clear')
       expect(submitted).toEqual([])
@@ -2971,7 +2971,7 @@ describe('handoff', () => {
       await mocked.advance(170_000)
       w.chat = 'chat-b'
       await mocked.advance(15_000)
-      expect(await bandSays($)).not.toContain('Auto handoff')
+      expect(await bandSays($)).not.toContain('自動の引き継ぎ')
       expect(await untilAsked($, mocked, 200_000)).toBe(true)
     })
 
@@ -2981,7 +2981,7 @@ describe('handoff', () => {
       const mocked = await autoStart($, on)
       await mocked.advance(185_000)
       const band = await bandSays($)
-      expect(band).toContain('Auto handoff')
+      expect(band).toContain('自動の引き継ぎ')
       expect(band).toContain('auto-handoff-cancel')
       await pressNotNow($)
       await mocked.advance(15_000)
@@ -3004,7 +3004,7 @@ describe('handoff', () => {
       autoWorld(on, 90)
       const mocked = await autoStart($, on)
       await mocked.advance(400_000)
-      expect(await bandSays($)).not.toContain('Auto handoff')
+      expect(await bandSays($)).not.toContain('自動の引き継ぎ')
       expect(forked).toEqual([])
     })
 
@@ -3013,15 +3013,15 @@ describe('handoff', () => {
       const w = autoWorld(on)
       const mocked = await autoStart($, on)
       expect(await untilAsked($, mocked, 200_000)).toBe(true)
-      expect(String((await $.command.run({ command: 'effortless', args: 'handoff off' })).text)).toContain('auto handoff is called off')
+      expect(String((await $.command.run({ command: 'effortless', args: 'handoff off' })).text)).toContain('自動の引き継ぎを取り消しました')
       await mocked.advance(400_000)
-      expect(await bandSays($)).not.toContain('Auto handoff')
+      expect(await bandSays($)).not.toContain('自動の引き継ぎ')
       expect(forked).toEqual([])
       // In another chat, typed while nothing waits (the band went as the box filled): held all the same.
       w.chat = 'chat-b'
-      expect(String((await $.command.run({ command: 'effortless', args: 'handoff off' })).text)).toContain('until its context reaches 55%')
+      expect(String((await $.command.run({ command: 'effortless', args: 'handoff off' })).text)).toContain('コンテキストが 55% になるまで')
       await mocked.advance(400_000)
-      expect(await bandSays($)).not.toContain('Auto handoff')
+      expect(await bandSays($)).not.toContain('自動の引き継ぎ')
       expect(forked).toEqual([])
     })
 
@@ -3044,7 +3044,7 @@ describe('handoff', () => {
         await footer.unmount()
       }],
       ['/effortless handoff off', async ($: Engine) => {
-        expect(String((await $.command.run({ command: 'effortless', args: 'handoff off' })).text)).toContain('auto handoff is called off')
+        expect(String((await $.command.run({ command: 'effortless', args: 'handoff off' })).text)).toContain('自動の引き継ぎを取り消しました')
       }],
     ] as const) {
       test(`${what} while the auto handoff is written: it is called off and not shown`, AUTO, async ($, on) => {
@@ -3105,10 +3105,10 @@ describe('handoff', () => {
       handoffEngine(on)
       const w = autoWorld(on)
       await autoStart($, on)
-      const line = async () => String((await $.command.run({ command: 'effortless', args: 'debug' })).text).split(' | ').find(l => l.startsWith('auto handoff:')) ?? ''
-      expect(await line()).toContain('held by nothing')
+      const line = async () => String((await $.command.run({ command: 'effortless', args: 'debug' })).text).split(' | ').find(l => l.startsWith('自動の引き継ぎ:')) ?? ''
+      expect(await line()).toContain('止めている理由 なし')
       w.draft = 'half a thought'
-      expect(await line()).toContain('held by draft')
+      expect(await line()).toContain('止めている理由 draft')
     })
 
     test('a draft in the prompt box, a box that cannot be read, a share under the setting or an open bar holds it', AUTO, async ($, on) => {
@@ -3116,25 +3116,25 @@ describe('handoff', () => {
       const w = autoWorld(on, 30)
       const mocked = await autoStart($, on)
       await mocked.advance(200_000)
-      expect(await bandSays($)).not.toContain('Auto handoff')
+      expect(await bandSays($)).not.toContain('自動の引き継ぎ')
       w.percent = 45
       w.draft = 'half a thought'
       await mocked.advance(200_000)
-      expect(await bandSays($)).not.toContain('Auto handoff')
+      expect(await bandSays($)).not.toContain('自動の引き継ぎ')
       w.draft = null
       await mocked.advance(200_000)
-      expect(await bandSays($)).not.toContain('Auto handoff')
+      expect(await bandSays($)).not.toContain('自動の引き継ぎ')
       w.draft = ''
       const footer = await $.ui.mount(FOOTER)
       await footer.press({ key: 'handoff' })
       await mocked.advance(200_000)
-      expect(await bandSays($)).not.toContain('Auto handoff')
+      expect(await bandSays($)).not.toContain('自動の引き継ぎ')
       await footer.press({ key: 'handoff' })
       await footer.unmount()
       expect(forked).toEqual([])
       // Nothing holds it any more: it asks once the chat has been quiet for 3 minutes again.
       await mocked.advance(185_000)
-      expect(await bandSays($)).toContain('Auto handoff')
+      expect(await bandSays($)).toContain('自動の引き継ぎ')
     })
 
     test('a subagent at work or a turn begun holds it; a turn begun during the countdown writes nothing', AUTO, async ($, on) => {
@@ -3143,13 +3143,13 @@ describe('handoff', () => {
       autoWorld(on, 45, false)
       const mocked = await autoStart($, on)
       await mocked.advance(200_000)
-      expect(await bandSays($)).not.toContain('Auto handoff')
+      expect(await bandSays($)).not.toContain('自動の引き継ぎ')
       agent.status = 'completed'
       await mocked.advance(185_000)
-      expect(await bandSays($)).toContain('Auto handoff')
+      expect(await bandSays($)).toContain('自動の引き継ぎ')
       await startTurn($, 't1', 'one more thing')
       await mocked.advance(15_000)
-      expect(await bandSays($)).not.toContain('Auto handoff')
+      expect(await bandSays($)).not.toContain('自動の引き継ぎ')
       expect(forked).toEqual([])
     })
 
@@ -3158,7 +3158,7 @@ describe('handoff', () => {
       const w = autoWorld(on)
       const mocked = await autoStart($, on)
       await mocked.advance(185_000)
-      expect(await bandSays($)).toContain('Auto handoff')
+      expect(await bandSays($)).toContain('自動の引き継ぎ')
       w.chat = 'chat-b'
       await mocked.advance(15_000)
       expect(forked).toEqual([])
@@ -3171,11 +3171,11 @@ describe('handoff', () => {
       await mocked.advance(185_000)
       await pressNotNow($)
       await mocked.advance(400_000)
-      expect(await bandSays($)).not.toContain('Auto handoff')
+      expect(await bandSays($)).not.toContain('自動の引き継ぎ')
       expect(forked).toEqual([])
       w.percent = 54
       await mocked.advance(400_000)
-      expect(await bandSays($)).not.toContain('Auto handoff')
+      expect(await bandSays($)).not.toContain('自動の引き継ぎ')
       w.percent = 55
       expect(await untilAsked($, mocked, 200_000)).toBe(true)
       await pressNotNow($)
@@ -3273,7 +3273,7 @@ describe('handoff', () => {
     expect(await pressReady($)).toContain('Goal: the handoff.')
     await mocked.advance(2500)
     expect(ran).not.toContain('clear')
-    expect(toasts.join(' ')).toContain('1 subagent is still at work')
+    expect(toasts.join(' ')).toContain('サブエージェント 1 件が作業中')
     // It did not go on by itself once the subagent was done: the band waits for another press.
     agent.status = 'completed'
     await mocked.advance(2500)
@@ -3301,7 +3301,7 @@ describe('handoff', () => {
     const band = await $.ui.mount(DESK_BAND).catch(() => null)
     expect(band ? await band.find({ key: 'handoff-ready-go' }) : undefined).toBeUndefined()
     await band?.unmount()
-    expect(String((await $.command.run({ command: 'effortless', args: 'handoff go' })).text)).toContain('No written handoff')
+    expect(String((await $.command.run({ command: 'effortless', args: 'handoff go' })).text)).toContain('待機中の引き継ぎはありません')
     await mocked.advance(2500)
     expect(ran).not.toContain('clear')
     await footer.unmount()
@@ -3318,7 +3318,7 @@ describe('handoff', () => {
     await $.turn.complete({ turnId: 't1', answer: 'Goal: the handoff.', durationMs: 1, isAborted: false, reason: 'answer' } as never)
     // A message sent whose turn has not begun yet: the press is refused at once.
     await $.prompt.submit({ text: 'wait', wait: false, origin: { kind: 'composer' } })
-    expect(String((await $.command.run({ command: 'effortless', args: 'handoff go' })).text)).toContain('still answering')
+    expect(String((await $.command.run({ command: 'effortless', args: 'handoff go' })).text)).toContain('応答中です')
     await mocked.advance(2500)
     expect(ran).not.toContain('clear')
     await footer.unmount()
@@ -3353,7 +3353,7 @@ describe('handoff', () => {
     await $.turn.complete({ turnId: 't1', answer: 'Goal: typed.', durationMs: 1, isAborted: false, reason: 'answer' } as never)
     // The app hands the typed line to prompt.submit, then runs the command; no turn follows.
     await $.prompt.submit({ text: '/effortless handoff go', wait: false, origin: { kind: 'composer' } })
-    expect(String((await $.command.run({ command: 'effortless', args: 'handoff go' })).text)).toContain('Clearing the chat')
+    expect(String((await $.command.run({ command: 'effortless', args: 'handoff go' })).text)).toContain('会話を消去して、引き継ぎを送ります')
     await mocked.advance(1500)
     expect(ran.filter(c => c === 'clear')).toHaveLength(1)
     expect(submitted.at(-1)).toContain('Goal: typed.')
@@ -3384,7 +3384,7 @@ describe('handoff', () => {
     await pressReady($)
     await mocked.advance(1500)
     expect(ran).not.toContain('clear')
-    expect(toasts.join(' ')).toContain('not the chat it was written in')
+    expect(toasts.join(' ')).toContain('引き継ぎを作成した会話ではない')
     // The written handoff the person read is not thrown away.
     expect(copied.some(t => t.includes('Goal: chat a.'))).toBe(true)
     await footer.unmount()
@@ -3422,7 +3422,7 @@ describe('handoff', () => {
     expect(band ? await band.find({ key: 'handoff-ready-go' }) : undefined).toBeUndefined()
     await band?.unmount()
     // Called off, a new handoff can be asked for.
-    expect(String((await $.command.run({ command: 'effortless', args: 'handoff' })).text)).toContain('Writing the quick handoff')
+    expect(String((await $.command.run({ command: 'effortless', args: 'handoff' })).text)).toContain('簡易な引き継ぎを始めます')
     await footer.unmount()
   })
 
@@ -3480,7 +3480,7 @@ describe('handoff', () => {
     await mocked.advance(2500)
     expect(submitted.at(-1)).not.toContain('Goal: full.')
     // The typed command goes on as the band's button does.
-    expect(String((await $.command.run({ command: 'effortless', args: 'handoff go' })).text)).toContain('Clearing the chat')
+    expect(String((await $.command.run({ command: 'effortless', args: 'handoff go' })).text)).toContain('会話を消去して、引き継ぎを送ります')
     await mocked.advance(1500)
     expect(submitted.at(-1)).toContain('Goal: full.')
     expect(submitted.at(-1)).not.toContain('The parser is refactored.')
@@ -3593,9 +3593,9 @@ describe('handoff', () => {
     expect(forked).toEqual([])
     expect(submitted.some(t => t.includes('Rewrite HANDOFF.md'))).toBe(false)
     expect(ran).not.toContain('clear')
-    expect(toasts.join(' ')).toContain('its chat was left')
+    expect(toasts.join(' ')).toContain('会話を離れたため')
     // Called off, a new handoff can be asked for in the new chat.
-    expect(String((await $.command.run({ command: 'effortless', args: 'handoff' })).text)).toContain('Writing the quick handoff')
+    expect(String((await $.command.run({ command: 'effortless', args: 'handoff' })).text)).toContain('簡易な引き継ぎを始めます')
     await footer.unmount()
   })
 
@@ -3615,7 +3615,7 @@ describe('handoff', () => {
     await mocked.advance(2500)
     expect(forked).toEqual([])
     expect(ran).not.toContain('clear')
-    expect(toasts.join(' ')).toContain('not the chat it was asked in')
+    expect(toasts.join(' ')).toContain('引き継ぎを指示した会話ではない')
     await footer.unmount()
   })
 
@@ -3631,7 +3631,7 @@ describe('handoff', () => {
     await $.turn.complete({ turnId: 't1', answer: 'Goal: left behind.', durationMs: 1, isAborted: false, reason: 'answer' } as never)
     await $.session.end({ reason: 'resume', sessionId: 'chat-a' } as never)
     // It was written, so it is not said that it was not.
-    expect(toasts.join(' ')).toContain('its chat was left, so nothing was cleared')
+    expect(toasts.join(' ')).toContain('会話を離れたため、消去もしていません')
     await mocked.advance(1500)
     const band = await $.ui.mount(DESK_BAND).catch(() => null)
     expect(band ? await band.find({ key: 'handoff-ready-go' }) : undefined).toBeUndefined()
@@ -3667,24 +3667,24 @@ describe('handoff', () => {
     expect(copied.some(t => t.includes('Goal: quick.'))).toBe(true)
     expect(filled).toEqual([])
     expect(submitted.some(t => t.includes('Goal: quick.'))).toBe(false)
-    expect(toasts.join(' ')).toContain('the chat was not cleared')
+    expect(toasts.join(' ')).toContain('会話を消去できませんでした')
     await footer.unmount()
   })
 
   // What /clear does, whether its chat's end is heard, the id after it, whether the clipboard takes it, and where the
   // handoff goes with what is said.
   for (const [what, c] of Object.entries({
-    'answered by another mod without running': { after: 'chat-a', to: 'copied', toast: 'handoff copied, not sent. Paste it into a new chat (the chat was not cleared: /clear returned, but this is still the same chat)' },
-    'answered by another mod, with a clipboard that refuses': { after: 'chat-a', copyFails: true, to: 'filled', toast: 'handoff not sent. Cut it from the prompt box into a new chat (the chat was not cleared: /clear returned' },
-    'after which the chat id cannot be read': { after: '', to: 'filled', toast: 'handoff put in the prompt box. Press Enter only if this chat is empty, else cut it (whether the chat was cleared could not be told)' },
+    'answered by another mod without running': { after: 'chat-a', to: 'copied', toast: '引き継ぎは送らずにコピーしました。新しい会話に貼り付けてください（会話を消去できませんでした: /clear の後も同じ会話のままです）' },
+    'answered by another mod, with a clipboard that refuses': { after: 'chat-a', copyFails: true, to: 'filled', toast: '引き継ぎは送らずに入力欄に入れました。切り取って新しい会話に貼り付けてください（会話を消去できませんでした: /clear の後も同じ' },
+    'after which the chat id cannot be read': { after: '', to: 'filled', toast: '引き継ぎを入力欄に入れました。この会話が空のときだけ Enter を押し、空でなければ切り取ってください（会話が消去されたか確認できません）' },
     'its end heard, the id moving late': { after: 'chat-a', heard: true, to: 'submitted', toast: '' },
     'its end heard, the id unreadable': { after: '', heard: true, to: 'submitted', toast: '' },
-    'refused, with another id after it': { after: 'chat-b', refused: true, to: 'filled', toast: 'handoff put in the prompt box. Press Enter only if this chat is empty, else cut it (handoff failed: ' },
-    'that returns with another id and no end heard': { after: 'chat-b', to: 'filled', toast: 'handoff put in the prompt box. Press Enter only if this chat is empty, else cut it (whether the chat was cleared could not be told)' },
-    'still queued when another chat was opened, which it then cleared': { after: 'chat-c', ends: [['resume', 'chat-a'], ['clear', 'chat-b']], to: 'copied', toast: 'handoff copied, not sent. Paste it into a new chat (another chat was opened first and then cleared; /resume opens it again)' },
-    'refused after another chat was opened': { after: 'chat-b', ends: [['resume', 'chat-a']], refused: true, to: 'copied', toast: 'handoff copied, not sent. Paste it into a new chat (another chat was opened first)' },
-    'after which another chat was opened at once': { after: 'chat-b', ends: [['clear', 'chat-a'], ['resume', 'chat-new']], to: 'copied', toast: 'handoff copied, not sent. Paste it into a new chat (another chat was opened first)' },
-    'refused, with the id unreadable': { after: '', refused: true, to: 'filled', toast: 'handoff put in the prompt box. Press Enter only if this chat is empty, else cut it (handoff failed: ' },
+    'refused, with another id after it': { after: 'chat-b', refused: true, to: 'filled', toast: '引き継ぎを入力欄に入れました。この会話が空のときだけ Enter を押し、空でなければ切り取ってください（引き継ぎに失敗しました: ' },
+    'that returns with another id and no end heard': { after: 'chat-b', to: 'filled', toast: '引き継ぎを入力欄に入れました。この会話が空のときだけ Enter を押し、空でなければ切り取ってください（会話が消去されたか確認できません）' },
+    'still queued when another chat was opened, which it then cleared': { after: 'chat-c', ends: [['resume', 'chat-a'], ['clear', 'chat-b']], to: 'copied', toast: '引き継ぎは送らずにコピーしました。新しい会話に貼り付けてください（先に別の会話が開かれました。その会話は消去されましたが、/resume で開き直せます）' },
+    'refused after another chat was opened': { after: 'chat-b', ends: [['resume', 'chat-a']], refused: true, to: 'copied', toast: '引き継ぎは送らずにコピーしました。新しい会話に貼り付けてください（先に別の会話が開かれました）' },
+    'after which another chat was opened at once': { after: 'chat-b', ends: [['clear', 'chat-a'], ['resume', 'chat-new']], to: 'copied', toast: '引き継ぎは送らずにコピーしました。新しい会話に貼り付けてください（先に別の会話が開かれました）' },
+    'refused, with the id unreadable': { after: '', refused: true, to: 'filled', toast: '引き継ぎを入力欄に入れました。この会話が空のときだけ Enter を押し、空でなければ切り取ってください（引き継ぎに失敗しました: ' },
   } as Record<string, { after: string; heard?: boolean; ends?: [string, string][]; refused?: boolean; copyFails?: boolean; to: string; toast: string }>)) {
     test(`a /clear ${what}: the handoff is ${c.to}`, async ($, on) => {
       const chat = { id: 'chat-a' }
@@ -3730,16 +3730,16 @@ describe('handoff', () => {
   // the person does meanwhile. Only the app may answer { id }, so no mock can stand for a swap that went well (that one
   // was run in a real terminal): 'swapped' is a swap that stands though the call then rejects.
   for (const [what, c] of Object.entries({
-    'swapped, the call then rejecting': { answers: ['swapped'], loads: 1, to: 'filled', toast: 'handoff put in the prompt box. Press Enter to go on (' },
-    'refused while a dialog is open, then swapped': { answers: ['no', 'no', 'swapped'], loads: 3, to: 'filled', toast: 'cleared once the open dialog is closed' },
-    'refused once more right after the dialog was closed, then swapped': { answers: ['no', 'no', 'swapped'], dialogTill: 1, loads: 3, to: 'filled', toast: 'handoff put in the prompt box. Press Enter to go on (' },
-    'refused under the /resume list, where another chat is then picked': { answers: ['no', 'swapped'], then: 'other chat', loads: 1, to: 'copied', toast: 'handoff copied, not sent. Paste it into a new chat (another chat was opened first)' },
-    'refused, and a message is sent meanwhile': { answers: ['no', 'swapped'], then: 'turn', loads: 1, to: 'copied', toast: 'handoff copied, not sent. Paste it into a new chat (the chat was not cleared: something began before it)' },
-    'refused under a dialog that stays open': { answers: ['no'], loads: 61, to: 'copied', toast: 'handoff copied, not sent. Paste it into a new chat (the chat was not cleared: ' },
-    'refused with no dialog open': { answers: ['no'], dialogTill: 0, loads: 2, to: 'copied', toast: 'handoff copied, not sent. Paste it into a new chat (the chat was not cleared: ' },
-    'refused, and the chat is then another whose opening went unheard': { answers: ['no', 'swapped'], then: 'other chat unheard', loads: 1, to: 'copied', toast: 'handoff copied, not sent. Paste it into a new chat (another chat was opened first)' },
-    'refused, and another chat opened unheard by the last try': { answers: ['no'], dialogTill: 0, then: 'other chat at the last try', loads: 2, to: 'copied', toast: 'handoff copied, not sent. Paste it into a new chat (another chat was opened first)' },
-    "turned down by another mod's hook": { answers: ['skip'], loads: 1, to: 'copied', toast: 'handoff copied, not sent. Paste it into a new chat (the chat was not cleared: on hold)' },
+    'swapped, the call then rejecting': { answers: ['swapped'], loads: 1, to: 'filled', toast: '引き継ぎを入力欄に入れました。Enter で続きから進めます（' },
+    'refused while a dialog is open, then swapped': { answers: ['no', 'no', 'swapped'], loads: 3, to: 'filled', toast: '開いているダイアログが閉じたら会話を消去します' },
+    'refused once more right after the dialog was closed, then swapped': { answers: ['no', 'no', 'swapped'], dialogTill: 1, loads: 3, to: 'filled', toast: '引き継ぎを入力欄に入れました。Enter で続きから進めます（' },
+    'refused under the /resume list, where another chat is then picked': { answers: ['no', 'swapped'], then: 'other chat', loads: 1, to: 'copied', toast: '引き継ぎは送らずにコピーしました。新しい会話に貼り付けてください（先に別の会話が開かれました）' },
+    'refused, and a message is sent meanwhile': { answers: ['no', 'swapped'], then: 'turn', loads: 1, to: 'copied', toast: '引き継ぎは送らずにコピーしました。新しい会話に貼り付けてください（会話を消去できませんでした: 先に別の作業が始まりました）' },
+    'refused under a dialog that stays open': { answers: ['no'], loads: 61, to: 'copied', toast: '引き継ぎは送らずにコピーしました。新しい会話に貼り付けてください（会話を消去できませんでした: ' },
+    'refused with no dialog open': { answers: ['no'], dialogTill: 0, loads: 2, to: 'copied', toast: '引き継ぎは送らずにコピーしました。新しい会話に貼り付けてください（会話を消去できませんでした: ' },
+    'refused, and the chat is then another whose opening went unheard': { answers: ['no', 'swapped'], then: 'other chat unheard', loads: 1, to: 'copied', toast: '引き継ぎは送らずにコピーしました。新しい会話に貼り付けてください（先に別の会話が開かれました）' },
+    'refused, and another chat opened unheard by the last try': { answers: ['no'], dialogTill: 0, then: 'other chat at the last try', loads: 2, to: 'copied', toast: '引き継ぎは送らずにコピーしました。新しい会話に貼り付けてください（先に別の会話が開かれました）' },
+    "turned down by another mod's hook": { answers: ['skip'], loads: 1, to: 'copied', toast: '引き継ぎは送らずにコピーしました。新しい会話に貼り付けてください（会話を消去できませんでした: on hold）' },
   } as Record<string, { answers: string[]; then?: string; dialogTill?: number; loads: number; to: string; toast: string }>)) {
     test(`a handoff's clear in the terminal, ${what}: the handoff is ${c.to}`, { timeoutMs: 30_000 } as never, async ($, on) => {
       const chat = { id: 'chat-a' }
@@ -3851,8 +3851,8 @@ describe('handoff', () => {
     await mocked.advance(3000)
     expect(submitted.some(t => t.includes('Goal: quick.'))).toBe(false)
     expect((takes ? copied : filled).join(' ')).toContain('Goal: quick.')
-    expect(toasts.join(' ')).toContain('the chat was cleared, and a dialog was then opened')
-    expect(toasts.join(' ')).not.toContain('handoff lost')
+    expect(toasts.join(' ')).toContain('会話の消去の後にダイアログが開かれました')
+    expect(toasts.join(' ')).not.toContain('引き継ぎを残せませんでした')
     await footer.unmount()
   })
 
@@ -3881,7 +3881,7 @@ describe('handoff', () => {
     wake()
     await mocked.advance(3000)
     expect(loads).toBe(1)
-    expect(toasts.join(' ')).toContain('handoff copied, not sent')
+    expect(toasts.join(' ')).toContain('引き継ぎは送らずにコピーしました')
     await footer.unmount()
   })
 
@@ -3923,7 +3923,7 @@ describe('handoff', () => {
     await mocked.advance(3000)
     expect(ran).not.toContain('clear')
     expect(filled.join(' ')).toContain('Goal: quick.')
-    expect(toasts.join(' ')).toContain('handoff not sent. Cut it from the prompt box into a new chat (something began while it was written')
+    expect(toasts.join(' ')).toContain('引き継ぎは送らずに入力欄に入れました。切り取って新しい会話に貼り付けてください（作成中に別の作業が始まったため')
     await footer.unmount()
   })
 
@@ -3946,7 +3946,7 @@ describe('handoff', () => {
     await mocked.advance(5000)
     expect(ran).not.toContain('clear')
     expect(copied.join(' ')).toContain('Goal: quick.')
-    expect(toasts.join(' ')).toContain('handoff copied, not sent. Paste it into a new chat (handoff failed: ')
+    expect(toasts.join(' ')).toContain('引き継ぎは送らずにコピーしました。新しい会話に貼り付けてください（引き継ぎに失敗しました: ')
     await footer.unmount()
   })
 
@@ -3961,7 +3961,7 @@ describe('handoff', () => {
     await handOff($, footer, ['handoff-quick'])
     await mocked.advance(5000)
     expect(forked).toEqual([])
-    expect(toasts.filter(t => t.includes('waits for the open dialog to be closed'))).toHaveLength(1)
+    expect(toasts.filter(t => t.includes('開いているダイアログが閉じてから引き継ぎます'))).toHaveLength(1)
     state = { status: 'idle' }
     await mocked.advance(2000)
     expect(forked).toHaveLength(1)
@@ -4001,7 +4001,7 @@ describe('handoff', () => {
     await mocked.advance(2500)
     expect(forked).toEqual([])
     expect(ran).not.toContain('clear')
-    expect(toasts.join(' ')).toContain('handoff not started')
+    expect(toasts.join(' ')).toContain('引き継ぎを始められませんでした')
     await footer.unmount()
   })
 
@@ -4099,9 +4099,9 @@ describe('handoff', () => {
     await mocked.advance(1500)
     expect(ran).toContain('clear')
     // /clear is queued: the handoff can no longer be called off, and both ways say so.
-    expect(String((await $.command.run({ command: 'effortless', args: 'handoff off' })).text)).toContain('can no longer be called off')
-    expect(String((await $.command.run({ command: 'effortless', args: 'handoff' })).text)).toContain('can no longer be called off')
-    expect(String((await $.command.run({ command: 'effortless', args: 'handoff go' })).text)).toContain('can no longer be called off')
+    expect(String((await $.command.run({ command: 'effortless', args: 'handoff off' })).text)).toContain('引き継ぎを実行中のため、取り消せません')
+    expect(String((await $.command.run({ command: 'effortless', args: 'handoff' })).text)).toContain('引き継ぎを実行中のため、取り消せません')
+    expect(String((await $.command.run({ command: 'effortless', args: 'handoff go' })).text)).toContain('引き継ぎを実行中のため、取り消せません')
     // A turn runs before the clear does.
     await startTurn($, 't1', 'late message')
     await $.turn.complete({ turnId: 't1', answer: 'Late work.', durationMs: 1, isAborted: false, reason: 'answer' } as never)
@@ -4110,7 +4110,7 @@ describe('handoff', () => {
     await mocked.advance(1500)
     expect(submitted.some(t => t.includes('Goal: quick.'))).toBe(false)
     expect(filled.some(t => t.includes('Goal: quick.'))).toBe(true)
-    expect(toasts.join(' ')).toContain('a turn ran before the chat was cleared')
+    expect(toasts.join(' ')).toContain('会話の消去の前に別の応答があり')
     await footer.unmount()
   })
 
@@ -4185,7 +4185,7 @@ describe('handoff', () => {
     const { forked } = handoffEngine(on, [], { chat: () => '' })
     const mocked = mock.clock(on)
     await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
-    expect(String((await $.command.run({ command: 'effortless', args: 'handoff' })).text)).toContain('did not start')
+    expect(String((await $.command.run({ command: 'effortless', args: 'handoff' })).text)).toContain('始められませんでした')
     await mocked.advance(2500)
     expect(forked).toEqual([])
   })
@@ -4198,8 +4198,8 @@ describe('handoff', () => {
     await footer.press({ key: 'handoff' })
     const bar = await $.ui.mount(DESK_BAND)
     await clickable(bar, 'handoff-actions')
-    expect(await drawn(bar)).toContain('Handoff')
-    expect(await drawn(bar)).toContain('A few seconds')
+    expect(await drawn(bar)).toContain('引き継ぎ')
+    expect(await drawn(bar)).toContain('数秒で作成')
     await bar.select({ key: 'handoff-after', value: 'copy' })
     expect(await drawn(bar)).toContain('"value":"copy"')
     await mocked.advance(2500)
@@ -4250,7 +4250,7 @@ describe('handoff', () => {
     expect(submitted.some(t => t.includes('Goal: quick.'))).toBe(true)
     expect(submitted.some(t => t.includes('Goal: from Haiku'))).toBe(false)
     // Why the whole chat was reread at full price stays readable after the fork.
-    expect(String((await $.command.run({ command: 'effortless', args: 'debug' })).text)).toContain('last fork: cold cache: Haiku failed (its handoff reached the token cap and may be cut off), forked: ')
+    expect(String((await $.command.run({ command: 'effortless', args: 'debug' })).text)).toContain('最後の引き継ぎの作成: キャッシュ切れ: Haiku が失敗（引き継ぎが長さの上限に達し、途中で切れたおそれがあります）、会話のモデルで作成: ')
     await footer.unmount()
   })
 
@@ -4267,11 +4267,11 @@ describe('handoff', () => {
     const footer = await $.ui.mount(FOOTER)
     await handOff($, footer, ['handoff-quick'])
     await mocked.advance(2500)
-    expect(off).toContain('called off')
+    expect(off).toContain('取り消しました')
     expect(forked).toEqual([])
     expect(ran).not.toContain('clear')
     expect(submitted).toEqual([])
-    expect(String((await $.command.run({ command: 'effortless', args: 'debug' })).text)).toContain('last fork: cold cache: called off while Haiku wrote it')
+    expect(String((await $.command.run({ command: 'effortless', args: 'debug' })).text)).toContain('最後の引き継ぎの作成: キャッシュ切れ: Haiku の作成中に取り消し')
     await footer.unmount()
   })
 
@@ -4294,7 +4294,7 @@ describe('handoff', () => {
       await mocked.advance(2500)
       expect(asked).toBe(1)
       expect(forked).toEqual(after === 'copy' ? [HANDOFF_PROMPT] : [])
-      if (after !== 'copy') expect(toasts.join(' ')).toContain('called off: something began while it was written, so nothing was cleared')
+      if (after !== 'copy') expect(toasts.join(' ')).toContain('取り消しました: 作成中に別の作業が始まったため、会話は消去していません')
       expect(ran).not.toContain('clear')
       expect(submitted).toEqual([])
       await footer.unmount()
@@ -4327,7 +4327,7 @@ describe('handoff', () => {
     const footer = await $.ui.mount(FOOTER)
     await handOff($, footer, ['handoff-quick'])
     await mocked.advance(2500)
-    expect(String((await $.command.run({ command: 'effortless', args: 'debug' })).text)).toMatch(/last fork: cold cache: Haiku failed \([^)]*no implementation for model\.complete[^)]*\), forked: /)
+    expect(String((await $.command.run({ command: 'effortless', args: 'debug' })).text)).toMatch(/最後の引き継ぎの作成: キャッシュ切れ: Haiku が失敗（[^）]*no implementation for model\.complete[^）]*）、会話のモデルで作成: /)
     await footer.unmount()
   })
 
@@ -4395,7 +4395,7 @@ describe('handoff', () => {
     await footer.press({ key: 'handoff' })
     const bar = await $.ui.mount(DESK_BAND)
     await bar.press({ key: 'handoff-full' })
-    expect(await drawn(bar)).toContain('Saves HANDOFF.md')
+    expect(await drawn(bar)).toContain('HANDOFF.md に保存')
     await bar.press({ key: 'handoff-go' })
     await mocked.advance(2500)
     expect(forked).toEqual([])
@@ -4450,11 +4450,11 @@ describe('handoff', () => {
     expect(await under.find({ key: 'reply-handoff' })).toBeUndefined()
     await under.unmount()
     const during = await $.ui.mount(DESK_BAND)
-    expect(await drawn(during)).toContain('Handing off')
+    expect(await drawn(during)).toContain('引き継ぎ中')
     await during.unmount()
     await mocked.advance(2500)
     const landed = await $.ui.mount(DESK_BAND)
-    expect(await drawn(landed)).toContain('Handoff copied')
+    expect(await drawn(landed)).toContain('引き継ぎをコピーしました')
     expect(await landed.find({ key: 'card-close' })).toBeDefined()
     await landed.unmount()
     await $.prompt.submit({ text: 'next', wait: false, origin: { kind: 'composer' } })
@@ -4627,7 +4627,7 @@ describe('handoff', () => {
     const footer = await $.ui.mount(FOOTER)
     await handOff($, footer, ['handoff-full'])
     await mocked.advance(2500)
-    expect(toasts.join(' ')).toContain('its prompt was refused')
+    expect(toasts.join(' ')).toContain('作成の指示を送れませんでした')
     await startTurn($, 't1', 'later work')
     await $.turn.complete({ turnId: 't1', answer: 'Later.', durationMs: 1, isAborted: false, reason: 'answer' } as never)
     await mocked.advance(2500)
@@ -4655,8 +4655,8 @@ describe('handoff', () => {
     await mocked.advance(2500)
     expect(ran).toContain('clear')
     expect(copied.join('')).toContain('Goal: quick.')
-    expect(toasts.join(' ')).toContain('handoff copied. Paste it to go on')
-    expect(toasts.join(' ')).not.toContain('in the prompt box')
+    expect(toasts.join(' ')).toContain('引き継ぎをコピーしました。貼り付けて続けてください')
+    expect(toasts.join(' ')).not.toContain('入力欄に入れました')
     await footer.unmount()
   })
 
@@ -4705,20 +4705,20 @@ describe('handoff', () => {
     await handOff($, footer)
     await mocked.advance(1000)
     expect(submitted.at(-1)).toBe(HANDOFF_PROMPT)
-    expect(toasts.join(' ')).toContain('api-error 529 overloaded')
+    expect(toasts.join(' ')).toContain('API エラー 529 overloaded')
     const debug = String((await $.command.run({ command: 'effortless', args: 'debug' })).text)
-    expect(debug).toContain('last fork: api-error 529 overloaded')
+    expect(debug).toContain('最後の引き継ぎの作成: API エラー 529 overloaded')
     await footer.unmount()
   })
 
   test('the fork outcome names the reason, or what an answer cost', () => {
-    expect(forkOutcome({ isAnswered: false, reason: 'nothing-to-fork' }, 0)).toBe('nothing-to-fork (0.0s)')
-    expect(forkOutcome({ isAnswered: false, reason: 'aborted', usage: USAGE }, 2500)).toBe('aborted (2.5s)')
-    expect(forkOutcome({ isAnswered: false, reason: 'api-error', status: null, error: 'unknown', usage: USAGE }, 0)).toBe('api-error no response unknown (0.0s)')
-    expect(forkOutcome(new Error('refused from a timer'), 100)).toBe('threw: refused from a timer (0.1s)')
+    expect(forkOutcome({ isAnswered: false, reason: 'nothing-to-fork' }, 0)).toBe('nothing-to-fork（0.0 秒）')
+    expect(forkOutcome({ isAnswered: false, reason: 'aborted', usage: USAGE }, 2500)).toBe('aborted（2.5 秒）')
+    expect(forkOutcome({ isAnswered: false, reason: 'api-error', status: null, error: 'unknown', usage: USAGE }, 0)).toBe('API エラー 応答なし unknown（0.0 秒）')
+    expect(forkOutcome(new Error('refused from a timer'), 100)).toBe('例外: refused from a timer（0.1 秒）')
     const usage = { input_tokens: 10, output_tokens: 700, cache_read_input_tokens: 90, cache_creation_input_tokens: 0 }
-    expect(forkOutcome({ isAnswered: true, text: 'Goal', usage }, 4000)).toBe('answered, 700 out, 90% cached (4.0s)')
-    expect(forkOutcome({ isAnswered: true, text: '  ', usage }, 0)).toBe('answered with blank text (0.0s)')
+    expect(forkOutcome({ isAnswered: true, text: 'Goal', usage }, 4000)).toBe('応答あり、出力 700 トークン、キャッシュ 90%（4.0 秒）')
+    expect(forkOutcome({ isAnswered: true, text: '  ', usage }, 0)).toBe('応答が空（0.0 秒）')
   })
 })
 
@@ -4757,7 +4757,7 @@ describe('swamp band and setup entry', () => {
     await guide.unmount()
     await mocked.advance(16_000)
     const band = await $.ui.mount(DESK_BAND)
-    expect(await drawn(band)).toContain('Chat is getting swamped')
+    expect(await drawn(band)).toContain('コンテキストが増えています')
     await band.unmount()
   })
 
@@ -4785,7 +4785,7 @@ describe('swamp band and setup entry', () => {
     await mocked.advance(16_000)
     await $.classic.SessionStart({ source: 'resume', seconds_since_last_response: 7200, prompt_cache_likely_expired: true } as never)
     const band = await $.ui.mount(DESK_BAND)
-    expect(await drawn(band)).toContain('Chat went cold')
+    expect(await drawn(band)).toContain('キャッシュが切れました')
     await band.unmount()
   })
 
@@ -4814,7 +4814,7 @@ describe('swamp band and setup entry', () => {
     await mocked.advance(16_000)
     // Nothing to draw above the prompt: the engine has no band to mount.
     const band = await $.ui.mount(DESK_BAND).catch(() => null)
-    expect(band ? await drawn(band) : '').not.toContain('Chat is getting swamped')
+    expect(band ? await drawn(band) : '').not.toContain('コンテキストが増えています')
     await band?.unmount()
   })
 
@@ -4828,7 +4828,7 @@ describe('swamp band and setup entry', () => {
     await guide.unmount()
     await mocked.advance(16_000)
     const band = await $.ui.mount(DESK_BAND)
-    expect(await drawn(band)).toContain('Chat is getting swamped')
+    expect(await drawn(band)).toContain('コンテキストが増えています')
     await band.unmount()
   })
 
@@ -4843,8 +4843,8 @@ describe('swamp band and setup entry', () => {
     await guide.unmount()
     await mocked.advance(16_000)
     const band = await $.ui.mount(DESK_BAND)
-    expect(await drawn(band)).toContain('Chat is getting swamped')
-    expect(await drawn(band)).toContain('180k tokens')
+    expect(await drawn(band)).toContain('コンテキストが増えています')
+    expect(await drawn(band)).toContain('180k トークン')
     expect(await band.find({ key: 'swamp-compact' })).toBeDefined()
     expect(await band.find({ key: 'swamp-handoff' })).toBeDefined()
     await band.press({ key: 'swamp-close' })
@@ -4853,7 +4853,7 @@ describe('swamp band and setup entry', () => {
     tokens = 240_000
     await mocked.advance(16_000)
     const again = await $.ui.mount(DESK_BAND)
-    expect(await drawn(again)).toContain('240k tokens')
+    expect(await drawn(again)).toContain('240k トークン')
     await again.unmount()
   })
 
@@ -4872,11 +4872,11 @@ describe('swamp band and setup entry', () => {
     await $.prompt.submit({ text: '/status', wait: false, origin: { kind: 'composer' } })
     await $.turn.start({ text: '/status', turnId: 't1' } as never)
     const busy = await $.ui.mount(DESK_BAND).catch(() => null)
-    expect(busy ? await drawn(busy) : '').not.toContain('Chat is getting swamped')
+    expect(busy ? await drawn(busy) : '').not.toContain('コンテキストが増えています')
     await busy?.unmount()
     await $.turn.complete({ turnId: 't1', answer: 'Done.', durationMs: 1, isAborted: false, reason: 'answer' } as never)
     const after = await $.ui.mount(DESK_BAND)
-    expect(await drawn(after)).toContain('Chat is getting swamped')
+    expect(await drawn(after)).toContain('コンテキストが増えています')
     await after.unmount()
   })
 
@@ -4895,7 +4895,7 @@ describe('swamp band and setup entry', () => {
     agent.status = 'completed'
     await mocked.advance(2_000)
     const after = await $.ui.mount(DESK_BAND)
-    expect(await drawn(after)).toContain('Chat is getting swamped')
+    expect(await drawn(after)).toContain('コンテキストが増えています')
     await after.unmount()
   })
 
@@ -4920,7 +4920,7 @@ describe('swamp band and setup entry', () => {
     const pressed = band.press({ key: 'compact-go' })
     await mocked.advance(100)
     const during = await $.ui.mount(DESK_BAND).catch(() => null)
-    expect(during ? await drawn(during) : '').not.toContain('Chat is getting swamped')
+    expect(during ? await drawn(during) : '').not.toContain('コンテキストが増えています')
     expect(await during?.find({ key: 'swamp-compact' })).toBeUndefined()
     release()
     await pressed
@@ -4959,19 +4959,19 @@ describe('swamp band and setup entry', () => {
     await band.press({ key: 'swamp-compact' })
     const pressed = band.press({ key: 'compact-go' })
     await mocked.advance(100)
-    expect(await drawn(band)).toContain('Compacting…')
+    expect(await drawn(band)).toContain('圧縮中…')
     // Not under the old reply: after a compact no reply sits past the boundary.
     const during = await reply()
     expect(await during.find({ key: 'reply-handoff' })).toBeUndefined()
     await during.unmount()
     release()
     await pressed
-    expect(await drawn(band)).toContain('Compact complete')
+    expect(await drawn(band)).toContain('圧縮完了')
     await band.unmount()
     // The first reply after it takes it away.
     await $.turn.complete({ turnId: 't2', answer: 'Next reply.', durationMs: 1, isAborted: false, reason: 'answer' } as never)
     const later = await $.ui.mount(DESK_BAND)
-    expect(await drawn(later)).not.toContain('Compact complete')
+    expect(await drawn(later)).not.toContain('圧縮完了')
     await later.unmount()
   })
 
@@ -4997,7 +4997,7 @@ describe('swamp band and setup entry', () => {
     expect(await drawn(reply)).not.toContain('swamped')
     await reply.unmount()
     const band = await $.ui.mount(DESK_BAND)
-    expect(await drawn(band)).toContain('Chat is getting swamped')
+    expect(await drawn(band)).toContain('コンテキストが増えています')
     await band.unmount()
   })
 
@@ -5005,19 +5005,19 @@ describe('swamp band and setup entry', () => {
     engine(on)
     mock.clock(on)
     await start($, on)
-    expect(String((await $.command.run({ command: 'effortless', args: 'save' })).text)).toContain('save mode on')
-    expect(String((await $.command.run({ command: 'effortless', args: 'save' })).text)).toContain('save mode off')
+    expect(String((await $.command.run({ command: 'effortless', args: 'save' })).text)).toContain('節約モードを開始しました')
+    expect(String((await $.command.run({ command: 'effortless', args: 'save' })).text)).toContain('節約モードを終了しました')
   })
 
   test('judgedWhy: save mode only where it changes what goes out on this model; a lower Max there is your settings', () => {
     const cfg = { floor: 'low', ceiling: 'medium', fableCeiling: 'xhigh' } as const
     const v = { effort: 'high', why: 'big refactor' } as const
     // On Opus the Max is Medium anyway: save mode changed nothing there.
-    expect(judgedWhy(v, 'high', true, 'claude-opus-5-5', cfg)).toBe('your settings')
+    expect(judgedWhy(v, 'high', true, 'claude-opus-5-5', cfg)).toBe('設定の範囲に調整')
     // On Fable High goes out unless save mode brings it down.
-    expect(judgedWhy(v, 'high', true, 'claude-fable-5-2', cfg)).toBe('save mode')
+    expect(judgedWhy(v, 'high', true, 'claude-fable-5-2', cfg)).toBe('節約モード')
     expect(judgedWhy(v, 'high', false, 'claude-fable-5-2', cfg)).toBe('big refactor')
-    expect(judgedWhy(v, 'medium', false, 'claude-fable-5-2', cfg)).toBe('your settings')
+    expect(judgedWhy(v, 'medium', false, 'claude-fable-5-2', cfg)).toBe('設定の範囲に調整')
   })
 
   test('the judge is told the effort that runs now, held to Fable max', { options: { fableEffortCeiling: 'medium' } } as never, async ($, on) => {
@@ -5113,10 +5113,10 @@ describe('running hot and judge down', () => {
     await guide.unmount()
     await mocked.advance(16_000)
     const band = await $.ui.mount(DESK_BAND)
-    expect(await drawn(band)).toContain('Running hot')
-    expect(await drawn(band)).toContain('84% of your 5h limit used')
+    expect(await drawn(band)).toContain('利用上限が近づいています')
+    expect(await drawn(band)).toContain('上限の 84% を使用')
     await band.press({ key: 'hot-save' })
-    expect(said.join(' ')).toContain('save mode on')
+    expect(said.join(' ')).toContain('節約モードを開始しました')
     await band.unmount()
   })
 
@@ -5136,8 +5136,8 @@ describe('running hot and judge down', () => {
     await $.prompt.submit({ text: 'refactor the sync engine end to end', wait: false, origin: { kind: 'composer' } })
     await $.prompt.submit({ text: 'then split the sync engine into modules', wait: false, origin: { kind: 'composer' } })
     const band = await $.ui.mount(DESK_BAND)
-    expect(await drawn(band)).toContain('Judge down')
-    expect(await drawn(band)).toContain('out of credits')
+    expect(await drawn(band)).toContain('Jev で判定できません')
+    expect(await drawn(band)).toContain('残高がありません')
     await band.unmount()
     status = 200
     await $.prompt.submit({ text: 'now write tests for the queue module', wait: false, origin: { kind: 'composer' } })
@@ -5166,7 +5166,7 @@ describe('running hot and judge down', () => {
     // Jev was asked and failed, and Haiku made the call.
     expect(calls).toBe(1)
     expect(asked.length).toBe(1)
-    expect(said.filter(t => t.includes('out of credits'))).toEqual([])
+    expect(said.filter(t => t.includes('残高がありません'))).toEqual([])
     await drawsNothing($, DESK_BAND)
   })
 
@@ -5202,7 +5202,7 @@ describe('running hot and judge down', () => {
       const band = await $.ui.mount(DESK_BAND)
       const text = await drawn(band)
       await band.unmount()
-      return text.includes('Judge down')
+      return text.includes('Jev で判定できません')
     }
     const runTest = async (opener: string, ms: number) => {
       const band = await $.ui.mount(DESK_BAND)
@@ -5268,7 +5268,7 @@ describe('running hot and judge down', () => {
     // Jev is asked again and fails once: the failure from before Haiku only does not count.
     await $.prompt.submit({ text: 'then split the sync engine into modules', wait: false, origin: { kind: 'composer' } })
     const band = await $.ui.mount(DESK_BAND)
-    expect(await drawn(band)).not.toContain('Judge down')
+    expect(await drawn(band)).not.toContain('Jev で判定できません')
     await band.unmount()
   })
 
@@ -5317,15 +5317,15 @@ describe('running hot and judge down', () => {
     // While the Test waits, the judge fails for another reason: that is told, and not taken for the Test's result.
     status = 429
     const slow = await runTest(4200, () => $.prompt.submit({ text: 'now write tests for the queue module', wait: false, origin: { kind: 'composer' } }))
-    expect(slow).toBe('✗ Jev answered in 4.2 s, over the 3 s limit')
-    expect(said.some(t => t.includes('rate limited (429)'))).toBe(true)
+    expect(slow).toBe('✗ Jev の応答に 4.2 秒かかりました。判定で待つのは 3 秒までです')
+    expect(said.some(t => t.includes('利用回数の上限に達しました (429)'))).toBe(true)
     const band = await $.ui.mount(DESK_BAND)
-    expect(await drawn(band)).toContain('Judge down')
+    expect(await drawn(band)).toContain('Jev で判定できません')
     await band.unmount()
 
-    expect(await runTest(400)).toBe('✓ Jev answered: low in 0.4 s')
+    expect(await runTest(400)).toBe('✓ Jev が応答しました: low（0.4 秒）')
     const after = await $.ui.mount(DESK_BAND)
-    expect(await drawn(after)).not.toContain('Judge down')
+    expect(await drawn(after)).not.toContain('Jev で判定できません')
     await after.unmount()
   })
 
@@ -5361,14 +5361,14 @@ describe('running hot and judge down', () => {
       return line
     }
     // A new key pasted and tested, not saved: the judge still uses the rejected one, so the band stays, and the line says so.
-    expect(await runTest('tk-new')).toMatch(/^✓ Jev answered: low in .* · not the key the judge uses$/)
+    expect(await runTest('tk-new')).toMatch(/^✓ Jev が応答しました: low.* · 判定で使うキーとは別のキーです$/)
     const still = await $.ui.mount(DESK_BAND)
-    expect(await drawn(still)).toContain('Judge down')
+    expect(await drawn(still)).toContain('Jev で判定できません')
     await still.unmount()
     // The judge's own key answering the Test clears it.
-    expect(await runTest()).toMatch(/^✓ Jev answered: low in [\d.]+ s$/)
+    expect(await runTest()).toMatch(/^✓ Jev が応答しました: low.*[\d.]+ 秒/)
     const after = await $.ui.mount(DESK_BAND)
-    expect(await drawn(after)).not.toContain('Judge down')
+    expect(await drawn(after)).not.toContain('Jev で判定できません')
     await after.unmount()
   })
 
@@ -5389,7 +5389,7 @@ describe('running hot and judge down', () => {
     await band.press({ key: 'settings-judge-test' })
     const line = (await band.findAll({ type: 'Text' })).map(t => t.text).find(t => /^[✓✗]/.test(t))
     await band.unmount()
-    expect(line).toMatch(/^✓ Jev answered: low in [\d.]+ s$/)
+    expect(line).toMatch(/^✓ Jev が応答しました: low.*[\d.]+ 秒/)
   })
 
   // The judge's key is rejected; a panel opened from the band, then `act` and Save. Says what was toasted and whether
@@ -5427,7 +5427,7 @@ describe('running hot and judge down', () => {
     await $.prompt.submit({ text: 'refactor the sync engine end to end', wait: false, origin: { kind: 'composer' } })
     await $.prompt.submit({ text: 'then split the sync engine into modules', wait: false, origin: { kind: 'composer' } })
     const panel = await $.ui.mount(DESK_BAND)
-    expect(await drawn(panel)).toContain('Judge down')
+    expect(await drawn(panel)).toContain('Jev で判定できません')
     await panel.press({ key: 'down-settings' })
     await panel.press({ key: 'settings-card-judge' })
     await act(panel)
@@ -5437,7 +5437,7 @@ describe('running hot and judge down', () => {
     } else await panel.press({ key: 'settings-save' })
     await panel.unmount()
     const after = await $.ui.mount(DESK_BAND)
-    const shows = (await drawn(after)).includes('Judge down')
+    const shows = (await drawn(after)).includes('Jev で判定できません')
     await after.unmount()
     return { said: said.join(' | '), shows, envFile: files['C:/Users/x/.config/jev/.env'] }
   }
@@ -5445,8 +5445,8 @@ describe('running hot and judge down', () => {
   test('a key saved while TYPESAFE_API_KEY is set leaves the judge-down band, and says the judge uses the variable', { options: { layout: 'default' } } as never, async ($, on) => {
     const r = await failingJudgeThenSave($, on, panel => panel.input({ key: 'settings-key', text: 'tk-new' }))
     expect(r.envFile).toBe('TYPESAFE_API_KEY=tk-new\n')
-    expect(r.said).toContain('key saved, but the judge uses TYPESAFE_API_KEY while it is set')
-    expect(r.said).not.toContain('Jev judges from the next message')
+    expect(r.said).toContain('環境変数 TYPESAFE_API_KEY がある間は、そちらを判定に使います')
+    expect(r.said).not.toContain('次のメッセージから Jev が判定します')
     expect(r.shows).toBe(true)
   })
 
@@ -5473,12 +5473,12 @@ describe('running hot and judge down', () => {
     await guide.press({ key: 'setup-close' })
     await guide.unmount()
     const after = await $.ui.mount(DESK_BAND)
-    expect(await drawn(after)).not.toContain('Judge down')
+    expect(await drawn(after)).not.toContain('Jev で判定できません')
     await after.unmount()
     // The try-out still shows it once the load has started.
     await $.command.run({ command: 'effortless', args: 'down' } as never)
     const tried = await $.ui.mount(DESK_BAND)
-    expect(await drawn(tried)).toContain('Judge down')
+    expect(await drawn(tried)).toContain('Jev で判定できません')
     await tried.unmount()
   })
 
@@ -5486,7 +5486,7 @@ describe('running hot and judge down', () => {
     const r = await failingJudgeThenSave($, on, panel => panel.input({ key: 'settings-key', text: 'TYPESAFE_API_KEY="k"' }))
     expect(r.envFile).toBe('TYPESAFE_API_KEY=k\n')
     // The same key as TYPESAFE_API_KEY: the judge uses it, so nothing says otherwise.
-    expect(r.said).not.toContain('the judge uses TYPESAFE_API_KEY')
+    expect(r.said).not.toContain('環境変数 TYPESAFE_API_KEY がある間は')
   })
 })
 
@@ -5511,10 +5511,10 @@ describe('settings panel', () => {
     await band.select({ key: 'settings-judge-pick', value: 'jev' })
     await band.press({ key: 'settings-judge-test' })
     const result = async () => (await band.findAll({ type: 'Text' })).map(t => t.text).find(t => /^[✓✗]/.test(t))
-    expect(await result()).toContain('✓ Jev answered: low in')
+    expect(await result()).toContain('✓ Jev が応答しました: low（')
     status = 401
     await band.press({ key: 'settings-judge-test' })
-    expect(await result()).toBe('✗ Jev rejected the key (401)')
+    expect(await result()).toBe('✗ Jev がキーを受け付けませんでした (401)')
     // A test warns nobody: no toast, no judge-down band.
     expect(toasts).toEqual([])
     await band.unmount()
@@ -5552,11 +5552,11 @@ describe('settings panel', () => {
       await pressed
       return result()
     }
-    expect(await test(4200)).toBe('✗ Jev answered in 4.2 s (jev-1.14.0), over the 3 s limit')
+    expect(await test(4200)).toBe('✗ Jev の応答に 4.2 秒かかりました（jev-1.14.0）。判定で待つのは 3 秒までです')
     expect(timeouts).toEqual([15_500])
-    expect(await test(400)).toBe('✓ Jev answered: low in 0.4 s (jev-1.14.0)')
+    expect(await test(400)).toBe('✓ Jev が応答しました: low（0.4 秒、jev-1.14.0）')
     stalled = true
-    expect(await test(15_000)).toBe('✗ Jev did not answer in time (waited 15.0 s)')
+    expect(await test(15_000)).toBe('✗ Jev が時間内に応答しませんでした（15.0 秒待機）')
     // A test still waiting when the panel closes does not bring its line back when the panel opens again.
     const pressed = band.press({ key: 'settings-judge-test' })
     await band.press({ key: 'settings-close' })
@@ -5920,7 +5920,7 @@ describe('settings panel', () => {
     const cardShown = async () => {
       const ui = await $.ui.mount(DESK_BAND)
       try {
-        return (await drawn(ui)).includes('Settings saved')
+        return (await drawn(ui)).includes('設定を保存しました')
       } finally {
         await ui.unmount()
       }
@@ -5990,9 +5990,9 @@ describe('settings panel', () => {
     await panel.press({ key: 'bias3' })
     await panel.select({ key: 'settings-floor', value: 'medium' })
     // Helpers: the Auto switch again, off by default.
-    expect(await drawn(panel)).toContain('Helpers off')
+    expect(await drawn(panel)).toContain('サブエージェントの判定オフ')
     await panel.press({ key: 'settings-helpers-switch' })
-    expect(await drawn(panel)).toContain('Helpers on')
+    expect(await drawn(panel)).toContain('サブエージェントの判定オン')
     await panel.press({ key: 'settings-back' })
     await panel.press({ key: 'settings-card-judge' })
     await panel.input({ key: 'settings-key', text: ' tk-new ' })
@@ -6004,8 +6004,8 @@ describe('settings panel', () => {
     expect(await panel.find({ key: 'settings-compact-with' })).toBeDefined()
     await panel.press({ key: 'settings-back' })
     // The cards say what is set, unsaved changes included.
-    expect(await drawn(panel)).toContain('Smarter · medium to max · helpers')
-    expect(await drawn(panel)).toContain('/session-handoff · compact alert at')
+    expect(await drawn(panel)).toContain('品質 · medium〜max · サブエージェントも判定')
+    expect(await drawn(panel)).toContain('/session-handoff · ')
     await panel.press({ key: 'settings-card-show' })
     await panel.press({ key: 'show-box-timer' })
     await panel.press({ key: 'show-box-reason' })
@@ -6021,12 +6021,12 @@ describe('settings panel', () => {
     expect(set).toContainEqual({ key: 'effortless.effortFloor', value: 'medium' })
     expect(set).toContainEqual({ key: 'effortless.judge', value: 'jev' })
     expect(set).toContainEqual({ key: 'effortless.helpers', value: 'on' })
-    expect(said.join(' | ')).toContain('key saved')
+    expect(said.join(' | ')).toContain('キーを保存しました')
     expect(files['C:/Users/x/.config/jev/.env']).toBe('OTHER=1\nTYPESAFE_API_KEY=tk-new\n')
     await panel.unmount()
     // A plain card says it was saved, then goes.
     const saved = await $.ui.mount(DESK_BAND)
-    expect(await drawn(saved)).toContain('Settings saved')
+    expect(await drawn(saved)).toContain('設定を保存しました')
     await saved.unmount()
     await mocked.advance(3000)
     await drawsNothing($, DESK_BAND)
@@ -6063,7 +6063,7 @@ describe('the command file', () => {
     engine(on)
     mock.clock(on)
     const answer = await $.command.run({ command: 'effortless:effortless', args: 'settings' } as never)
-    expect(String((answer as { text?: string }).text)).toContain('settings are open')
+    expect(String((answer as { text?: string }).text)).toContain('設定の画面を開きました')
   })
 })
 
@@ -6107,12 +6107,12 @@ describe('terminal bands', () => {
       const wide = await $.ui.mount(at(120))
       const text = await drawn(wide)
       expect(text).toContain('"type":"Raster"')
-      expect(text).toContain('"children":["Effort"]')
+      expect(text).toContain('"children":["エフォート"]')
       await wide.unmount()
       const narrow = await $.ui.mount(at(80))
       const small = await drawn(narrow)
       expect(small).not.toContain('"type":"Raster"')
-      expect(small).toContain('"children":["Effort"]')
+      expect(small).toContain('"children":["エフォート"]')
       await narrow.unmount()
     })
   }
@@ -6134,21 +6134,21 @@ describe('terminal bands', () => {
     const text = await drawn(panel)
     // No blank buttons laid over the cards: a terminal paints their spaces over the title and summary.
     expect(text).not.toContain(' '.repeat(800))
-    expect(text).toContain('Effort ›')
+    expect(text).toContain('エフォート ›')
     // Title and buttons are in the flow, so a narrow window wraps them instead of drawing one over the other.
     expect(text).not.toMatch(/"key":"settings-(title|actions)"[^}]*"position":"absolute"/)
     expect(text).not.toContain('"href"')
     await panel.press({ key: 'settings-bug' })
     expect(copied[0]).toContain('heycubit.github.io/effortless/report/')
     await panel.press({ key: 'settings-card-effort' })
-    expect(await drawn(panel)).toContain('Helpers')
+    expect(await drawn(panel)).toContain('サブエージェント')
     expect(await drawn(panel)).not.toContain(' '.repeat(40))
     // Short choices are buttons, not a dropdown that opens inside the row: one press picks.
     await panel.press({ key: 'settings-back' })
     await panel.press({ key: 'settings-card-show' })
     expect(await panel.find({ key: 'settings-theme' })).toBeDefined()
     await panel.press({ key: 'settings-theme-rose' })
-    expect(await drawn(panel)).toContain('unsaved changes')
+    expect(await drawn(panel)).toContain('未保存の変更')
     expect(JSON.stringify(await panel.find({ key: 'settings-theme-rose' }))).toContain('"variant":"secondary"')
     await panel.unmount()
   })
@@ -6251,7 +6251,7 @@ describe('dashboard', () => {
     engine(on)
     const mocked = mock.clock(on)
     let claudeTheme = 'light'
-    on('config.list', () => ({ value: [{ key: 'theme', label: 'Theme', kind: 'choice', value: claudeTheme, provider: { kind: 'engine' }, isLocked: false }] }) as never)
+    on('config.list', () => ({ value: [{ key: 'theme', label: 'テーマ', kind: 'choice', value: claudeTheme, provider: { kind: 'engine' }, isLocked: false }] }) as never)
     await start($, on)
     await closeSetup($, DESK_BAND)
     // The first draw reads the row; the redraw it asks for is pale.
@@ -6295,7 +6295,7 @@ describe('dashboard', () => {
   // on, and the first request may come on another model: the effort the app is on still wins, as on the same model.
   for (const model of ['claude-opus-5-5', 'claude-sonnet-5-5']) {
     test(`a new chat on ${model}: Low picked by hand in another chat does not go out over the app's effort`, async ($, on) => {
-      const kept = { isAuto: false, setupDone: true, pick: { model: 'opus', effort: 'low', why: 'your pick', by: 'manual' } }
+      const kept = { isAuto: false, setupDone: true, pick: { model: 'opus', effort: 'low', why: 'ボタンで選択', by: 'manual' } }
       engine(on, {}, model, [], kept)
       mock.clock(on)
       const sent = recordSteps(on)
@@ -6319,8 +6319,8 @@ describe('dashboard', () => {
     await step($, 'high')
     await step($, 'low')
     expect(sent.at(-1)!.effort).toBe('low')
-    expect(said.join(' ')).toContain('Auto is off. You picked Low')
-    expect(String((await $.command.run({ command: 'effortless', args: 'auto' })).text)).toContain('Auto on')
+    expect(said.join(' ')).toContain('Low を手動で選んだため、自動をオフにしました')
+    expect(String((await $.command.run({ command: 'effortless', args: 'auto' })).text)).toContain('自動をオンにしました')
   })
 
   for (const [from, to] of [['claude-opus-5-5', 'claude-opus-5-6'], ['claude-sonnet-5-6[1m]', 'claude-sonnet-5-5']]) {
@@ -6342,10 +6342,10 @@ describe('dashboard', () => {
       await run(from, 'low')
       await run(to, 'high')
       expect(sent.map(s => s.effort)).toEqual(['medium', 'medium'])
-      expect(said.join(' ')).not.toContain('Auto is off')
+      expect(said.join(' ')).not.toContain('自動をオフにしました')
       await run(to, 'low')
       expect(sent.at(-1)!.effort).toBe('low')
-      expect(said.join(' ')).toContain('Auto is off. You picked Low')
+      expect(said.join(' ')).toContain('Low を手動で選んだため、自動をオフにしました')
     })
   }
 
@@ -6358,20 +6358,20 @@ describe('dashboard', () => {
       }
     }
     expect(sent.at(-1)!.effort).toBe('low')
-    expect(String((await $.command.run({ command: 'effortless', args: 'auto' })).text)).toContain('Auto on')
+    expect(String((await $.command.run({ command: 'effortless', args: 'auto' })).text)).toContain('自動をオンにしました')
   })
 
   test('/effortless debug says what the app asked for and what was sent', async ($, on) => {
     engine(on)
     const sent = recordSteps(on)
     const debug = async () => String((await $.command.run({ command: 'effortless', args: 'debug' })).text)
-    expect(await debug()).toContain('last request: none yet')
+    expect(await debug()).toContain('最後のリクエスト: なし')
     await $.command.run({ command: 'effortless', args: 'auto' })
     await step($, 'xhigh')
     expect(sent.at(-1)!.effort).toBe('xhigh')
-    expect(await debug()).toContain('last request: app asked claude-opus-5-5 at xhigh, sent claude-opus-5-5 at xhigh (unchanged)')
+    expect(await debug()).toContain('最後のリクエスト: アプリの指定 claude-opus-5-5 / xhigh、送信 claude-opus-5-5 / xhigh（変更なし）')
     // The model that ran is also on a line of its own.
-    expect((await debug()).split(String.fromCharCode(10)).at(-1)).toBe('model used: claude-opus-5-5 at xhigh')
+    expect((await debug()).split(String.fromCharCode(10)).at(-1)).toBe('使用したモデル: claude-opus-5-5 / xhigh')
   })
 
   test('the bench report says whether low confidence predicts a miss, and which models the judges picked', () => {
@@ -6385,16 +6385,16 @@ describe('dashboard', () => {
       { id: 'b', judge: 'haiku', effort: 'low', sure: 0.5, model: 'sonnet', ms: 1, tokens: 1 },
       { id: 'c', judge: 'haiku', effort: 'medium', sure: 0.9, model: 'sonnet', ms: 1, tokens: 1 },
     ] as never)
-    expect(report).toContain('| haiku (3 with a score) | 93% | 50% | 1 of 1 | 1 of 1 | 1 | 1 |')
+    expect(report).toContain('| haiku（確信度あり 3 件） | 93% | 50% | 1 件中 1 件 | 1 件中 1 件 | 1 | 1 |')
     expect(report).toContain('| haiku | 1 | 2 | 0 | 0 |')
   })
 
   test("its lines: the effort, cache and context; the judge's reason and the last reply", () => {
     const base = { auto: true, paused: false, judging: false, effort: 'medium' as const, cacheNow: 42, contextPercent: 18, reason: 'Jev: a small fix', last: null }
-    expect(dashboardLines(base).head).toBe(`✦ Medium · cache ${cacheLabel(42)} · 18% context`)
+    expect(dashboardLines(base).head).toBe(`✦ Medium · キャッシュ ${cacheLabel(42)} · コンテキスト 18%`)
     expect(dashboardLines(base).detail).toBe('Jev: a small fix')
-    expect(dashboardLines({ ...base, last: { cost: 42_000, ms: 38_200 } }).detail).toBe('Jev: a small fix · last reply ≈42.0k tokens · 38s')
-    expect(dashboardLines({ ...base, auto: false }).head).toBe(`✦ Off · cache ${cacheLabel(42)} · 18% context`)
+    expect(dashboardLines({ ...base, last: { cost: 42_000, ms: 38_200 } }).detail).toBe('Jev: a small fix · 前回の応答 約 42.0k トークン · 38 秒')
+    expect(dashboardLines({ ...base, auto: false }).head).toBe(`✦ オフ · キャッシュ ${cacheLabel(42)} · コンテキスト 18%`)
     expect(dashboardLines({ ...base, cacheNow: null, contextPercent: null }).head).toBe('✦ Medium')
     expect(weighted({ input_tokens: 10, output_tokens: 2, cache_read_input_tokens: 1000, cache_creation_input_tokens: 4 })).toBe(10 + 10 + 100 + 5)
   })
@@ -6402,7 +6402,7 @@ describe('dashboard', () => {
   test('the effort word and the figures after it are drawn apart, so the figures can be cut and the word stays whole', () => {
     const base = { auto: true, paused: false, judging: false, effort: 'low' as const, cacheNow: 42, contextPercent: null, reason: '', last: null }
     expect(dashboardLines(base).what).toBe('Low')
-    expect(dashboardLines(base).rest).toBe(` · cache ${cacheLabel(42)}`)
+    expect(dashboardLines(base).rest).toBe(` · キャッシュ ${cacheLabel(42)}`)
     expect(dashboardLines({ ...base, cacheNow: null }).rest).toBe('')
   })
 
@@ -6431,7 +6431,7 @@ describe('dashboard', () => {
     await rows.unmount()
     const band = await $.ui.mount(DESK_BAND)
     // Props after bold are the app's own (newer builds add "weight":"semibold" for bold), so they may come and go.
-    expect(await drawn(band)).toMatch(/"color":"#d4d4d8","bold":true[^{}]*\},"children":\["Off"\]/)
+    expect(await drawn(band)).toMatch(/"color":"#d4d4d8","bold":true[^{}]*\},"children":\["オフ"\]/)
     await band.unmount()
   })
 
@@ -6450,16 +6450,16 @@ describe('dashboard', () => {
     expect(await band.find({ key: 'dash-settings' })).toBeDefined()
     // A drawn icon on desktop, not the word.
     expect(await band.find({ key: 'dash-settings-icon' })).toBeDefined()
-    expect(await drawn(band)).not.toContain('"label":"Settings"')
+    expect(await drawn(band)).not.toContain('"label":"設定"')
     // The mark stands in for the ✦ on desktop.
     expect(await band.find({ key: 'dash-mark' })).toBeDefined()
     await band.press({ key: 'dash-auto' })
-    expect(await drawn(band)).toContain('Auto off')
+    expect(await drawn(band)).toContain('自動オフ')
     // One button: Compact on a fresh chat. It opens the compact card, which can switch to Handoff.
     await band.press({ key: 'dash-handoff' })
     expect(await drawn(band)).toContain('compact-bar')
     await band.press({ key: 'compact-to-handoff' })
-    expect(await drawn(band)).toContain('⇥ Handoff')
+    expect(await drawn(band)).toContain('⇥ 引き継ぎ')
     await band.unmount()
     await drawsNothing($, FOOTER)
   })
@@ -6477,7 +6477,7 @@ describe('dashboard', () => {
     expect(await band.find({ key: 'dash-glow' })).toBeUndefined()
     expect(await band.find({ key: 'dash-handoff-h' })).toBeUndefined()
     const text = await drawn(band)
-    expect(text).toContain('Handoff')
+    expect(text).toContain('引き継ぎ')
     // Compact stays beside it as quiet text, so both are a press away.
     expect(await band.find({ key: 'dash-compact' })).toBeDefined()
     await band.unmount()
@@ -6552,7 +6552,7 @@ describe('dashboard', () => {
     expect(await band.find({ key: 'dash-compact' })).toBeUndefined()
     expect(await band.find({ key: 'dash-handoff-h' })).toBeUndefined()
     expect(await band.find({ key: 'dash-glow' })).toBeUndefined()
-    expect(await drawn(band)).toContain('Compact')
+    expect(await drawn(band)).toContain('圧縮')
     await band.unmount()
     // The check runs every second message from 30%. Haiku says a handoff would suit.
     handoff = 'Task done, new topic'
@@ -6563,7 +6563,7 @@ describe('dashboard', () => {
     band = await $.ui.mount(DESK_BAND)
     expect((await band.find({ key: 'dash-handoff-h' }))?.props).toMatchObject({ hotkey: 'h' })
     expect(await band.find({ key: 'dash-glow' })).toBeDefined()
-    expect(await drawn(band)).toContain('Handoff would suit: Task done, new topic')
+    expect(await drawn(band)).toContain('引き継ぎをおすすめ: Task done, new topic')
     await band.unmount()
     // A later check that says no clears it again.
     handoff = null
@@ -6573,7 +6573,7 @@ describe('dashboard', () => {
     await step($)
     band = await $.ui.mount(DESK_BAND)
     expect(await band.find({ key: 'dash-glow' })).toBeUndefined()
-    expect(await drawn(band)).not.toContain('Handoff would suit')
+    expect(await drawn(band)).not.toContain('引き継ぎをおすすめ')
     await band.unmount()
   })
 
@@ -6600,10 +6600,10 @@ describe('dashboard', () => {
     await $.prompt.submit({ text: 'and which neighbourhood should I stay in for the first night', wait: false, origin: { kind: 'composer' } })
     await step($)
     footer = await $.ui.mount(FOOTER)
-    expect((await footer.find({ key: 'handoff' }))?.props).toMatchObject({ label: ' ⇥ Handoff ', dimColor: false })
+    expect((await footer.find({ key: 'handoff' }))?.props).toMatchObject({ label: ' ⇥ 引き継ぎ ', dimColor: false })
     await footer.press({ key: 'handoff' })
     const band = await $.ui.mount(DESK_BAND)
-    expect(await drawn(band)).toContain('Handoff would suit: Task done, new topic')
+    expect(await drawn(band)).toContain('引き継ぎをおすすめ: Task done, new topic')
     await band.unmount()
     await footer.press({ key: 'handoff' })
     // A later check that says no puts ⇥ back to dim.
@@ -6630,7 +6630,7 @@ describe('dashboard', () => {
     expect(text).toContain('footer fixed')
     expect(text).toContain('plan a trip to Lisbon')
     expect(text).toContain('42%')
-    expect(text).toContain('cache is cold')
+    expect(text).toContain('the cache is cold')
     expect(parseHandoffAnswer('{"handoff":"Task done"}')).toBe('Task done')
     expect(parseHandoffAnswer('{"handoff":null}')).toBeNull()
     expect(parseHandoffAnswer('{"handoff":"  "}')).toBeNull()
@@ -6656,7 +6656,7 @@ describe('dashboard', () => {
     await closeSetup($, DESK_BAND)
     await $.command.run({ command: 'effortless', args: 'hot' } as never)
     const band = await $.ui.mount(DESK_BAND)
-    expect(await drawn(band)).toContain('Running hot')
+    expect(await drawn(band)).toContain('利用上限が近づいています')
     expect(await band.find({ key: 'dash-auto' })).toBeUndefined()
     await band.press({ key: 'hot-close' })
     expect(await band.find({ key: 'dash-auto' })).toBeDefined()
@@ -6673,12 +6673,12 @@ describe('dashboard', () => {
     const text = await drawn(band)
     // Auto is switched in the bar, not twice: the effort row under it drops its own.
     const before = (await band.find({ key: 'dash-auto' }))?.text
-    expect(before).toContain('Auto')
+    expect(before).toContain('自動')
     expect(await band.find({ key: 'auto' })).toBeUndefined()
     await band.press({ key: 'dash-auto' })
     expect((await band.find({ key: 'dash-auto' }))?.text).not.toBe(before)
     expect(await band.find({ key: 'dash-handoff' })).toBeDefined()
-    expect(text).toContain('"children":["Effort"]')
+    expect(text).toContain('"children":["エフォート"]')
     // No still sparkles at rest: 16 by 4 pixels of them read as noise in a terminal.
     expect(text).not.toContain('"type":"Raster"')
     await band.unmount()
@@ -6719,7 +6719,7 @@ describe('a chat opened again', () => {
     const footer = await $.ui.mount(FOOTER)
     await mocked.advance(16_000)
     const tree = await drawn(footer)
-    expect(tree).toMatch(/"children":\["5\dm"\]/)
+    expect(tree).toMatch(/"children":\["5\d分"\]/)
     await footer.unmount()
   })
 
@@ -6731,7 +6731,7 @@ describe('a chat opened again', () => {
     await closeSetup($)
     await $.classic.SessionStart({ source: 'resume', seconds_since_last_response: 7200, prompt_cache_likely_expired: true } as never)
     const band = await $.ui.mount(DESK_BAND)
-    expect(await drawn(band)).toContain('Chat went cold')
+    expect(await drawn(band)).toContain('キャッシュが切れました')
     await band.unmount()
   })
 
@@ -6753,7 +6753,7 @@ describe('a chat opened again', () => {
     await $.classic.SessionStart({ source: 'resume', seconds_since_last_response: 600, prompt_cache_likely_expired: false } as never)
     await drawsNothing($, DESK_BAND)
     const footer = await $.ui.mount(FOOTER)
-    expect(await drawn(footer)).toMatch(/"(49|50)m"/)
+    expect(await drawn(footer)).toMatch(/"(49|50)分"/)
     await footer.unmount()
   })
 })
@@ -6868,9 +6868,9 @@ describe('a message typed while a turn runs', () => {
 
     await $.prompt.submit({ text: 'refactor the whole auth module across the app', wait: false, origin: { kind: 'composer' } })
     await stepOf($, 't1', 0)
-    expect(String((await auto()).text)).toContain('Auto off')
+    expect(String((await auto()).text)).toContain('自動をオフにしました')
     await stepOf($, 't1', 1)
-    expect(String((await auto()).text)).toContain('Auto on')
+    expect(String((await auto()).text)).toContain('自動をオンにしました')
     await stepOf($, 't1', 2)
 
     expect(sent.map(s => s.effort)).toEqual(['high', 'high', 'high'])
@@ -7002,13 +7002,13 @@ describe('updates', () => {
     const ui = await $.ui.mount({ plugin: 'effortless', surface: 'desktop', ...BAND })
     await pastSetup(ui)
     await ui.press({ key: 'update-later' })
-    expect(await drawn(ui)).not.toContain('is out')
+    expect(await drawn(ui)).not.toContain('に更新できます')
     await $.command.run({ command: 'effortless', args: 'settings' } as never)
     const panel = await $.ui.mount({ plugin: 'effortless', surface: 'desktop', ...BAND })
     expect(await panel.find({ key: 'settings-check-update' })).toBeDefined()
     await panel.press({ key: 'settings-check-update' })
     await settle()
-    expect((await panel.find({ key: 'settings-update' }))?.text).toContain('Update to 1.0.1')
+    expect((await panel.find({ key: 'settings-update' }))?.text).toContain('1.0.1 に更新')
   })
 
   test('a version found earlier is not offered once the installed one is as new', DESK, async ($, on) => {
@@ -7023,7 +7023,7 @@ describe('updates', () => {
     const panel = await $.ui.mount({ plugin: 'effortless', surface: 'desktop', ...BAND })
     await panel.press({ key: 'settings-check-update' })
     await settle()
-    expect((await panel.find({ key: 'settings-update' }))?.text).toContain('Update to 1.0.1')
+    expect((await panel.find({ key: 'settings-update' }))?.text).toContain('1.0.1 に更新')
     // Installed some other way (a dev release, claude plugin update), and newer than what was found.
     v.installed = '1.0.2'
     v.latest = '1.0.2'
@@ -7045,7 +7045,7 @@ describe('updates', () => {
     const again = await $.ui.mount({ plugin: 'effortless', surface: 'desktop', ...BAND })
     await again.press({ key: 'settings-check-update' })
     await settle()
-    expect((await again.find({ key: 'settings-update' }))?.text).toContain('Update to 1.0.2')
+    expect((await again.find({ key: 'settings-update' }))?.text).toContain('1.0.2 に更新')
     expect(w.ran.some(r => r.includes('fetch -q --depth 1 --filter=blob:limit=256k origin main'))).toBe(true)
     // public.json was there: no refetch.
     expect(w.ran.some(r => r.includes('--refetch'))).toBe(false)
@@ -7066,7 +7066,7 @@ describe('updates', () => {
     await again.press({ key: 'settings-check-update' })
     await settle()
     // 1.0.2 is on git only (the web and the marketplace say 1.0.1): found, so it came by git after the refetch.
-    expect((await again.find({ key: 'settings-update' }))?.text).toContain('Update to 1.0.2')
+    expect((await again.find({ key: 'settings-update' }))?.text).toContain('1.0.2 に更新')
     const refetches = w.ran.filter(r => r.includes('fetch -q --refetch --depth 1 --filter=blob:limit=256k origin main'))
     expect(refetches).toHaveLength(1)
     const refetch = w.ran.findIndex(r => r.includes('--refetch'))
@@ -7092,7 +7092,7 @@ describe('updates', () => {
       // Over both looks (at load and pressed): once refetched, the folder has the files and plain fetches go through.
       expect(w.ran.filter(r => r.includes('--refetch'))).toHaveLength(refetches)
       // Refetched: 1.0.2, on git only, is found. Offline: git gives nothing, and the web and the marketplace say 1.0.1.
-      if (refetches) expect((await again.find({ key: 'settings-update' }))?.text).toContain('Update to 1.0.2')
+      if (refetches) expect((await again.find({ key: 'settings-update' }))?.text).toContain('1.0.2 に更新')
       else expect(w.ran.some(r => r.includes('show FETCH_HEAD:public.json'))).toBe(false)
     })
 
@@ -7116,7 +7116,7 @@ describe('updates', () => {
     expect(firstShow).toBeGreaterThan(-1)
     expect(w.ran.slice(0, firstShow).filter(r => r.startsWith('git ') && r.includes(' fetch '))).toHaveLength(2)
     expect(w.ran.some(r => r.includes('show FETCH_HEAD:public.json'))).toBe(true)
-    expect((await again.find({ key: 'settings-update' }))?.text).toContain('Update to 1.0.2')
+    expect((await again.find({ key: 'settings-update' }))?.text).toContain('1.0.2 に更新')
   })
 
   test('a new release-check folder gets the fork as origin and fetches its main', DESK, async ($, on) => {
@@ -7262,14 +7262,14 @@ describe('updates', () => {
     v.installed = '1.0.1'
     await start($)
     await settle()
-    expect(await drawn(ui)).toContain('Updated to 1.0.1')
+    expect(await drawn(ui)).toContain('1.0.1 に更新しました')
     // A newer release lands while that card is still showing.
     v.latest = '1.0.2'
     await $.command.run({ command: 'effortless', args: 'settings' } as never)
     const panel = await $.ui.mount({ plugin: 'effortless', surface: 'desktop', ...BAND })
     await panel.press({ key: 'settings-check-update' })
     await settle()
-    expect((await panel.find({ key: 'settings-update' }))?.text).toContain('Update to 1.0.2')
+    expect((await panel.find({ key: 'settings-update' }))?.text).toContain('1.0.2 に更新')
   })
 
   test('Check for updates says Up to date when there is nothing newer', DESK, async ($, on) => {
@@ -7282,10 +7282,10 @@ describe('updates', () => {
     const panel = await $.ui.mount({ plugin: 'effortless', surface: 'desktop', ...BAND })
     await panel.press({ key: 'settings-check-update' })
     await settle()
-    expect(await drawn(panel)).toContain('Up to date')
+    expect(await drawn(panel)).toContain('最新の版です')
   })
 
-  /** Settings' Check for updates pressed in `w`'s world: the header text after the look. */
+  /** Settings' 更新を確認 pressed in `w`'s world: the header text after the look. */
   async function checkNow($: Engine) {
     await start($)
     await settle()
@@ -7301,28 +7301,28 @@ describe('updates', () => {
   test('Check for updates says it could not check when no way gives a version, never Up to date', DESK, async ($, on) => {
     world(on, { installed: '1.0.1', latest: '1.0.1', webDown: true, noMarketplaceCopy: true })
     const { panel, text } = await checkNow($)
-    expect(text).not.toContain('Up to date')
-    expect((await panel.find({ key: 'settings-check-update' }))?.text).toContain('Could not check')
+    expect(text).not.toContain('最新の版です')
+    expect((await panel.find({ key: 'settings-check-update' }))?.text).toContain('確認できませんでした')
   })
 
   test('Check for updates is not Up to date on a marketplace copy the refresh did not reach', DESK, async ($, on) => {
     world(on, { installed: '1.0.1', latest: '1.0.1', webDown: true, marketplaceFails: true })
     const { text } = await checkNow($)
-    expect(text).not.toContain('Up to date')
-    expect(text).toContain('Could not check')
+    expect(text).not.toContain('最新の版です')
+    expect(text).toContain('確認できませんでした')
   })
 
   test('a newer version in a marketplace copy the refresh did not reach is still offered', DESK, async ($, on) => {
     world(on, { installed: '1.0.0', latest: '1.0.1', webDown: true, marketplaceFails: true })
     const { panel } = await checkNow($)
-    expect((await panel.find({ key: 'settings-update' }))?.text).toContain('Update to 1.0.1')
+    expect((await panel.find({ key: 'settings-update' }))?.text).toContain('1.0.1 に更新')
   })
 
   test('Check for updates is not Up to date when the installed version cannot be read', DESK, async ($, on) => {
     world(on, { installed: '', latest: '1.0.1' })
     const { text } = await checkNow($)
-    expect(text).not.toContain('Up to date')
-    expect(text).toContain('Could not check')
+    expect(text).not.toContain('最新の版です')
+    expect(text).toContain('確認できませんでした')
   })
 
   test('/effortless update says it could not tell, not that this is the newest, when the look fails', DESK, async ($, on) => {
@@ -7330,8 +7330,8 @@ describe('updates', () => {
     await start($)
     await settle()
     const r = (await $.command.run({ command: 'effortless', args: 'update' } as never)) as { text?: string }
-    expect(r.text).toContain('Could not tell')
-    expect(r.text).not.toContain('is the newest')
+    expect(r.text).toContain('確認できませんでした')
+    expect(r.text).not.toContain('が最新の版です')
   })
 
   test('an update that installs nothing (the CLI ends with 0) fails and names the version still there', DESK, async ($, on) => {
@@ -7343,13 +7343,13 @@ describe('updates', () => {
     await ui.press({ key: 'update-go' })
     await settle()
     const text = await drawn(ui)
-    expect(text).toContain('Update failed')
-    expect(text).toContain('1.0.0 is installed, not 1.0.1')
+    expect(text).toContain('更新に失敗しました')
+    expect(text).toContain('入っている版は 1.0.0 で、1.0.1 ではありません')
     expect(w.commands).not.toContain('/reload-plugins')
     // Nothing is waiting to say "Updated" in the next load.
     await start($)
     await settle()
-    expect(await drawn(ui)).not.toContain('Updated to')
+    expect(await drawn(ui)).not.toContain('に更新しました')
     await ui.unmount()
   })
 
@@ -7361,7 +7361,7 @@ describe('updates', () => {
     await pastSetup(ui)
     await ui.press({ key: 'update-go' })
     await settle()
-    expect(await drawn(ui)).toContain('could not be told')
+    expect(await drawn(ui)).toContain('導入先を特定できない')
     expect(w.ran.some(r => r.includes('plugin update '))).toBe(false)
     await ui.unmount()
   })
@@ -7460,7 +7460,7 @@ describe('updates', () => {
   test('a second update in one chat updates the user scope by name, though no entry names the folder it runs from', DESK, async ($, on) => {
     // The first update moved this chat's user entry to a newer folder; the chat still runs from the old one.
     const w = world(on, { installed: '1.0.0', latest: '1.0.1', mineAt: '/h/.claude/plugins/cache/effortless-ayumu/effortless/0.9.9', others: [{ scope: 'project', projectPath: '/work/other', installPath: '/h/.claude/plugins/cache/effortless-ayumu/effortless/0.9.0', version: '0.9.0' }] })
-    expect(await pressUpdate($)).not.toContain('Update failed')
+    expect(await pressUpdate($)).not.toContain('更新に失敗しました')
     const at = w.ran.findIndex(r => r.includes('plugin update '))
     expect(w.ran.filter(r => r.includes('plugin update '))).toEqual(['claude plugin update effortless@effortless-ayumu --scope user'])
     // The user scope runs in the chat's own folder, as before.
@@ -7471,14 +7471,14 @@ describe('updates', () => {
     // With no update made in this chat: a second update after one made in a terminal, or this chat running that
     // project's install with its root moved: which one it is cannot be told, so neither is updated.
     const w = world(on, { installed: '1.0.0', latest: '1.0.1', mineAt: '/h/.claude/plugins/cache/effortless-ayumu/effortless/0.9.9', others: [{ scope: 'project', projectPath: '/work/other', installPath: '<root>', version: '1.0.0' }] })
-    expect(await pressUpdate($)).toContain('could not be told')
+    expect(await pressUpdate($)).toContain('導入先を特定できない')
     expect(w.ran.some(r => r.includes('plugin update '))).toBe(false)
   })
 
   test("two updates in one chat, with another project's install on the folder it started from: both update the user scope", DESK, async ($, on) => {
     const v = { installed: '1.0.0', latest: '1.0.1', root: '/work/a', others: [{ scope: 'project', projectPath: '/work/other', installPath: '<root>', version: '1.0.0' }] }
     const w = world(on, v)
-    expect(await pressUpdate($)).not.toContain('Update failed')
+    expect(await pressUpdate($)).not.toContain('更新に失敗しました')
     // (Whether the new files go into the old folder is mayCopyIntoRunning's test: this chat's folder is no cache folder.)
     // Still in this chat, from the old folder, which only the other project's entry names now; a newer version lands.
     v.installed = '1.0.1'
@@ -7486,18 +7486,18 @@ describe('updates', () => {
     await start($)
     await settle()
     const r = (await $.command.run({ command: 'effortless', args: 'update' } as never)) as { text?: string }
-    expect(r.text).toContain('Updating to 1.0.2')
+    expect(r.text).toContain('1.0.2 に更新しています')
     await settle()
     expect(w.ran.filter(x => x.includes('plugin update '))).toEqual(['claude plugin update effortless@effortless-ayumu --scope user', 'claude plugin update effortless@effortless-ayumu --scope user'])
     const ui = await $.ui.mount({ plugin: 'effortless', surface: 'desktop', ...BAND })
-    expect(await drawn(ui)).not.toContain('Update failed')
+    expect(await drawn(ui)).not.toContain('更新に失敗しました')
     await ui.unmount()
   })
 
   test("after an update the chat's Uninstall acts on the install it updated, though another project's names the old folder", DESK, async ($, on) => {
     const w = world(on, { installed: '1.0.0', latest: '1.0.1', root: '/work/a', others: [{ scope: 'project', projectPath: '/work/other', installPath: '<root>', version: '1.0.0' }] })
     on('ui.toast', () => ({ value: undefined }) as never)
-    expect(await pressUpdate($)).not.toContain('Update failed')
+    expect(await pressUpdate($)).not.toContain('更新に失敗しました')
     // The Updated card stands above the prompt now: Settings is opened by its command.
     await $.command.run({ command: 'effortless', args: 'settings' } as never)
     const ui = await $.ui.mount({ plugin: 'effortless', surface: 'desktop', ...BAND })
@@ -7524,7 +7524,7 @@ describe('updates', () => {
     await pastSetup(ui)
     await ui.press({ key: 'update-go' })
     await settle()
-    expect(await drawn(ui)).not.toContain('Update failed')
+    expect(await drawn(ui)).not.toContain('更新に失敗しました')
     await ui.unmount()
     expect(w.ran.filter(x => x.includes('plugin update '))).toEqual(['claude plugin update effortless@effortless-ayumu --scope user'])
   })
@@ -7533,28 +7533,28 @@ describe('updates', () => {
     // The other project's install still uses the folder this chat runs from, so the new files did not go into it.
     const v = { installed: '1.0.0', latest: '1.0.1', root: '/work/a', others: [{ scope: 'project', projectPath: '/work/other', installPath: '<root>', version: '1.0.0' }] }
     world(on, v)
-    expect(await pressUpdate($)).not.toContain('Update failed')
+    expect(await pressUpdate($)).not.toContain('更新に失敗しました')
     // The chat still runs 1.0.0 from its folder; 1.0.1 was installed for it.
     await $.command.run({ command: 'effortless', args: 'settings' } as never)
     const panel = await $.ui.mount({ plugin: 'effortless', surface: 'desktop', ...BAND })
     await pastSetup(panel)
     await panel.press({ key: 'settings-check-update' })
     await settle()
-    expect((await panel.find({ key: 'settings-update' }))?.text ?? '').not.toContain('Update to 1.0.1')
+    expect((await panel.find({ key: 'settings-update' }))?.text ?? '').not.toContain('1.0.1 に更新')
     // The card that says to open a new chat is back after the look, above the prompt once Settings is closed.
     await panel.press({ key: 'settings-close' })
     await settle()
-    expect(await drawn(panel)).toContain('Open a new chat')
+    expect(await drawn(panel)).toContain('新しい会話を開くと使えます')
     await panel.unmount()
     // The answer names the version installed for this chat, and the one it still runs.
     const r = (await $.command.run({ command: 'effortless', args: 'update' } as never)) as { text?: string }
-    expect(r.text).toContain('effortless 1.0.1 is the newest')
-    expect(r.text).toContain('this chat runs 1.0.0: open a new chat')
+    expect(r.text).toContain('effortless 1.0.1 が最新の版です')
+    expect(r.text).toContain('この会話で動いている版は 1.0.0。新しい会話を開くと切り替わります')
   })
 
   test('installed_plugins.json unreadable after the update: the card says which install it updated could not be read', DESK, async ($, on) => {
     const w = world(on, { installed: '1.0.0', latest: '1.0.1', brokenAfterUpdate: true })
-    expect(await pressUpdate($)).toContain('which install it updated could not be read')
+    expect(await pressUpdate($)).toContain('どこに入れた物が更新されたか読み取れませんでした')
     expect(w.ran.filter(r => r.includes('plugin update '))).toEqual(['claude plugin update effortless@effortless-ayumu --scope user'])
   })
 
@@ -7562,14 +7562,14 @@ describe('updates', () => {
     const a = '/h/.claude/plugins/cache/effortless-ayumu/effortless/1.0.0'
     const w = world(on, { installed: '1.0.0', latest: '1.0.1', installedList: JSON.stringify({ plugins: { 'effortless@effortless-ayumu': [{ scope: 'user', installPath: a }, { scope: 'user', installPath: '/h/x' }] } }) })
     const text = await pressUpdate($)
-    expect(text).toContain('could not be told')
+    expect(text).toContain('導入先を特定できない')
     // (The look for updates refreshes the marketplace on its own; the update itself runs no claude command.)
     expect(w.ran.some(r => r.includes('plugin update '))).toBe(false)
   })
 
   test("this project's own install is updated by its scope, run in the project", DESK, async ($, on) => {
     const w = world(on, { installed: '1.0.0', latest: '1.0.1', root: '/work/mine', others: [{ scope: 'project', projectPath: '/work/mine', installPath: '<root>', version: '1.0.0' }] })
-    expect(await pressUpdate($)).not.toContain('Update failed')
+    expect(await pressUpdate($)).not.toContain('更新に失敗しました')
     const at = w.ran.findIndex(r => r.includes('plugin update '))
     expect(w.ran[at]).toBe('claude plugin update effortless@effortless-ayumu --scope project')
     expect(w.cwds[at]).toBe('/work/mine')
@@ -7578,25 +7578,25 @@ describe('updates', () => {
   test('installed_plugins.json with a BOM is read', DESK, async ($, on) => {
     const installPath = '/h/.claude/plugins/cache/effortless-ayumu/effortless/1.0.1'
     world(on, { installed: '1.0.0', latest: '1.0.1', installPath, installedList: '﻿' + JSON.stringify({ plugins: { 'effortless@effortless-ayumu': [{ scope: 'user', installPath }] } }) })
-    expect(await pressUpdate($)).not.toContain('Update failed')
+    expect(await pressUpdate($)).not.toContain('更新に失敗しました')
   })
 
   // Another project's entry at an older version, after or before this chat's: the update of this chat's scope counts.
   for (const othersFirst of [false, true])
     test(`an older install of another project ${othersFirst ? 'before' : 'after'} this one does not fail the update`, DESK, async ($, on) => {
       world(on, { installed: '1.0.0', latest: '1.0.1', othersFirst, others: [{ scope: 'project', projectPath: '/work/other', installPath: '/h/.claude/plugins/cache/effortless-ayumu/effortless/0.9.0', version: '0.9.0' }] })
-      expect(await pressUpdate($)).not.toContain('Update failed')
+      expect(await pressUpdate($)).not.toContain('更新に失敗しました')
     })
 
   for (const othersFirst of [false, true])
     test(`another project already on the new version ${othersFirst ? 'before' : 'after'} this one does not pass an update that installed nothing`, DESK, async ($, on) => {
       world(on, { installed: '1.0.0', latest: '1.0.1', installsTo: '1.0.0', othersFirst, others: [{ scope: 'project', projectPath: '/work/other', installPath: '/h/.claude/plugins/cache/effortless-ayumu/effortless/1.0.1', version: '1.0.1' }] })
-      expect(await pressUpdate($)).toContain('Update failed')
+      expect(await pressUpdate($)).toContain('更新に失敗しました')
     })
 
   test('another scope sharing this version\'s folder does not fail an update of this one', DESK, async ($, on) => {
     world(on, { installed: '1.0.0', latest: '1.0.1', others: [{ scope: 'project', projectPath: '/work/other', installPath: '<root>', version: '1.0.0' }] })
-    expect(await pressUpdate($)).not.toContain('Update failed')
+    expect(await pressUpdate($)).not.toContain('更新に失敗しました')
   })
 
   test('/effortless update finds a version put away with Later, rather than saying it could not tell', DESK, async ($, on) => {
@@ -7607,7 +7607,7 @@ describe('updates', () => {
     await pastSetup(ui)
     await ui.press({ key: 'update-later' })
     const r = (await $.command.run({ command: 'effortless', args: 'update' } as never)) as { text?: string }
-    expect(r.text).toContain('Updating to 1.0.1')
+    expect(r.text).toContain('1.0.1 に更新しています')
     await settle()
     await ui.unmount()
   })
@@ -7615,14 +7615,14 @@ describe('updates', () => {
   test('/effortless update looks again past an Updated card left from earlier', DESK, async ($, on) => {
     const v = { installed: '1.0.0', latest: '1.0.1' }
     world(on, v)
-    expect(await pressUpdate($)).not.toContain('Update failed')
+    expect(await pressUpdate($)).not.toContain('更新に失敗しました')
     v.installed = '1.0.1'
     await start($)
     await settle()
     // The Updated card is still in the store; a newer version lands.
     v.latest = '1.0.2'
     const r = (await $.command.run({ command: 'effortless', args: 'update' } as never)) as { text?: string }
-    expect(r.text).toContain('Updating to 1.0.2')
+    expect(r.text).toContain('1.0.2 に更新しています')
     await settle()
   })
 
@@ -7643,12 +7643,12 @@ describe('updates', () => {
     const v = { installed: '1.0.0', latest: '1.0.1', installsTo: '1.0.2' }
     world(on, v)
     const text = await pressUpdate($)
-    expect(text).not.toContain('Update failed')
+    expect(text).not.toContain('更新に失敗しました')
     v.installed = '1.0.2'
     await start($)
     await settle()
     const ui = await $.ui.mount({ plugin: 'effortless', surface: 'desktop', ...BAND })
-    expect(await drawn(ui)).toContain('Updated to 1.0.2')
+    expect(await drawn(ui)).toContain('1.0.2 に更新しました')
     await ui.unmount()
   })
 
@@ -7659,7 +7659,7 @@ describe('updates', () => {
     await settle()
     const ui = await $.ui.mount({ plugin: 'effortless', surface: 'desktop', ...BAND })
     await pastSetup(ui)
-    expect(await drawn(ui)).toContain('effortless 1.0.1 is out')
+    expect(await drawn(ui)).toContain('effortless 1.0.1 に更新できます')
     // Offline: no way gives a version.
     v.webDown = true
     v.noMarketplaceCopy = true
@@ -7667,7 +7667,7 @@ describe('updates', () => {
     const panel = await $.ui.mount({ plugin: 'effortless', surface: 'desktop', ...BAND })
     await panel.press({ key: 'settings-check-update' })
     await settle()
-    expect((await panel.find({ key: 'settings-update' }))?.text).toContain('Update to 1.0.1')
+    expect((await panel.find({ key: 'settings-update' }))?.text).toContain('1.0.1 に更新')
     await panel.unmount()
     await ui.unmount()
   })
@@ -7690,15 +7690,15 @@ describe('updates', () => {
     w.ran.length = 0
     const r = (await $.command.run({ command: 'effortless', args: 'update' } as never)) as { text?: string }
     await settle()
-    expect(r.text).toContain('Updating to 1.0.1')
+    expect(r.text).toContain('1.0.1 に更新しています')
     expect(w.ran.filter(x => x.includes('plugin update effortless@'))).toHaveLength(1)
   })
 
   test('Check for updates is not Up to date when the installed version is not a version', DESK, async ($, on) => {
     world(on, { installed: 'broken', latest: '1.0.1' })
     const { text } = await checkNow($)
-    expect(text).not.toContain('Up to date')
-    expect(text).toContain('Could not check')
+    expect(text).not.toContain('最新の版です')
+    expect(text).toContain('確認できませんでした')
   })
 
   test('the one button says Compact, opens the compact step, and stays on a narrow bar', DESK, async ($, on) => {
@@ -7727,14 +7727,14 @@ describe('updates', () => {
     await settle()
     const ui = await $.ui.mount({ plugin: 'effortless', surface: 'desktop', ...BAND })
     await pastSetup(ui)
-    expect(await drawn(ui)).toContain('effortless 1.0.1 is out')
-    expect((await ui.find({ key: 'update-go' }))?.text).toContain('Update')
+    expect(await drawn(ui)).toContain('effortless 1.0.1 に更新できます')
+    expect((await ui.find({ key: 'update-go' }))?.text).toContain('更新')
 
     await ui.press({ key: 'update-later' })
-    expect(await drawn(ui)).not.toContain('is out')
+    expect(await drawn(ui)).not.toContain('に更新できます')
     await start($)
     await settle()
-    expect(await drawn(ui)).not.toContain('is out')
+    expect(await drawn(ui)).not.toContain('に更新できます')
 
     // A day later, or a newer version, comes back.
     expect(updateSnoozed({ version: '1.0.1', at: 0 }, '1.0.1', 23 * 3600_000)).toBe(true)
@@ -7760,10 +7760,10 @@ describe('updates', () => {
     // Neither the host's in-use marks nor the large folders the running code never reads: fewer files to copy, and the
     // marks keep naming the folder each chat really uses.
     const skipped = syncPlan(oldDir, `${newDir}\\`)!
-    expect(skipped.slice(skipped.indexOf('/XD'))).toEqual(['/XD', ...['.in_use', 'docs', 'site', 'textless', 'tests'].map(n => `${newDir}\\${n}`)])
+    expect(skipped.slice(skipped.indexOf('/XD'))).toEqual(['/XD', ...['.in_use', 'docs', 'tests'].map(n => `${newDir}\\${n}`)])
     // Written with forward slashes: one kind of separator throughout, or robocopy would not match the left-out folders.
     expect(syncPlan(oldDir, `${newDir.split('\\').join('/')}/`)).toEqual(skipped)
-    expect(syncPlan('/h/.claude/plugins/cache/m/effortless/1.0.0', '/h/.claude/plugins/cache/m/effortless/1.0.1', ['.claude-plugin', '.in_use', 'docs', 'hooks', 'my file.md', 'site', 'tests', 'textless'])).toEqual(['cp', '-R', '/h/.claude/plugins/cache/m/effortless/1.0.1/.claude-plugin', '/h/.claude/plugins/cache/m/effortless/1.0.1/hooks', '/h/.claude/plugins/cache/m/effortless/1.0.1/my file.md', '/h/.claude/plugins/cache/m/effortless/1.0.0'])
+    expect(syncPlan('/h/.claude/plugins/cache/m/effortless/1.0.0', '/h/.claude/plugins/cache/m/effortless/1.0.1', ['.claude-plugin', '.in_use', 'docs', 'hooks', 'my file.md', 'tests'])).toEqual(['cp', '-R', '/h/.claude/plugins/cache/m/effortless/1.0.1/.claude-plugin', '/h/.claude/plugins/cache/m/effortless/1.0.1/hooks', '/h/.claude/plugins/cache/m/effortless/1.0.1/my file.md', '/h/.claude/plugins/cache/m/effortless/1.0.0'])
     // No plugin.json's folder among the names (the list is not the folder's whole content): no command.
     expect(syncPlan('/h/.claude/plugins/cache/m/effortless/1.0.0', '/h/.claude/plugins/cache/m/effortless/1.0.1', ['.in_use'])).toEqual([])
     expect(syncPlan('/h/.claude/plugins/cache/m/effortless/1.0.0', '/h/.claude/plugins/cache/m/effortless/1.0.1', ['hooks', 'README.md'])).toEqual([])
@@ -7795,9 +7795,9 @@ describe('updates', () => {
     await start($)
     await settle()
     const text = await drawn(ui)
-    expect(text).toContain('Updated to 1.0.1')
+    expect(text).toContain('1.0.1 に更新しました')
     expect(text).toContain('github.com/AyumuIshihara/effortless/blob/main/public.json')
-    expect(text).toContain('Star on GitHub')
+    expect(text).toContain('GitHub で開く')
     await ui.press({ key: 'update-share-go' })
     await settle()
     expect(w.copied).toEqual(['https://heycubit.github.io/effortless/'])
@@ -7813,9 +7813,9 @@ describe('updates', () => {
     await pastSetup(ui)
     await ui.press({ key: 'update-go' })
     await settle()
-    expect(await drawn(ui)).toContain('Loads as soon as Claude is idle')
+    expect(await drawn(ui)).toContain('Claude の作業が終わると読み込みます')
     await w.clock.advance(17_000)
-    expect(await drawn(ui)).toContain('Open a new chat to load it')
+    expect(await drawn(ui)).toContain('新しい会話を開くと使えます')
     await ui.unmount()
   })
 
@@ -7826,9 +7826,9 @@ describe('updates', () => {
     const ui = await $.ui.mount({ plugin: 'effortless', surface: 'desktop', ...BAND })
     await pastSetup(ui)
     await ui.press({ key: 'dash-settings' })
-    expect(await drawn(ui)).not.toContain('Star')
+    expect(await drawn(ui)).not.toContain('GitHub で開く')
     await ui.press({ key: 'settings-card-show' })
-    expect(await drawn(ui)).not.toContain('Star')
+    expect(await drawn(ui)).not.toContain('GitHub で開く')
     await ui.unmount()
   })
 
@@ -7875,11 +7875,11 @@ describe('updates', () => {
     await pastSetup(ui)
     await ui.press({ key: 'dash-settings' })
     await ui.press({ key: 'settings-card-show' })
-    expect(await drawn(ui)).toContain('Customize')
+    expect(await drawn(ui)).toContain('表示')
     w.ran.length = 0
     await ui.press({ key: 'settings-uninstall' })
     expect(w.ran).toEqual([])
-    expect(await drawn(ui)).toContain('Press again to uninstall')
+    expect(await drawn(ui)).toContain('もう一度押すとアンインストール')
     await ui.press({ key: 'settings-uninstall' })
     await settle()
     expect(w.ran).toEqual(['claude plugin uninstall effortless@effortless-ayumu --scope user'])
@@ -7913,9 +7913,9 @@ describe('updates', () => {
     const toasts = await pressUninstall($, on, w)
     // The mock answers /reload-plugins and reloads nothing, as another mod's hook would. A real reload takes the timer away.
     expect(w.commands).toContain('/reload-plugins')
-    expect(toasts.join('\n')).toContain('effortless is uninstalled. Thanks')
+    expect(toasts.join('\n')).toContain('effortless をアンインストールしました。')
     await w.clock.advance(6_000)
-    expect(toasts.join('\n')).toContain('still runs in this chat')
+    expect(toasts.join('\n')).toContain('この会話ではまだ動いています')
   })
 
   test('Uninstall whose reload is refused, with a draft in the box: the draft stays and the chat is said to go on', DESK, async ($, on) => {
@@ -7929,7 +7929,7 @@ describe('updates', () => {
     const toasts = await pressUninstall($, on, w)
     await w.clock.advance(6_000)
     expect(filled).toEqual([])
-    expect(toasts.join('\n')).toContain('still runs in this chat')
+    expect(toasts.join('\n')).toContain('この会話ではまだ動いています')
   })
 
   test("Uninstall of this project's local install names its scope and runs in the project", DESK, async ($, on) => {
@@ -7955,7 +7955,7 @@ describe('updates', () => {
       const w = world(on, { installed: '1.0.1', latest: '1.0.1', installedList: JSON.stringify({ plugins: { 'effortless@effortless-ayumu': list } }) })
       const toasts = await pressUninstall($, on, w)
       expect(w.ran.some(r => r.includes('plugin uninstall'))).toBe(false)
-      expect(toasts.join('\n')).toContain('did not uninstall')
+      expect(toasts.join('\n')).toContain('アンインストールしていません')
       expect(w.commands).not.toContain('/reload-plugins')
     })
 
@@ -7968,9 +7968,9 @@ describe('updates', () => {
     await ui.press({ key: 'update-go' })
     await settle()
     const text = await drawn(ui)
-    expect(text).toContain('Update failed')
+    expect(text).toContain('更新に失敗しました')
     expect(text).toContain('network down')
-    expect((await ui.find({ key: 'update-go' }))?.text).toContain('Try again')
+    expect((await ui.find({ key: 'update-go' }))?.text).toContain('再試行')
     await ui.unmount()
   })
 
@@ -8008,7 +8008,7 @@ describe('updates', () => {
     await ui.press({ key: 'update-go' })
     await settle()
     expect(w.ran.filter(r => r.includes('plugin update effortless@'))).toEqual(['C:/Users/friend/.local/bin/claude.exe plugin update effortless@effortless-ayumu --scope user'])
-    expect(await drawn(ui)).toContain('Updated to 1.0.1')
+    expect(await drawn(ui)).toContain('1.0.1 に更新しました')
     await ui.unmount()
   })
 
@@ -8022,7 +8022,7 @@ describe('updates', () => {
     await ui.press({ key: 'update-go' })
     await settle()
     const text = await drawn(ui)
-    expect(text).toContain('Update failed')
+    expect(text).toContain('更新に失敗しました')
     expect(text).toContain('install.ps1')
     expect(text).not.toContain('ENOENT')
     // The line can be cut off on a narrow card: Copy install command hands it over whole.

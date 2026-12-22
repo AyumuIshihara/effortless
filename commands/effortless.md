@@ -1,5 +1,5 @@
 ---
-description: effortless settings and tools. /effortless settings, handoff, setup, bench, auto, stats, update.
+description: effortless の設定・引き継ぎ・統計など（settings, handoff, setup, bench, auto, stats, update）
 argument-hint: settings | debug | handoff [full|go|off] | setup | bench | auto | stats | update
 ---
 

@@ -207,12 +207,12 @@ type SettingsCard = 'effort' | 'judge' | 'handoff' | 'show'
 const settingsCard = atom({ plugin: 'effortless', key: 'settingsCard' } as const, null)
 /** The settings panel's parts: a card each on the overview, and what the part is for, said once it is open. */
 const CARDS: readonly { id: SettingsCard; title: string; about: string }[] = [
-  { id: 'effort', title: 'Effort', about: 'How hard Claude thinks. The slider tips close calls; Min and Max are hard limits.' },
-  { id: 'handoff', title: 'Handoff & alerts', about: 'The full handoff skill, when to suggest compacting and which model writes it, and which alerts show.' },
-  { id: 'show', title: 'Customize', about: 'How effortless looks and which parts it shows. Uninstall removes it.' },
-  { id: 'judge', title: 'Judge', about: 'Haiku judges prompts and handoffs. Add Jev for quicker effort calls. Test checks it answers.' },
+  { id: 'effort', title: 'エフォート', about: 'Claude が考える深さです。つまみは判定の確信が低いときの寄せ方、下限と上限は自動で選ぶ範囲です。' },
+  { id: 'handoff', title: '引き継ぎと通知', about: '詳細な引き継ぎを作るスキル、圧縮をすすめる時機と要約するモデル、表示する通知を選びます。' },
+  { id: 'show', title: '表示', about: '見た目と、表示する項目を選びます。' },
+  { id: 'judge', title: '判定', about: 'Haiku がエフォートと引き継ぎの時機を判定します。Jev を追加すると、エフォートの判定が速くなります。' },
 ]
-const BIAS_WORDS = ['Cheapest', 'Cheaper', 'Balanced', 'Smarter', 'Smartest'] as const
+const BIAS_WORDS = ['節約（強）', '節約', '標準', '品質', '品質（強）'] as const
 // The settings panel's judge test: running, or what it found. Null before a test and once the panel closes.
 const judgeTest = atom({ plugin: 'effortless', key: 'judgeTest' } as const, null)
 // Counts the tests started and the panel closings: a test writes its result only while nothing came after it, so a
@@ -575,7 +575,7 @@ export function parseJevKey(text: string): string | undefined {
  * Jev's answer as a verdict. Below even odds on the effort it is unsure, and an unsure call keeps the
  * current effort: that is what a "go" between two steps of work should do.
  */
-const UNSURE = 'unsure, keeping'
+const UNSURE = '確信が低いため前の水準のまま'
 export function parseJevAnswer(text: string, current: Pick | null): { model: ModelKey; effort: Effort; why: string; sure?: number } | undefined {
   let json: Record<string, unknown>
   try {
@@ -592,7 +592,7 @@ export function parseJevAnswer(text: string, current: Pick | null): { model: Mod
   const sure = answers?.effort?.confidence ?? answers?.effort?.probabilities?.[effort]
   if (current && typeof sure === 'number' && sure < 0.5) return { model, effort: current.effort, why: UNSURE, sure }
   if (typeof sure !== 'number') return { model, effort, why: '' }
-  return { model, effort, why: `${Math.round(sure * 100)}% sure`, sure }
+  return { model, effort, why: `確信度 ${Math.round(sure * 100)}%`, sure }
 }
 
 let askJevFile: EnvAsk | undefined
@@ -623,13 +623,13 @@ type Judged = { verdict?: Pick; tokens: number; ms?: number; model?: string }
 
 /** Why a judge the person picked could not answer, in words: what a status code means for them. */
 export function judgeFailure(name: string, status: number | 'timeout', body?: string, secret?: string): string {
-  if (status === 'timeout') return `${name} did not answer in time`
+  if (status === 'timeout') return `${name} が時間内に応答しませんでした`
   const said = failureMessage(body, secret)
   const why = said ? `: ${said}` : ''
-  if (status === 401 || status === 403) return `${name} rejected the key (${status})${why}`
-  if (status === 402) return `${name} is out of credits (${status})${why}`
-  if (status === 429) return `${name} is rate limited (${status})${why}`
-  return `${name} failed (${status})${why}`
+  if (status === 401 || status === 403) return `${name} がキーを受け付けませんでした (${status})${why}`
+  if (status === 402) return `${name} の残高がありません (${status})${why}`
+  if (status === 429) return `${name} の利用回数の上限に達しました (${status})${why}`
+  return `${name} がエラーを返しました (${status})${why}`
 }
 /**
  * The server's own words in a JSON error body ({"detail": "…"}, {"detail": {"message": "…"}} or
@@ -687,7 +687,7 @@ function warnJudge($: EngineInterface, reason: string) {
   void update($, judgeDown, () => reason).then(() => $.ui.invalidate('ui.render'))
   if (warned.has(failureKind(reason))) return
   warned.add(failureKind(reason))
-  $.ui.toast(`effortless: ${reason}. Haiku judges for now.`)
+  $.ui.toast(`effortless: ${reason}。当面は Haiku が判定します。`)
 }
 
 /** Which judge the person picked in the plugin's settings, and what it needs. */
@@ -902,23 +902,22 @@ async function askJev($: EngineInterface, key: string, prompt: string, current: 
     }
   } catch (error) {
     // Jev down or slow: fall through to Haiku, and say so.
-    warn(error === JEV_TIMED_OUT ? judgeFailure('Jev', 'timeout') : 'Jev could not be reached')
+    warn(error === JEV_TIMED_OUT ? judgeFailure('Jev', 'timeout') : 'Jev に接続できませんでした')
   }
   return undefined
 }
 
-const seconds = (ms: number) => `${(ms / 1000).toFixed(1)} s`
+const seconds = (ms: number) => `${(ms / 1000).toFixed(1)} 秒`
 
 /**
  * The Test line for an answer from Jev: how long it took and which model answered. An answer slower than the judge
- * waits is a failure, since the real judge would have given up on it: "Jev answered in 4.2 s (jev-1.14.0), over the 3 s limit".
+ * waits is a failure, since the real judge would have given up on it.
  */
 export function jevTested(said: string, j: { ms?: number; model?: string }): { ok: boolean; text: string } {
   const ms = j.ms ?? 0
-  const model = j.model ? ` (${j.model})` : ''
-  // Rounded up, so an answer just past the limit never reads "3.0 s ... over the 3 s limit".
-  if (ms > JEV_TIMEOUT_MS) return { ok: false, text: `Jev answered in ${seconds(Math.ceil(ms / 100) * 100)}${model}, over the ${JEV_TIMEOUT_MS / 1000} s limit` }
-  return { ok: true, text: `${said} in ${seconds(ms)}${model}` }
+  // Rounded up, so an answer just past the limit never reads as within it.
+  if (ms > JEV_TIMEOUT_MS) return { ok: false, text: `Jev の応答に ${seconds(Math.ceil(ms / 100) * 100)}かかりました${j.model ? `（${j.model}）` : ''}。判定で待つのは ${JEV_TIMEOUT_MS / 1000} 秒までです` }
+  return { ok: true, text: `${said}（${seconds(ms)}${j.model ? `、${j.model}` : ''}）` }
 }
 
 /** The prompt a judge test sends: small and plain, so any working judge answers it. */
@@ -928,13 +927,13 @@ const JUDGE_TEST_PROMPT = 'rename one variable in a single file'
  * whether it answered, with what and how fast, or why not. Never falls back to Haiku: the point is the judge itself. */
 async function testJudge($: EngineInterface, judgeKind: string, draftKey: string): Promise<{ ok: boolean; text: string }> {
   const start = await $.clock.now()
-  const took = async () => `${(((await $.clock.now()) - start) / 1000).toFixed(1)} s`
+  const took = async () => `${(((await $.clock.now()) - start) / 1000).toFixed(1)} 秒`
   const said = (name: string, j: Judged | undefined) =>
-    j?.verdict?.why === UNSURE ? `${name} answered, unsure on the sample` : `${name} answered: ${j?.verdict?.effort}`
+    j?.verdict?.why === UNSURE ? `${name} が応答しました（見本の判定には確信なし）` : `${name} が応答しました: ${j?.verdict?.effort}`
   try {
     if (judgeKind === 'jev' || judgeKind === 'auto') {
       const key = parseJevKey(draftKey) ?? (draftKey.trim() || undefined) ?? (await jevKey($).catch(() => undefined)) ?? (await typesafeKeyAnywhere($).catch(() => undefined))
-      if (!key && judgeKind === 'jev') return { ok: false, text: 'No TypeSafe key found' }
+      if (!key && judgeKind === 'jev') return { ok: false, text: 'TypeSafe のキーが見つかりません' }
       if (key) {
         // Waits longer than the judge does, so a slow Jev shows how slow it is and a dead one still says so.
         // The key the judge itself would send: only an answer to that one may clear the judge-down band.
@@ -946,14 +945,14 @@ async function testJudge($: EngineInterface, judgeKind: string, draftKey: string
           const result = jevTested(said('Jev', j), j)
           // Answered, but the judge sends another key (this one is pasted and not saved, or another one wins): the band
           // stays, and the line says why. Not said where the judge has no key yet, as when Jev is being added.
-          return result.ok && judgeKey !== undefined && !isJudgeKey ? { ok: true, text: `${result.text} · not the key the judge uses` } : result
+          return result.ok && judgeKey !== undefined && !isJudgeKey ? { ok: true, text: `${result.text} · 判定で使うキーとは別のキーです` } : result
         }
-        const reason = tested.reason ?? 'Jev gave no usable answer'
-        return { ok: false, text: reason === judgeFailure('Jev', 'timeout') ? `${reason} (waited ${seconds(JEV_TEST_TIMEOUT_MS)})` : reason }
+        const reason = tested.reason ?? 'Jev の答えを読み取れませんでした'
+        return { ok: false, text: reason === judgeFailure('Jev', 'timeout') ? `${reason}（${seconds(JEV_TEST_TIMEOUT_MS)}待機）` : reason }
       }
     }
     const h = await askHaiku($, JUDGE_TEST_PROMPT, null, '')
-    return h.verdict ? { ok: true, text: `${said('Haiku', h)} in ${await took()}` } : { ok: false, text: 'Haiku gave no answer' }
+    return h.verdict ? { ok: true, text: `${said('Haiku', h)}（${await took()}）` } : { ok: false, text: 'Haiku が応答しませんでした' }
   } catch (error) {
     return { ok: false, text: String(error).slice(0, 80) }
   }
@@ -1072,7 +1071,7 @@ export function benchReport(cases: BenchCase[], answers: BenchAnswer[]): string 
     const s = [...xs].sort((a, b) => a - b)
     return s.length ? s[Math.floor(s.length / 2)] : 0
   }
-  const lines = ['| Judge | Right | Too low | Too high | No answer | Median ms |', '| --- | --- | --- | --- | --- | --- |']
+  const lines = ['| 判定 | 正解 | 低すぎ | 高すぎ | 答えなし | 中央値 (ms) |', '| --- | --- | --- | --- | --- | --- |']
   for (const j of judges) {
     const mine = answers.filter(a => a.judge === j)
     const g = mine.map(a => benchGrade(byId.get(a.id)!, a.effort))
@@ -1082,10 +1081,10 @@ export function benchReport(cases: BenchCase[], answers: BenchAnswer[]): string 
   }
   // The held-out cases were never tuned against: the honest score. The rest shaped the judge prompts.
   const sets = [
-    ['tuned on', cases.filter(c => !c.holdout)],
-    ['held out', cases.filter(c => c.holdout)],
+    ['調整に使った分', cases.filter(c => !c.holdout)],
+    ['調整に使っていない分', cases.filter(c => c.holdout)],
   ] as const
-  lines.push('', `| Set (cases) | ${judges.join(' | ')} |`, `| --- | ${judges.map(() => '---').join(' | ')} |`)
+  lines.push('', `| 区分（件数） | ${judges.join(' | ')} |`, `| --- | ${judges.map(() => '---').join(' | ')} |`)
   for (const [name, set] of sets) {
     if (!set.length) continue
     const ids = set.map(c => c.id)
@@ -1095,7 +1094,7 @@ export function benchReport(cases: BenchCase[], answers: BenchAnswer[]): string 
     })
     lines.push(`| ${name} (${set.length}) | ${cells.join(' | ')} |`)
   }
-  lines.push('', `| Kind (cases) | ${judges.join(' | ')} |`, `| --- | ${judges.map(() => '---').join(' | ')} |`)
+  lines.push('', `| 種類（件数） | ${judges.join(' | ')} |`, `| --- | ${judges.map(() => '---').join(' | ')} |`)
   for (const k of kinds) {
     const ids = cases.filter(c => c.kind === k).map(c => c.id)
     const cells = judges.map(j => {
@@ -1106,7 +1105,7 @@ export function benchReport(cases: BenchCase[], answers: BenchAnswer[]): string 
   }
   // Does "unsure" predict a miss? The Smarter lean and the cheaper-model guard both act on it, so it is measured here.
   const judged = judges.filter(j => !j.startsWith('always'))
-  const sureLines = ['', '| Judge | Sure when right | Sure when wrong | Misses under 65% sure | Misses under 85% sure | Answers under 65% | Answers under 85% |', '| --- | --- | --- | --- | --- | --- | --- |']
+  const sureLines = ['', '| 判定 | 正解時の確信度 | 不正解時の確信度 | 確信度 65% 未満の不正解 | 確信度 85% 未満の不正解 | 確信度 65% 未満の答え | 確信度 85% 未満の答え |', '| --- | --- | --- | --- | --- | --- | --- |']
   for (const j of judged) {
     const mine = answers.filter(a => a.judge === j && a.effort && typeof a.sure === 'number')
     if (!mine.length) continue
@@ -1114,9 +1113,9 @@ export function benchReport(cases: BenchCase[], answers: BenchAnswer[]): string 
     const right = mine.filter(a => benchGrade(byId.get(a.id)!, a.effort) === 'hit')
     const avg = (xs: BenchAnswer[]) => (xs.length ? `${Math.round((xs.reduce((t, a) => t + a.sure!, 0) / xs.length) * 100)}%` : '-')
     const under = (xs: BenchAnswer[], t: number) => xs.filter(a => a.sure! < t).length
-    sureLines.push(`| ${j} (${mine.length} with a score) | ${avg(right)} | ${avg(wrong)} | ${under(wrong, 0.65)} of ${wrong.length} | ${under(wrong, 0.85)} of ${wrong.length} | ${under(mine, 0.65)} | ${under(mine, 0.85)} |`)
+    sureLines.push(`| ${j}（確信度あり ${mine.length} 件） | ${avg(right)} | ${avg(wrong)} | ${wrong.length} 件中 ${under(wrong, 0.65)} 件 | ${wrong.length} 件中 ${under(wrong, 0.85)} 件 | ${under(mine, 0.65)} | ${under(mine, 0.85)} |`)
   }
-  const pickLines = ['', '| Judge | Haiku | Sonnet | Opus | Other |', '| --- | --- | --- | --- | --- |']
+  const pickLines = ['', '| 判定 | Haiku | Sonnet | Opus | その他 |', '| --- | --- | --- | --- | --- |']
   for (const j of judged) {
     const mine = answers.filter(a => a.judge === j && a.model)
     if (!mine.length) continue
@@ -1128,13 +1127,13 @@ export function benchReport(cases: BenchCase[], answers: BenchAnswer[]): string 
   const via = judged.flatMap(j => {
     const mine = answers.filter(a => a.judge === j && a.ms > 0)
     const other = mine.filter(a => a.by && a.by !== j).length
-    return other ? [`- ${j}: ${other} of ${mine.length} answers came from ${[...new Set(mine.filter(a => a.by && a.by !== j).map(a => a.by))].join('/')}`] : []
+    return other ? [`- ${j}: ${mine.length} 件中 ${other} 件は次の判定の答え: ${[...new Set(mine.filter(a => a.by && a.by !== j).map(a => a.by))].join('/')}`] : []
   })
-  if (via.length) lines.push('', 'Fallbacks:', ...via)
+  if (via.length) lines.push('', '代わりの判定:', ...via)
   const misses = answers
     .filter(a => !a.judge.startsWith('always') && benchGrade(byId.get(a.id)!, a.effort) !== 'hit')
-    .map(a => `- ${a.judge}${a.by && a.by !== a.judge ? ` (via ${a.by})` : ''} ${a.id}: said ${a.effort ?? 'nothing'}${a.why ? ` (${a.why})` : ''}, wanted ${byId.get(a.id)!.ok.join('/')}: "${byId.get(a.id)!.message.slice(0, 60)}"`)
-  return [...lines, '', 'Misses:', ...(misses.length ? misses : ['- none'])].join('\n')
+    .map(a => `- ${a.judge}${a.by && a.by !== a.judge ? `（${a.by} が代行）` : ''} ${a.id}: 答え ${a.effort ?? 'なし'}${a.why ? `（${a.why}）` : ''}、正解 ${byId.get(a.id)!.ok.join('/')}: "${byId.get(a.id)!.message.slice(0, 60)}"`)
+  return [...lines, '', '不正解:', ...(misses.length ? misses : ['- なし'])].join('\n')
 }
 
 /** Runs every case through each available judge, a few at a time, and returns the answers. */
@@ -1271,7 +1270,7 @@ async function typeCommand($: EngineInterface, text: string): Promise<boolean> {
     if (filled.isFilled) lastTyped = text
     if (filled.isFilled && !toldAboutEnter) {
       toldAboutEnter = true
-      $.ui.toast(`Press Enter to send ${text} so the app's own control follows`)
+      $.ui.toast(`Enter で ${text} を送ると、アプリ側の表示も揃います`)
     }
     return filled.isFilled
   } catch {
@@ -1283,7 +1282,7 @@ async function typeCommand($: EngineInterface, text: string): Promise<boolean> {
  * it ran. */
 function commandSaid(result: { text?: string } | undefined, command: string): string {
   const line = (result?.text ?? '').trim().split('\n')[0]?.trim() ?? ''
-  return line === '' ? `nothing shows that ${command} ran` : line.slice(0, 120)
+  return line === '' ? `${command} が実行されたことを確認できません` : line.slice(0, 120)
 }
 
 /**
@@ -1385,7 +1384,7 @@ async function toggleSave($: EngineInterface): Promise<string> {
   const heat = await read($, hot)
   const until = heat?.resetsAt ? new Date(heat.resetsAt).getTime() : (await $.clock.now()) + 5 * 3600_000
   await update($, saveUntil, () => (saving ? null : until))
-  return saving ? 'save mode off' : 'save mode on, Auto stays at medium or below until the limit resets'
+  return saving ? '節約モードを終了しました' : '節約モードを開始しました。上限がリセットされるまで、自動で選ぶ水準を medium 以下にします'
 }
 
 /** Below this a cold cache costs too little to warn about: the next message rereads the chat at full price once. A chat
@@ -1419,14 +1418,14 @@ export function cacheColor(minutesLeft: number): string | undefined {
 
 /** The footer's words for the time left: "58m", "<1m", or "Cold". */
 export function cacheLabel(minutesLeft: number): string {
-  if (minutesLeft <= 0) return '❄ Cold'
-  if (minutesLeft === 1) return '<1m'
-  return `${minutesLeft - 1}m`
+  if (minutesLeft <= 0) return '❄ 期限切れ'
+  if (minutesLeft === 1) return '1分未満'
+  return `${minutesLeft - 1}分`
 }
 
 /** The dashboard's countdown to the second: "58:41", or "Cold" once it ran out. */
 export function cacheClock(msLeft: number): string {
-  if (msLeft <= 0) return '❄ Cold'
+  if (msLeft <= 0) return '❄ 期限切れ'
   const s = Math.ceil(msLeft / 1000)
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
 }
@@ -1442,11 +1441,11 @@ export function cacheClockSvg(msLeft: number, color: string): string {
   const frames: string[] = []
   for (let j = 0; j < CLOCK_FRAMES && start - j > 0; j++) {
     const left = start - j
-    const label = `cache ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`
+    const label = `キャッシュ ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`
     frames.push(`<text x="0" y="12.5" style="animation-delay:${j}s">${label}</text>`)
   }
-  frames.push(`<text x="0" y="12.5" style="animation-delay:${frames.length}s;animation-duration:100000s">❄ Cold</text>`)
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="84" height="17" viewBox="0 0 84 17"><style>text{font-size:13px;fill:${color};opacity:0;animation:f 1s step-end 1}@keyframes f{0%{opacity:1}100%{opacity:0}}</style>${frames.join('')}</svg>`
+  frames.push(`<text x="0" y="12.5" style="animation-delay:${frames.length}s;animation-duration:100000s">❄ 期限切れ</text>`)
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="108" height="17" viewBox="0 0 108 17"><style>text{font-size:13px;fill:${color};opacity:0;animation:f 1s step-end 1}@keyframes f{0%{opacity:1}100%{opacity:0}}</style>${frames.join('')}</svg>`
 }
 
 let cacheTtl: keyof typeof CACHE_TTL = '1h'
@@ -1542,7 +1541,7 @@ export function resetLabel(iso: string | null, now: number): string {
   if (!iso) return ''
   const at = new Date(iso)
   const hm = `${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`
-  return at.getTime() - now < 20 * 3600_000 ? hm : `${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][at.getDay()]} ${hm}`
+  return at.getTime() - now < 20 * 3600_000 ? hm : `${['日', '月', '火', '水', '木', '金', '土'][at.getDay()]} ${hm}`
 }
 
 /**
@@ -1578,8 +1577,8 @@ export function helperCapped(effort: Effort, modelId: string, cfg: { ceiling: Ef
  * where the slider, Min or this model's Max moved the judge's level, else the judge's own words. */
 export function judgedWhy(verdict: { effort: Effort; why: string }, leaned: Effort, saving: boolean, modelId: string, cfg: { floor: Effort; ceiling: Effort; fableCeiling: Effort | 'same' } = config): string {
   const atModel = modelCapped(leaned, modelId, cfg)
-  if (capped(atModel, saving) !== atModel) return 'save mode'
-  return leaned !== verdict.effort || atModel !== leaned ? 'your settings' : verdict.why
+  if (capped(atModel, saving) !== atModel) return '節約モード'
+  return leaned !== verdict.effort || atModel !== leaned ? '設定の範囲に調整' : verdict.why
 }
 
 /** The highest Max any model has: what a helper is judged within before its model is known. */
@@ -1883,7 +1882,7 @@ async function compactCold($: EngineInterface, note = '') {
   // A compact under a subagent at work would take the chat it reports to from under it (the note bar's Go comes here
   // too, and a subagent may have begun since the bar opened).
   if ((await checkAgentsLive($)) > 0) {
-    $.ui.toast('effortless: a subagent is still at work. Compact once it is done.')
+    $.ui.toast('effortless: サブエージェントが作業中です。終わってから圧縮してください。')
     return
   }
   await update($, compactAsk, () => false)
@@ -1916,7 +1915,7 @@ async function compactCold($: EngineInterface, note = '') {
   } catch (error) {
     const why = error instanceof Error ? error.message : String(error)
     void proof($, `compact failed: ${why}`)
-    $.ui.toast(`effortless: compact failed: ${toastWhy(why)}`)
+    $.ui.toast(`effortless: 圧縮できませんでした: ${toastWhy(why)}`)
   } finally {
     compactAskedIn = ''
     await update($, isCompacting, () => false)
@@ -2108,7 +2107,7 @@ async function startHandoff($: EngineInterface, full = false, after: HandoffAfte
   // A chat whose id cannot be read could never be cleared for it: said now, before anything is written.
   if (!chat) {
     resetHandoff()
-    $.ui.toast('effortless: handoff not started: the chat could not be told apart from another, so it could not be cleared')
+    $.ui.toast('effortless: 引き継ぎを始められませんでした。どの会話かを確認できず、消去できないためです')
     return false
   }
   handoffChat = chat
@@ -2136,17 +2135,17 @@ async function lastHandoffChoice($: EngineInterface): Promise<HandoffChoice> {
 }
 
 // From its last look on, the handoff goes on: /clear queued with the engine cannot be taken back, nor a copy made.
-const CLEARING_SAID = 'The handoff is going on now (the chat is cleared once Claude is idle and no dialog is open, or the handoff is copied), so it can no longer be called off.'
+const CLEARING_SAID = '引き継ぎを実行中のため、取り消せません。Claude の作業が終わり、ダイアログが閉じた時点で会話を消去します（コピーを選んだときはコピーします）。'
 
 /** Calls off a handoff not being cleared yet: waiting, being written, or written. A turn of its own still running
  * answers on, and its answer is not taken. `kept`: where what was written went (keptWhere). */
-async function callOffHandoff($: EngineInterface, why = 'called off', kept?: string): Promise<boolean> {
+async function callOffHandoff($: EngineInterface, why = '取り消しました', kept?: string): Promise<boolean> {
   if (handoffPhase === 'idle' || handoffPhase === 'clearing') return false
   resetHandoff()
   await update($, handoffStage, () => null)
   await update($, handoffCard, () => null)
-  if (kept) $.ui.toast(`effortless: ${kept} (${why})`, WHERE_TOAST)
-  else $.ui.toast(`effortless: handoff ${why}`)
+  if (kept) $.ui.toast(`effortless: ${kept}（${why}）`, WHERE_TOAST)
+  else $.ui.toast(`effortless: 引き継ぎを${why}`)
   $.ui.invalidate('ui.render')
   return true
 }
@@ -2187,7 +2186,7 @@ function goPillSvg(): string {
 async function openCompact($: EngineInterface, e: { surface: string }) {
   // A compact under a subagent at work would take the chat it reports to from under it.
   if ((await checkAgentsLive($)) > 0) {
-    $.ui.toast('effortless: a subagent is still at work. Compact once it is done.')
+    $.ui.toast('effortless: サブエージェントが作業中です。終わってから圧縮してください。')
     return
   }
   if (e.surface === 'terminal') return compactCold($)
@@ -2205,7 +2204,7 @@ async function goHandoff($: EngineInterface, choice: HandoffChoice) {
   await $.store.set('handoffChoice', choice).catch(() => undefined)
   await closeHandoffBar($)
   if (handoffPhase !== 'idle') {
-    $.ui.toast(handoffPhase === 'clearing' ? `effortless: ${CLEARING_SAID}` : 'effortless: a handoff is already under way. Press Handoff again, or run /effortless handoff off, to call it off first.')
+    $.ui.toast(handoffPhase === 'clearing' ? `effortless: ${CLEARING_SAID}` : 'effortless: 別の引き継ぎが進行中です。先に取り消すには、「引き継ぎ」をもう一度押すか /effortless handoff off を実行してください。')
     return
   }
   await startHandoff($, choice.kind === 'full', choice.after)
@@ -2214,30 +2213,30 @@ async function goHandoff($: EngineInterface, choice: HandoffChoice) {
 /** What the handoff does, by the choice: who writes it, then what follows. */
 export function handoffWhat(choice: HandoffChoice, skill: string): { by: string; then: string } {
   // Full is written as a turn, whose answer the person checks before anything follows.
-  const by = choice.kind === 'full' ? (skill ? `/${skill}, slower, you check it` : 'Checks git and saves HANDOFF.md, slower, you check it') : 'Done in seconds'
+  const by = choice.kind === 'full' ? (skill ? `/${skill} で作成。時間がかかり、内容の確認が必要` : 'git の状態を確認して HANDOFF.md に保存。時間がかかり、内容の確認が必要') : '数秒で作成'
   const then =
     choice.after === 'copy'
-      ? 'Copied, chat stays.'
+      ? 'コピーして、会話は残します。'
       : choice.after === 'confirm'
-          ? 'Clears chat, then waits.'
-          : 'Clears chat, carries on.'
+          ? '会話を消去して、指示を待ちます。'
+          : '会話を消去して、続きから進めます。'
   return { by, then }
 }
 
 /** What a handoff fork came to, in a few words for /effortless debug: its reason when it wrote nothing. */
 export function forkOutcome(result: unknown, ms: number): string {
-  const took = `${(ms / 1000).toFixed(1)}s`
-  if (result instanceof Error) return `threw: ${result.message.slice(0, 120)} (${took})`
+  const took = `${(ms / 1000).toFixed(1)} 秒`
+  if (result instanceof Error) return `例外: ${result.message.slice(0, 120)}（${took}）`
   const r = result as ModelForkResult | undefined
-  if (!r || typeof r !== 'object' || !('isAnswered' in r)) return `threw: ${String(result).slice(0, 120)} (${took})`
+  if (!r || typeof r !== 'object' || !('isAnswered' in r)) return `例外: ${String(result).slice(0, 120)}（${took}）`
   if (r.isAnswered) {
     const u = r.usage
     const input = u.input_tokens + u.cache_read_input_tokens + u.cache_creation_input_tokens
     const cached = input ? Math.round((u.cache_read_input_tokens / input) * 100) : 0
-    return r.text.trim() ? `answered, ${u.output_tokens} out, ${cached}% cached (${took})` : `answered with blank text (${took})`
+    return r.text.trim() ? `応答あり、出力 ${u.output_tokens} トークン、キャッシュ ${cached}%（${took}）` : `応答が空（${took}）`
   }
-  if (r.reason === 'api-error') return `api-error ${r.status ?? 'no response'} ${r.error} (${took})`
-  return `${r.reason} (${took})`
+  if (r.reason === 'api-error') return `API エラー ${r.status ?? '応答なし'} ${r.error}（${took}）`
+  return `${r.reason}（${took}）`
 }
 
 /** Sends the handoff's own turn (the built-in prompt, or the person's skill) and waits for its answer: the first main
@@ -2251,7 +2250,7 @@ async function sendHandoffTurn($: EngineInterface, gen: number, text: string | u
   else {
     const sent = await $.prompt.submit({ text })
     if (gen === handoffGen && 'drop' in sent && sent.drop !== undefined) {
-      await callOffHandoff($, `called off: its prompt was refused (${String(sent.drop).slice(0, 80)})`)
+      await callOffHandoff($, `取り消しました: 作成の指示を送れませんでした（${String(sent.drop).slice(0, 80)}）`)
       return
     }
   }
@@ -2270,7 +2269,7 @@ async function checkHandoffTurnBegan($: EngineInterface) {
     return
   }
   if (handoffPhase === 'turn' && handoffTurnId === undefined && handoffSentAt !== undefined && now - handoffSentAt >= HANDOFF_TURN_WAIT_MS)
-    await callOffHandoff($, 'called off: no turn began for it, so nothing was written or cleared')
+    await callOffHandoff($, '取り消しました: 作成が始まらなかったため、何も書かず、消去もしていません')
 }
 
 /** Whether something began since `moves` was read: a turn, a message sent, or (for a handoff that clears) a subagent. */
@@ -2287,8 +2286,8 @@ async function writeHandoff($: EngineInterface, gen: number) {
   const moves = handoffAuto !== undefined ? handoffAutoMoves : chatMoves
   const calledOff =
     handoffAuto !== undefined
-      ? 'called off: something began while the auto handoff was written'
-      : 'called off: something began while it was written, so nothing was cleared. Press Handoff to write it afresh'
+      ? '取り消しました: 自動の引き継ぎの作成中に別の作業が始まりました'
+      : '取り消しました: 作成中に別の作業が始まったため、会話は消去していません。作り直すには「引き継ぎ」を押してください'
   try {
     if (handoffFull) {
       await sendHandoffTurn($, gen, handoffSkillUsed ? undefined : HANDOFF_FULL_PROMPT)
@@ -2304,13 +2303,13 @@ async function writeHandoff($: EngineInterface, gen: number) {
       const messages = await $.session.messages().catch(() => null)
       const got = messages?.length
         ? await haikuHandoff($, messages).catch((error: unknown) => ({ fail: String(error).slice(0, 80) }))
-        : { fail: messages ? 'the chat is empty' : 'the chat could not be read' }
+        : { fail: messages ? '会話が空です' : '会話を読み取れませんでした' }
       if ('text' in got) text = got.text
       else haikuFail = got.fail
       // Called off, or to be called off below since something began, while Haiku wrote: no fork is paid for.
       const moved = gen === handoffGen && text === undefined && handoffThen !== 'copy' && (await chatMoved($, moves))
-      const did = gen !== handoffGen || moved ? 'called off while Haiku wrote it' : haikuFail === undefined ? 'written by Haiku' : `Haiku failed (${haikuFail}), ${handoffAuto !== undefined ? 'auto handoff called off' : 'forked'}`
-      await $.store.set('lastFork', { at: Date.now(), outcome: `cold cache: ${did}` }).catch(() => undefined)
+      const did = gen !== handoffGen || moved ? 'Haiku の作成中に取り消し' : haikuFail === undefined ? 'Haiku が作成' : `Haiku が失敗（${haikuFail}）、${handoffAuto !== undefined ? '自動の引き継ぎを取り消し' : '会話のモデルで作成'}`
+      await $.store.set('lastFork', { at: Date.now(), outcome: `キャッシュ切れ: ${did}` }).catch(() => undefined)
       if (gen !== handoffGen) return
       if (moved) {
         await callOffHandoff($, calledOff)
@@ -2319,7 +2318,7 @@ async function writeHandoff($: EngineInterface, gen: number) {
     }
     let outcome = ''
     // An auto handoff no one asked for does not pay for a fork over a cold cache: Haiku alone, or nothing.
-    if (text === undefined && cold && handoffAuto !== undefined) outcome = `cold cache: Haiku failed, ${haikuFail}`
+    if (text === undefined && cold && handoffAuto !== undefined) outcome = `キャッシュ切れで、Haiku も失敗: ${haikuFail}`
     else if (text === undefined) {
       // The built-in handoff is written by a fork: the same model over this chat as it stands, its start read from the
       // prompt cache, no tools and no turn in the chat. Much quicker than a turn that may go exploring first.
@@ -2327,7 +2326,7 @@ async function writeHandoff($: EngineInterface, gen: number) {
       const forked = await $.model.fork({ prompt: HANDOFF_PROMPT }).catch((error: unknown) => error)
       outcome = forkOutcome(forked, Date.now() - startedAt)
       // Kept in the store: before a chat's first message the mod's session may start afresh, and its variables with it.
-      await $.store.set('lastFork', { at: Date.now(), outcome: haikuFail === undefined ? outcome : `cold cache: Haiku failed (${haikuFail}), forked: ${outcome}` }).catch(() => undefined)
+      await $.store.set('lastFork', { at: Date.now(), outcome: haikuFail === undefined ? outcome : `キャッシュ切れ: Haiku が失敗（${haikuFail}）、会話のモデルで作成: ${outcome}` }).catch(() => undefined)
       const answered = forked as ModelForkResult
       if (answered?.isAnswered && answered.text.trim()) text = answered.text
     }
@@ -2339,7 +2338,7 @@ async function writeHandoff($: EngineInterface, gen: number) {
         // and the clipboard may hold what the person copied.
         const kept = text !== undefined && handoffAuto === undefined ? keptWhere(await copyHandoff($, handoffMessage(text, handoffThen))) : undefined
         if (gen !== handoffGen) return
-        await callOffHandoff($, kept ? 'something began while it was written, so nothing was cleared' : calledOff, kept)
+        await callOffHandoff($, kept ? '作成中に別の作業が始まったため、会話は消去していません' : calledOff, kept)
       }
       return
     }
@@ -2351,7 +2350,7 @@ async function writeHandoff($: EngineInterface, gen: number) {
       const here = await sameChat($)
       if (gen !== handoffGen) return
       if (!here) {
-        await callOffHandoff($, 'called off: the chat changed while the auto handoff was written')
+        await callOffHandoff($, '取り消しました: 自動の引き継ぎの作成中に会話が切り替わりました')
         return
       }
       // A message sent while the chat's id was read: the handoff no longer covers all of the work.
@@ -2376,7 +2375,7 @@ async function writeHandoff($: EngineInterface, gen: number) {
     }
     // An auto handoff never becomes a turn: it would run in the chat while the person is away.
     if (handoffAuto !== undefined) {
-      await callOffHandoff($, `called off: no handoff was written${outcome ? ` (${outcome})` : ''}`)
+      await callOffHandoff($, `取り消しました: 引き継ぎを作成できませんでした${outcome ? `（${outcome}）` : ''}`)
       return
     }
     // A dialog opened while the fork ran: a prompt sent now would be held back behind it and could run in the chat picked
@@ -2387,14 +2386,14 @@ async function writeHandoff($: EngineInterface, gen: number) {
     }
     if (gen !== handoffGen) return
     // Nothing to fork (no reply yet) or the fork failed: write it as a turn, as before, and say why.
-    if (!outcome.startsWith('nothing-to-fork')) $.ui.toast(`effortless: the fork wrote no handoff (${outcome}); writing it as a turn`)
+    if (!outcome.startsWith('nothing-to-fork')) $.ui.toast(`effortless: 引き継ぎを裏で作成できませんでした（${outcome}）。会話の中で作成します`)
     await sendHandoffTurn($, gen, HANDOFF_PROMPT)
   } catch (error) {
     if (gen !== handoffGen) return
     resetHandoff()
     await update($, handoffStage, () => null)
     await update($, handoffCard, () => null)
-    $.ui.toast(`effortless: handoff failed: ${toastWhy(error instanceof Error ? error.message : String(error))}`)
+    $.ui.toast(`effortless: 引き継ぎに失敗しました: ${toastWhy(error instanceof Error ? error.message : String(error))}`)
   }
 }
 
@@ -2419,19 +2418,19 @@ async function dialogOpen($: EngineInterface): Promise<boolean> {
  * list is held back and would run in the chat picked there), and, if it clears the chat, for the subagents at work, so
  * they have a chat to report to. */
 async function handoffMustWait($: EngineInterface): Promise<boolean> {
-  const callOff = 'Press Handoff again, or run /effortless handoff off, to call it off.'
+  const callOff = '取り消すには、「引き継ぎ」をもう一度押すか /effortless handoff off を実行してください。'
   // A turn running, or a message sent whose turn has not begun yet.
   if (turnRunsOrWaits()) {
     if (handoffWaitSaid !== 'turn') {
       handoffWaitSaid = 'turn'
-      $.ui.toast(`effortless: the handoff waits for the answer to end. ${callOff}`)
+      $.ui.toast(`effortless: 応答が終わってから引き継ぎます。${callOff}`)
     }
     return true
   }
   if (await dialogOpen($)) {
     if (handoffWaitSaid !== 'dialog') {
       handoffWaitSaid = 'dialog'
-      $.ui.toast(`effortless: the handoff waits for the open dialog to be closed. ${callOff}`)
+      $.ui.toast(`effortless: 開いているダイアログが閉じてから引き継ぎます。${callOff}`)
     }
     return true
   }
@@ -2440,7 +2439,7 @@ async function handoffMustWait($: EngineInterface): Promise<boolean> {
   if (live === 0) return false
   if (handoffWaitSaid !== 'agents') {
     handoffWaitSaid = 'agents'
-    $.ui.toast(`effortless: the handoff waits for ${live} subagent${live === 1 ? '' : 's'} to finish. ${callOff}`)
+    $.ui.toast(`effortless: サブエージェント ${live} 件が終わってから引き継ぎます。${callOff}`)
   }
   return true
 }
@@ -2456,7 +2455,7 @@ async function setAsideInAnotherChat($: EngineInterface) {
     const gen = handoffGen
     const now = await $.session.id().catch(() => '')
     if (gen === handoffGen && handoffPhase === 'ready' && handoffGoAsked !== gen && now !== '' && now !== handoffChat)
-      await callOffHandoff($, 'set aside: another chat is open, so nothing was cleared')
+      await callOffHandoff($, '取りやめました: 別の会話が開いているため、会話は消去していません')
   } finally {
     readyChatChecking = false
   }
@@ -2480,7 +2479,7 @@ export async function finishHandoff($: EngineInterface) {
       const held = live > 0 || agentsUnread || turnRunsOrWaits() || chatMoves !== handoffAutoMoves || !(await sameChat($)) || (await barsOpen($)) || (await dialogOpen($)) || (await boxHolds($))
       if (gen !== handoffGen) return
       if (held) {
-        await callOffHandoff($, 'called off: something began after the auto handoff was shown')
+        await callOffHandoff($, '取り消しました: 自動の引き継ぎの表示後に別の作業が始まりました')
         return
       }
     }
@@ -2491,7 +2490,7 @@ export async function finishHandoff($: EngineInterface) {
     const here = await sameChat($)
     if (gen !== handoffGen || handoffPhase !== 'queued' || turnRunsOrWaits()) return
     if (!here) {
-      await callOffHandoff($, 'called off: this is not the chat it was asked in, so nothing was written or cleared')
+      await callOffHandoff($, '取り消しました: 引き継ぎを指示した会話ではないため、何も書かず、消去もしていません')
       return
     }
     handoffWaitSaid = ''
@@ -2509,7 +2508,7 @@ async function goOnHandoff($: EngineInterface) {
   handoffGoAsked = undefined
   try {
     if (turnRunsOrWaits()) {
-      $.ui.toast('effortless: Claude is answering, so the handoff did not go on. Press it again once the answer has ended.')
+      $.ui.toast('effortless: Claude が応答中のため、引き継ぎを進めませんでした。応答が終わってからもう一度押してください。')
       return
     }
     const moves = chatMoves
@@ -2517,7 +2516,7 @@ async function goOnHandoff($: EngineInterface) {
       const live = await checkAgentsLive($)
       if (gen !== handoffGen || handoffPhase !== 'ready') return
       if (live > 0) {
-        $.ui.toast(`effortless: ${live} subagent${live === 1 ? ' is' : 's are'} still at work, so the handoff did not go on. Press it again once ${live === 1 ? 'it is' : 'they are'} done.`)
+        $.ui.toast(`effortless: サブエージェント ${live} 件が作業中のため、引き継ぎを進めませんでした。終わってからもう一度押してください。`)
         return
       }
     }
@@ -2635,7 +2634,7 @@ async function callOffAutoHandoff($: EngineInterface): Promise<boolean> {
   if (begun) {
     await update($, handoffStage, () => null)
     await update($, handoffCard, () => null)
-    $.ui.toast('effortless: auto handoff called off, so nothing was cleared')
+    $.ui.toast('effortless: 自動の引き継ぎを取り消しました。会話は消去していません')
   }
   $.ui.invalidate('ui.render')
   return held !== undefined
@@ -2725,11 +2724,11 @@ export async function checkAutoHandoff($: EngineInterface) {
  * the timer does the rest within the second. Says what came of the press. */
 function goReadyHandoff($: EngineInterface): string {
   if (handoffPhase === 'clearing') return CLEARING_SAID
-  if (handoffPhase !== 'ready') return 'No written handoff is waiting.'
-  if (turnRunsOrWaits()) return 'Claude is still answering. Press it again once the answer has ended.'
+  if (handoffPhase !== 'ready') return '待機中の引き継ぎはありません。'
+  if (turnRunsOrWaits()) return 'Claude が応答中です。応答が終わってからもう一度押してください。'
   handoffGoAsked = handoffGen
   $.ui.invalidate('ui.render')
-  return handoffThen === 'copy' ? 'Copying the handoff.' : 'Clearing the chat and sending the handoff.'
+  return handoffThen === 'copy' ? '引き継ぎをコピーします。' : '会話を消去して、引き継ぎを送ります。'
 }
 
 /** A handoff that did not go where it was meant to: added to the prompt box (after any draft there), else copied. Says
@@ -2738,11 +2737,11 @@ function goReadyHandoff($: EngineInterface): string {
 async function keepHandoff($: EngineInterface, message: string, why: string, isUnsure = false) {
   const filled = await $.prompt.fill({ text: message, mode: 'append' }).catch(() => ({ isFilled: false }))
   if (filled.isFilled) {
-    $.ui.toast(`effortless: handoff put in the prompt box. ${isUnsure ? 'Press Enter only if this chat is empty, else cut it' : 'Press Enter to go on'} (${toastWhy(why)})`, WHERE_TOAST)
+    $.ui.toast(`effortless: 引き継ぎを入力欄に入れました。${isUnsure ? 'この会話が空のときだけ Enter を押し、空でなければ切り取ってください' : 'Enter で続きから進めます'}（${toastWhy(why)}）`, WHERE_TOAST)
     return
   }
   const copied = await $.ui.copy({ text: message }).catch(() => ({ isCopied: false as const }))
-  $.ui.toast(copied.isCopied ? `effortless: handoff copied. Paste it to go on (${toastWhy(why)})` : `effortless: handoff lost: neither the prompt box nor the clipboard took it (${toastWhy(why)})`, WHERE_TOAST)
+  $.ui.toast(copied.isCopied ? `effortless: 引き継ぎをコピーしました。貼り付けて続けてください（${toastWhy(why)}）` : `effortless: 引き継ぎを残せませんでした。入力欄にもクリップボードにも入りませんでした（${toastWhy(why)}）`, WHERE_TOAST)
 }
 
 // A toast that says where a handoff went is the only word of it: up longer than the app's 4 seconds.
@@ -2768,9 +2767,9 @@ async function copyHandoff($: EngineInterface, message: string): Promise<'copied
 /** Where a handoff whose chat stays went (copyHandoff), as the start of a toast. */
 function keptWhere(kept: 'copied' | 'box' | 'lost'): string {
   return {
-    copied: 'handoff copied, not sent. Paste it into a new chat',
-    box: 'handoff not sent. Cut it from the prompt box into a new chat',
-    lost: 'handoff lost: neither the clipboard nor the prompt box took it',
+    copied: '引き継ぎは送らずにコピーしました。新しい会話に貼り付けてください',
+    box: '引き継ぎは送らずに入力欄に入れました。切り取って新しい会話に貼り付けてください',
+    lost: '引き継ぎを残せませんでした。クリップボードにも入力欄にも入りませんでした',
   }[kept]
 }
 
@@ -2811,20 +2810,20 @@ async function clearForHandoff($: EngineInterface, moves: number): Promise<{ why
       const isMissing = error instanceof TypeError
       // Not queued under an open dialog, where it would wait and then clear the chat picked there.
       if ((isMissing || (await isRemote())) && !(await dialogOpen($))) return asCommand()
-      why = isMissing ? 'a dialog stayed open' : error instanceof Error ? error.message : String(error)
+      why = isMissing ? 'ダイアログが開いたままでした' : error instanceof Error ? error.message : String(error)
     }
     // Any other refusal is not waited out, but for one more try: the dialog may have been closed right after it.
     const isOpen = await dialogOpen($)
     refusedIdle = isOpen ? 0 : refusedIdle + 1
     if (handoffClearHeard || waited >= HANDOFF_CLEAR_WAIT_MS || refusedIdle > 1) return { why, isRefused: true }
-    if (isOpen && tries === 0 && !handoffChatLeft) $.ui.toast('effortless: the handoff is written. The chat is cleared once the open dialog is closed.')
+    if (isOpen && tries === 0 && !handoffChatLeft) $.ui.toast('effortless: 引き継ぎを作成しました。開いているダイアログが閉じたら会話を消去します。')
     await $.clock.sleep(1000)
     // Nothing was cleared, so whatever chat this is now is not the handoff's to go into.
     if (!(await sameChat($)) || handoffChatLeft) {
       handoffChatLeft = true
       return { why, isRefused: true }
     }
-    if (chatMoves !== moves || turnRunsOrWaits()) return { why: 'something began before it', isRefused: true }
+    if (chatMoves !== moves || turnRunsOrWaits()) return { why: '先に別の作業が始まりました', isRefused: true }
     // By the clock: a computer that slept meanwhile has kept the person waiting too long for a clear.
     waited = (await clock()) - startedAt
     if (waited > HANDOFF_CLEAR_WAIT_MS) return { why, isRefused: true }
@@ -2852,7 +2851,7 @@ async function deliverHandoff($: EngineInterface, gen: number, moves: number) {
       const kept = await copyHandoff($, message)
       // Under the reply already there, so the next reply takes it away.
       await setHandoffCard($, 'copied', handoffFull, true).catch(() => undefined)
-      $.ui.toast(kept === 'copied' ? 'effortless: handoff copied. Paste it into a new chat.' : `effortless: ${keptWhere(kept)}`, WHERE_TOAST)
+      $.ui.toast(kept === 'copied' ? 'effortless: 引き継ぎをコピーしました。新しい会話に貼り付けてください。' : `effortless: ${keptWhere(kept)}`, WHERE_TOAST)
       return
     }
     await update($, handoffStage, () => 'clearing')
@@ -2862,7 +2861,7 @@ async function deliverHandoff($: EngineInterface, gen: number, moves: number) {
       if (gen === handoffGen) {
         // Written already (a turn's, read by the person, or a fork's): kept on the clipboard rather than thrown away.
         const kept = keptWhere(await copyHandoff($, message))
-        $.ui.toast(`effortless: ${kept} (nothing was cleared: ${here ? 'something began just before it' : 'this is not the chat it was written in'})`, WHERE_TOAST)
+        $.ui.toast(`effortless: ${kept}（${here ? '直前に別の作業が始まったため' : '引き継ぎを作成した会話ではないため'}、会話は消去していません）`, WHERE_TOAST)
       }
       await update($, handoffCard, () => null)
       return
@@ -2874,16 +2873,16 @@ async function deliverHandoff($: EngineInterface, gen: number, moves: number) {
     const nowIn = await $.session.id().catch(() => '')
     const notSent = async (why: string) => {
       await update($, handoffCard, () => null).catch(() => undefined)
-      $.ui.toast(`effortless: ${keptWhere(await copyHandoff($, message))} (${toastWhy(why)})`, WHERE_TOAST)
+      $.ui.toast(`effortless: ${keptWhere(await copyHandoff($, message))}（${toastWhy(why)}）`, WHERE_TOAST)
     }
     // The person opened another chat before the clear (or right after it): nothing is sent into that one.
     const left = () =>
-      notSent(nowIn === '' ? 'this may no longer be the chat it was written in' : `another chat was opened first${handoffOtherCleared ? ' and then cleared; /resume opens it again' : ''}`)
+      notSent(nowIn === '' ? '引き継ぎを作成した会話か確認できません' : `先に別の会話が開かれました${handoffOtherCleared ? '。その会話は消去されましたが、/resume で開き直せます' : ''}`)
     if (handoffChatLeft || (isRefused && !handoffClearHeard && nowIn !== handoffChat)) return await left()
     // Not cleared: refused (a Stop, a host's limit, a hook's veto), or answered by another mod's hook without running. The
     // handoff is then not sent, and goes in this chat's prompt box, where Enter would send it into the old chat, only
     // where the clipboard refuses it.
-    if (!handoffClearHeard && nowIn === handoffChat) return await notSent(`the chat was not cleared: ${toastWhy(ran ?? '/clear returned, but this is still the same chat')}`)
+    if (!handoffClearHeard && nowIn === handoffChat) return await notSent(`会話を消去できませんでした: ${toastWhy(ran ?? '/clear の後も同じ会話のままです')}`)
     // It may be cleared: from here on the handoff is kept where it can be.
     cleared = true
     // Another id (or none read) with no end heard: this may be a chat the person opened, so it is not sent into.
@@ -2895,28 +2894,28 @@ async function deliverHandoff($: EngineInterface, gen: number, moves: number) {
     const hadTurn = turnsBegun !== turnsSeen || turnsEnded !== endsSeen
     if (hadTurn || isUnsure) {
       await update($, handoffCard, () => null).catch(() => undefined)
-      await keepHandoff($, message, hadTurn ? 'a turn ran before the chat was cleared and the handoff does not cover it' : 'whether the chat was cleared could not be told', isUnsure)
+      await keepHandoff($, message, hadTurn ? '会話の消去の前に別の応答があり、引き継ぎに含まれていません' : '会話が消去されたか確認できません', isUnsure)
       return
     }
     // Under the first reply of the cleared chat, gone with the one after it. Its failure must not lose the handoff.
     await setHandoffCard($, 'done', handoffFull).catch(() => undefined)
     // A prompt sent under a dialog opened since (the /resume list) would be held back and run in the chat picked there.
     const isUnderDialog = await dialogOpen($)
-    if (handoffChatLeft) return await notSent('the chat was cleared, and another was then opened')
-    if (isUnderDialog) return await notSent('the chat was cleared, and a dialog was then opened')
+    if (handoffChatLeft) return await notSent('会話の消去の後に別の会話が開かれました')
+    if (isUnderDialog) return await notSent('会話の消去の後にダイアログが開かれました')
     const entered = await $.prompt.submit({ text: message }).catch((error: unknown) => ({ drop: error instanceof Error ? error.message : String(error) }))
     if ('drop' in entered && entered.drop !== undefined) {
       // The chat is cleared already: the handoff must not be lost.
       await update($, handoffCard, () => null).catch(() => undefined)
-      await keepHandoff($, message, `the handoff did not go in (${String(entered.drop).slice(0, 80)})`)
+      await keepHandoff($, message, `引き継ぎを送れませんでした（${String(entered.drop).slice(0, 80)}）`)
     }
   } catch (error) {
     await update($, handoffCard, () => null).catch(() => undefined)
-    const said = `handoff failed: ${toastWhy(error instanceof Error ? error.message : String(error))}`
+    const said = `引き継ぎに失敗しました: ${toastWhy(error instanceof Error ? error.message : String(error))}`
     // Past the clear (or its attempt) the chat may be gone: the handoff is kept where it can be.
     if (cleared) await keepHandoff($, message, said, isUnsure)
     // Before it, the chat stays: copied, as wherever nothing was cleared.
-    else $.ui.toast(`effortless: ${keptWhere(await copyHandoff($, message))} (${toastWhy(said)})`, WHERE_TOAST)
+    else $.ui.toast(`effortless: ${keptWhere(await copyHandoff($, message))}（${toastWhy(said)}）`, WHERE_TOAST)
   } finally {
     if (gen === handoffGen) {
       resetHandoff()
@@ -3108,7 +3107,7 @@ async function saveSetting($: EngineInterface, field: keyof typeof SETTING_FIELD
     .set({ key: `effortless.${name}`, value })
     .catch((error: unknown) => ({ deny: error instanceof Error ? error.message : String(error) }))
   if (!deny) pluginOptions = { ...pluginOptions, [name]: value }
-  if (deny && !stored) $.ui.toast(`effortless: could not save ${field}: ${String(deny).slice(0, 120)}`)
+  if (deny && !stored) $.ui.toast(`effortless: 設定（${field}）を保存できませんでした: ${String(deny).slice(0, 120)}`)
   const raw: Record<string, unknown> = {
     judge: config.judge,
     effortBias: String(config.bias),
@@ -3187,7 +3186,7 @@ function savedCardTree($: EngineInterface, e: RenderInput<'AbovePrompt'>) {
   return (
     <Box key="saved" flexDirection="row" alignItems="center" gap={1} paddingX={1} backgroundColor={DASH_BG} borderStyle="round" borderColor={DASH_EDGE}>
       <Text color={ACCENT}>✓</Text>
-      <Text bold>Settings saved</Text>
+      <Text bold>設定を保存しました</Text>
     </Box>
   )
 }
@@ -3233,7 +3232,7 @@ async function saveJevKey($: EngineInterface, key: string, setJudge = true) {
   if (!clean) return
   const home = (await envUserProfile($)) ?? (await envHome($))
   if (!home) {
-    $.ui.toast('effortless: no home folder found to save the key in.')
+    $.ui.toast('effortless: ホームフォルダが見つからず、キーを保存できませんでした。')
     return
   }
   const path = `${home}/.config/jev/.env`
@@ -3241,7 +3240,7 @@ async function saveJevKey($: EngineInterface, key: string, setJudge = true) {
   try {
     await $.fs.write(path, withJevKey(typeof before === 'string' ? before : '', clean))
   } catch (error) {
-    $.ui.toast(`effortless: could not save the key: ${(error instanceof Error ? error.message : String(error)).slice(0, 120)}`)
+    $.ui.toast(`effortless: キーを保存できませんでした: ${(error instanceof Error ? error.message : String(error)).slice(0, 120)}`)
     return
   }
   await $.store.set('keyFromFile', true)
@@ -3251,14 +3250,14 @@ async function saveJevKey($: EngineInterface, key: string, setJudge = true) {
   // TYPESAFE_API_KEY comes before the file: then the judge goes on with that key, and its failure band stays.
   const env = await envJevKey($).catch(() => undefined)
   if (env && env !== clean) {
-    $.ui.toast('effortless: key saved, but the judge uses TYPESAFE_API_KEY while it is set.')
+    $.ui.toast('effortless: キーを保存しました。ただし、環境変数 TYPESAFE_API_KEY がある間は、そちらを判定に使います。')
     $.ui.invalidate('ui.render')
     return
   }
   await update($, judgeDown, () => null)
   warned.clear()
   jevFailedInRow = 0
-  $.ui.toast('effortless: key saved. Jev judges from the next message.')
+  $.ui.toast('effortless: キーを保存しました。次のメッセージから Jev が判定します。')
   $.ui.invalidate('ui.render')
 }
 
@@ -3281,11 +3280,11 @@ export type SetupStep = 'pick' | 'jev' | 'lean' | 'handoff' | 'look' | 'done'
 
 /** The lean's five stops, cheaper to smarter: a name, and what it does to the judge's pick (see tipped). */
 export const LEAN_STOPS = [
-  ['Cheapest', 'more picks go lower'],
-  ['Cheaper', 'unsure picks go lower'],
-  ['Balanced', 'the judge decides'],
-  ['Smarter', 'unsure picks go higher'],
-  ['Smartest', 'more picks go higher'],
+  ['節約（強）', '低めを選ぶ場面を増やす'],
+  ['節約', '確信が低いときは低めを選ぶ'],
+  ['標準', '判定のとおりに選ぶ'],
+  ['品質', '確信が低いときは高めを選ぶ'],
+  ['品質（強）', '高めを選ぶ場面を増やす'],
 ] as const
 
 /** The guide's step after this one: the judge (with its key or URL), the lean, the handoff, then done. */
@@ -3423,11 +3422,11 @@ async function pickJudge($: EngineInterface, choice: 'haiku' | 'jev') {
   await update($, setupDraft, d => ({ ...d, judge: choice === 'haiku' ? 'auto' : choice }))
   await markSetupDone($)
   if (choice === 'haiku') {
-    $.ui.toast('effortless: Haiku 5.5 judges, no key needed. Add a Jev key later for faster answers.')
+    $.ui.toast('effortless: Haiku 5.5 が判定します。キーは要りません。Jev のキーは後から設定で追加できます。')
     return goSetup($, 'lean')
   }
   if (choice === 'jev' && (await findTypesafeKey($))) {
-    $.ui.toast('effortless: Jev judges with the TypeSafe key it found.')
+    $.ui.toast('effortless: 見つかった TypeSafe のキーを使い、Jev が判定します。')
     return goSetup($, 'lean')
   }
   await goSetup($, choice)
@@ -3451,27 +3450,27 @@ export function savedText(raw: Spent): string {
   const t = asSpent(raw)
   const judged = t.judge.jev + t.judge.haiku
   const helperRuns = EFFORTS.reduce((n, e) => n + (t.helpers.runs[e] ?? 0), 0)
-  if (t.prompts === 0 && judged === 0 && helperRuns === 0) return 'nothing measured yet'
+  if (t.prompts === 0 && judged === 0 && helperRuns === 0) return 'まだ計測した物がありません'
   const input = t.input * WEIGHT.input
   const write = t.write * WEIGHT.write
   const cached = t.read * WEIGHT.read
   const out = t.out * WEIGHT.out
   const total = input + write + cached + out
   const lines = [
-    `${t.prompts} prompts, ${t.requests} requests, cost about ${tokens(Math.round(total))} tokens weighted by price` +
-      (total > 0 ? ` (cache reads ${share(cached, total)}, cache writes ${share(write, total)}, output ${share(out, total)})` : ''),
+    `メッセージ ${t.prompts} 件、リクエスト ${t.requests} 件、費用は価格で重み付けして約 ${tokens(Math.round(total))} トークン` +
+      (total > 0 ? `（キャッシュの読み取り ${share(cached, total)}、書き込み ${share(write, total)}、出力 ${share(out, total)}）` : ''),
   ]
   const per = EFFORTS.filter(e => t.byEffort[e]?.prompts).map(e => {
     const b = t.byEffort[e]!
-    return `${EFFORT_LABELS[e]} ${b.prompts}, average ${tokens(Math.round(b.cost / b.prompts))}`
+    return `${EFFORT_LABELS[e]} ${b.prompts} 件、平均 ${tokens(Math.round(b.cost / b.prompts))}`
   })
-  if (per.length) lines.push(`Per prompt: ${per.join('; ')}`)
+  if (per.length) lines.push(`メッセージごと: ${per.join(' / ')}`)
   if (helperRuns) {
     const per = EFFORTS.filter(e => t.helpers.runs[e]).map(e => `${EFFORT_LABELS[e]} ${t.helpers.runs[e]}`)
-    lines.push(`Helpers: ${helperRuns} subagent${helperRuns === 1 ? '' : 's'} (${per.join(', ')}), ${t.helpers.requests} requests, cost about ${tokens(Math.round(t.helpers.cost))} tokens`)
+    lines.push(`サブエージェント: ${helperRuns} 件（${per.join('、')}）、リクエスト ${t.helpers.requests} 件、費用は約 ${tokens(Math.round(t.helpers.cost))} トークン`)
   }
   if (judged) {
-    lines.push(`Judge: Jev ${t.judge.jev}, Haiku ${t.judge.haiku}, average ${Math.round(t.judge.ms / judged)} ms, ${tokens(t.judge.tokens)} tokens in all`)
+    lines.push(`判定: Jev ${t.judge.jev} 件、Haiku ${t.judge.haiku} 件、平均 ${Math.round(t.judge.ms / judged)} ms、計 ${tokens(t.judge.tokens)} トークン`)
   }
   return lines.join('\n')
 }
@@ -3485,7 +3484,7 @@ async function pickEffort($: EngineInterface, level: Effort) {
   await Promise.all([
     update($, isAuto, () => false),
     $.store.set('isAuto', false),
-    choose($, { model: inUse, effort: level, why: 'your pick', by: 'manual' }),
+    choose($, { model: inUse, effort: level, why: 'ボタンで選択', by: 'manual' }),
   ])
   const t2 = Date.now()
   await typeCommand($, `/effort ${level}`)
@@ -3596,7 +3595,7 @@ export function heldToModel(current: Pick | null, switchedNow: { from: Effort; t
   // Each end as it went out: Auto's held to the model's Max, yours (or a level you named) as it is.
   const out = (effort: Effort, auto: boolean) => (auto ? modelCapped(effort, id, cfg) : effort)
   const effort = current && out(current.effort, isAutoPick(current))
-  const shown = !current || effort === current.effort ? current : { ...current, effort: effort!, why: 'your settings' }
+  const shown = !current || effort === current.effort ? current : { ...current, effort: effort!, why: '設定の範囲に調整' }
   const moved = switchedNow && { from: out(switchedNow.from, switchedNow.fromAuto ?? true), to: out(switchedNow.to, switchedNow.toAuto ?? true) }
   return { current: shown, switchedNow: moved && moved.from !== moved.to ? moved : null }
 }
@@ -3615,23 +3614,23 @@ type Snap = Awaited<ReturnType<typeof snap>>
 /** The hover cards' text: what Auto did and why, and what the cache countdown means with the context it guards. */
 function hoverTips(v: Snap): { effort: string; cache: string } {
   const effortTip = !v.auto
-    ? 'Auto is off: the effort stays as you set it. The power button turns Auto on.'
+    ? '自動はオフです。エフォートは手動で選んだ水準のままです。電源のボタンで自動をオンにします。'
     : v.pausedNow
-      ? 'Auto waits on this model: an effort change may rewrite its prompt cache.'
+      ? 'このモデルでは自動を一時停止しています。エフォートを変えると、プロンプトキャッシュを書き直すことがあるためです。'
       : !effortOf(v, v.modelNow ?? 'sonnet')
-        ? 'This model runs without an effort level, so Auto has nothing to set.'
+        ? 'このモデルではエフォートを変えません。'
       : [
-          v.current ? `Auto picked ${EFFORT_LABELS[v.current.effort]}${v.current.by !== 'manual' ? ` (${v.current.by})` : ''}` : 'Auto picks the effort for each message',
-          v.current?.why ? `Why: ${v.current.why}` : '',
-          `Lean: ${['much cheaper', 'cheaper', 'as the judge says', 'smarter', 'much smarter'][config.bias + 2]} · range ${config.floor} to ${EFFORTS[Math.max(EFFORTS.indexOf(config.floor), EFFORTS.indexOf(ceilingFor(v.modelNow ?? undefined)))]}`,
+          v.current ? `自動で ${EFFORT_LABELS[v.current.effort]} を選択${v.current.by === 'haiku' ? '（Haiku）' : v.current.by === 'jev' ? '（Jev）' : ''}` : 'メッセージごとにエフォートを自動で選びます',
+          v.current?.why ? `理由: ${v.current.why}` : '',
+          `傾向: ${BIAS_WORDS[config.bias + 2]} · 範囲: ${config.floor}〜${EFFORTS[Math.max(EFFORTS.indexOf(config.floor), EFFORTS.indexOf(ceilingFor(v.modelNow ?? undefined)))]}`,
         ]
           .filter(Boolean)
           .join(' · ')
-  const ctx = lastContext && lastContext.window ? ` · Context ${Math.round(lastContext.percent)}% · ${kTokens(lastContext.tokens)}/${kTokens(lastContext.window)}` : ''
+  const ctx = lastContext && lastContext.window ? ` · コンテキスト ${Math.round(lastContext.percent)}% · ${kTokens(lastContext.tokens)}/${kTokens(lastContext.window)}` : ''
   const cacheTip =
     v.cacheNow === 0
-      ? `Prompt cache cold: the next message reads the whole chat again at full price. Compact first to save.${ctx}`
-      : `Prompt cache warm for ${cacheLabel(v.cacheNow ?? 0)} more: the next message reads the chat from cache, cheap and fast.${ctx}`
+      ? `キャッシュの期限切れ: 次のメッセージで会話全体を通常の料金で読み直します。先に圧縮すると節約できます。${ctx}`
+      : `キャッシュの残り ${cacheLabel(v.cacheNow ?? 0)}: この間のメッセージは、会話をキャッシュから安く速く読みます。${ctx}`
   return { effort: effortTip, cache: cacheTip }
 }
 
@@ -3953,15 +3952,15 @@ export function dashboardLines(d: {
   reason: string
   last: { cost: number; ms: number } | null
 }): { head: string; what: string; rest: string; detail: string } {
-  const level = d.effort ? EFFORT_LABELS[d.effort] : 'Auto'
+  const level = d.effort ? EFFORT_LABELS[d.effort] : '自動'
   // Auto on or off is the button's to say (and the terminal's effort row's), not the text's.
-  const what = d.judging ? 'Deciding…' : !d.auto ? 'Off' : d.paused ? `${level} · Auto paused` : level
+  const what = d.judging ? '判定中…' : !d.auto ? 'オフ' : d.paused ? `${level} · 自動は一時停止中` : level
   const head = [
     `✦ ${what}`,
-    d.cacheNow === null ? null : `cache ${cacheLabel(d.cacheNow)}`,
-    d.contextPercent === null ? null : `${Math.round(d.contextPercent)}% context`,
+    d.cacheNow === null ? null : `キャッシュ ${cacheLabel(d.cacheNow)}`,
+    d.contextPercent === null ? null : `コンテキスト ${Math.round(d.contextPercent)}%`,
   ]
-  const last = d.last ? `last reply ≈${tokens(Math.round(d.last.cost))} tokens · ${Math.max(1, Math.round(d.last.ms / 1000))}s` : null
+  const last = d.last ? `前回の応答 約 ${tokens(Math.round(d.last.cost))} トークン · ${Math.max(1, Math.round(d.last.ms / 1000))} 秒` : null
   const shown = head.filter(Boolean) as string[]
   return {
     head: shown.join(' · '),
@@ -4002,7 +4001,7 @@ async function effortFlash($: EngineInterface, what: string, judging: boolean, e
   }
   if (!judging) {
     // Auto switched off or on is not a new verdict: the switch says it, so the word changes without the flash.
-    if (flashWord !== null && flashWord !== what) flashAt = what === 'Off' || flashWord === 'Off' ? null : now
+    if (flashWord !== null && flashWord !== what) flashAt = what === 'オフ' || flashWord === 'オフ' ? null : now
     flashWord = what
   }
   const since = flashAt === null ? null : now - flashAt
@@ -4055,13 +4054,13 @@ function uninstallButton($: EngineInterface, els: ReturnType<EngineInterface['ui
     const refusal = !own
       ? noOwnEntry('uninstall')
       : own.scope === 'managed'
-        ? 'it was installed by your administrator (managed), so it cannot be uninstalled here.'
+        ? '管理者が入れた物（managed）のため、ここでは外せません。'
         : own.scope === 'project'
-          ? `it is installed for this project in the project's shared settings, so others may use it: uninstall it in a terminal in ${String(own.projectPath)} with claude plugin uninstall --scope project.`
+          ? `このプロジェクトの共有の設定に入っており、ほかの人も使っている可能性があります。外すときは、ターミナルの ${String(own.projectPath)} で claude plugin uninstall --scope project を実行してください。`
           : undefined
     if (refusal) {
       uninstalling = false
-      $.ui.toast(`effortless: did not uninstall: ${refusal}`)
+      $.ui.toast(`effortless: アンインストールしていません: ${refusal}`)
       $.ui.invalidate('ui.render')
       return
     }
@@ -4070,17 +4069,17 @@ function uninstallButton($: EngineInterface, els: ReturnType<EngineInterface['ui
     uninstalling = false
     if (r.exitCode !== 0) {
       const why = (r.stderr || r.stdout).trim().split('\n').pop() ?? ''
-      $.ui.toast(`effortless: uninstall failed: ${noClaudeHint(why, await homeDir($)) ?? why}`)
+      $.ui.toast(`effortless: アンインストールに失敗しました: ${noClaudeHint(why, await homeDir($)) ?? why}`)
       $.ui.invalidate('ui.render')
       return
     }
-    $.ui.toast('effortless is uninstalled. Thanks for trying it.')
+    $.ui.toast('effortless をアンインストールしました。')
     const reloaded = await $.command.run({ command: 'reload-plugins', args: RELOAD_ARGS } as never).then(() => true, () => false)
     // A reload that ran takes this code away and its timers with it (seen on 2.1.354). Still here some seconds later, it
     // did not run (the app has none in this session, another mod's hook answered it), or another install is loaded.
     if (reloaded || !(await typeCommand($, `/reload-plugins ${RELOAD_ARGS}`))) uninstalledTicks = UNINSTALL_GONE_TICKS
   }
-  const label = uninstalling ? 'Uninstalling…' : armed ? 'Press again to uninstall' : 'Uninstall'
+  const label = uninstalling ? 'アンインストール中…' : armed ? 'もう一度押すとアンインストール' : 'アンインストール'
   if (!Svg) return <Button key="settings-uninstall" plain dimColor={!armed} label={label} onPress={press} />
   // A bin and the word, grey; red under the pointer, and red while armed (the red bin is laid over the grey one, since
   // a hover can only reveal). A blank button over both takes the press.
@@ -4089,15 +4088,15 @@ function uninstallButton($: EngineInterface, els: ReturnType<EngineInterface['ui
     <Box key="settings-uninstall-box" position="relative" flexDirection="row" alignItems="center" flexShrink={0}>
       <Box position="relative" width={2} height={1} alignItems="center">
         <Box position="absolute" top={0} left={0}>
-          <Svg source={binSvg(DASH_DIM)} alt="bin" width={14} height={14} />
+          <Svg source={binSvg(DASH_DIM)} alt="ごみ箱" width={14} height={14} />
         </Box>
         <Box position="absolute" top={0} left={0} display={red ? 'flex' : 'none'} hover={red ? undefined : { scope: 'uninstall', display: 'flex' }}>
-          <Svg source={binSvg(UNINSTALL_RED)} alt="bin" width={14} height={14} />
+          <Svg source={binSvg(UNINSTALL_RED)} alt="ごみ箱" width={14} height={14} />
         </Box>
       </Box>
       <Text color={red ? UNINSTALL_RED : DASH_DIM} hover={{ scope: 'uninstall', color: UNINSTALL_RED }}>{label}</Text>
       <Box position="absolute" top={0} bottom={0} left={0} right={0} alignItems="center" justifyContent="center">
-        <Button key="settings-uninstall" plain hover={{ scope: 'uninstall', backgroundColor: '#00000000' }} label={' '.repeat(label.length + 3)} onPress={press} />
+        <Button key="settings-uninstall" plain hover={{ scope: 'uninstall', backgroundColor: '#00000000' }} label={' '.repeat(label.length * 4 + 3)} onPress={press} />
       </Box>
     </Box>
   )
@@ -4107,13 +4106,13 @@ function uninstallButton($: EngineInterface, els: ReturnType<EngineInterface['ui
  * what sits over it (the reply it hangs under), or nothing for the band above the prompt. */
 function handoffCardTree($: EngineInterface, e: RenderInput<'AssistantMessage'> | RenderInput<'AbovePrompt'>, fresh: HandoffCard, above: unknown, onDismiss?: () => unknown) {
   const { Box, Text, Svg, Button } = themedEls($.ui.resolve(e))
-  const by = fresh.full ? 'Full' : 'Quick'
+  const by = fresh.full ? '詳細な' : '簡易な'
   const words = {
-    writing: ['✦ Handing off…', `${by} handoff being written. ${fresh.full ? 'Your skill takes a little while.' : 'A few seconds.'}`],
-    done: ['✦ Handoff complete', 'Carried on from the last chat. The old one is cleared.'],
-    copied: ['✦ Handoff copied', 'Paste it into a new chat. This one stays.'],
-    compacting: ['✦ Compacting…', 'The chat is being summed up. Takes a minute or so.'],
-    compacted: ['✦ Compact complete', 'The chat is summed up; the next message reads far less.'],
+    writing: ['✦ 引き継ぎ中…', `${by}引き継ぎを作成しています。${fresh.full ? '少し時間がかかります。' : '数秒で終わります。'}`],
+    done: ['✦ 引き継ぎ完了', '前の会話の続きです。前の会話は消去しました。'],
+    copied: ['✦ 引き継ぎをコピーしました', '新しい会話に貼り付けてください。この会話は残ります。'],
+    compacting: ['✦ 圧縮中…', '会話を要約しています。1 分ほどかかります。'],
+    compacted: ['✦ 圧縮完了', '会話を要約しました。次のメッセージから読む量が減ります。'],
   }[fresh.kind]
   // Compacting is a wait in the background, not a result: one quiet line over the band's calm art, not the loud glow.
   const quiet = fresh.kind === 'compacting'
@@ -4122,9 +4121,9 @@ function handoffCardTree($: EngineInterface, e: RenderInput<'AssistantMessage'> 
       backgroundColor={cardLanded(fresh.kind) ? DONE_BG : BRAND_BG} borderStyle="round" borderColor={cardLanded(fresh.kind) ? DONE_EDGE : BRAND_EDGE}>
       <Box key="reply-handoff-art" position="absolute" top={-1} right={0} bottom={-1}>
         {quiet ? (
-          <Svg source={DASH_SVG} alt="compacting" width={FROST_WIDTH * 2} height={FROST_HEIGHT * 2} />
+          <Svg source={DASH_SVG} alt="圧縮中" width={FROST_WIDTH * 2} height={FROST_HEIGHT * 2} />
         ) : cardRunning(fresh.kind) ? (
-          <Svg source={HANDOFF_SVG} alt="handing off" width={FROST_WIDTH * 2} height={FROST_HEIGHT * 2} />
+          <Svg source={HANDOFF_SVG} alt="引き継ぎ中" width={FROST_WIDTH * 2} height={FROST_HEIGHT * 2} />
         ) : (
           <Svg source={cardLanded(fresh.kind) ? DONE_SVG : BRAND_SVG} alt="effortless" width={FROST_WIDTH * 2} height={FROST_HEIGHT * 2} />
         )}
@@ -4205,7 +4204,7 @@ async function versionAt($: EngineInterface, root: string): Promise<string | und
 }
 const installedVersion = ($: EngineInterface) => versionAt($, $.plugin.root)
 // What the last check found, for /effortless update to say (installed, git, web, marketplace).
-let lastUpdateCheck = 'not checked yet'
+let lastUpdateCheck = '未確認'
 // The version the last look took as installed, and the one this chat runs: they differ where an update for this chat
 // was held back from its folder.
 let lastLook: { installed?: string; running?: string } = {}
@@ -4252,9 +4251,9 @@ async function latestFromGit($: EngineInterface): Promise<{ release?: { version:
     }
     if (shown.exitCode !== 0) return failed('show', shown)
     const release = latestRelease(shown.stdout)
-    return release ? { release, why: `git ${release.version}` } : { why: 'git: public.json unreadable' }
+    return release ? { release, why: `git ${release.version}` } : { why: 'git: public.json を読み取れません' }
   } catch (error) {
-    return { why: `git did not run: ${String(error).slice(0, 100)}` }
+    return { why: `git を実行できません: ${String(error).slice(0, 100)}` }
   }
 }
 /** The newest public release: from git first; where git is missing or offline, public.json on main over the web and the
@@ -4264,7 +4263,7 @@ async function latestAvailable($: EngineInterface): Promise<{ latest?: { version
   if (git.release) return { latest: git.release, how: git.why, via: 'git', fresh: true }
   const res = await $.http.fetch(`${RELEASES_URL}&t=${Date.now()}`, { headers: { accept: 'application/vnd.github.raw', 'user-agent': 'effortless' } }).catch((error: unknown) => ({ ok: false, status: 0, text: String(error) }))
   const fromWeb = res.ok ? latestRelease(res.text) : undefined
-  const web = res.ok ? (fromWeb ? `web ${fromWeb.version}` : 'web: unreadable') : `web refused (${res.status || res.text.slice(0, 80)})`
+  const web = res.ok ? (fromWeb ? `web ${fromWeb.version}` : 'web: 読み取れません') : `web が拒否 (${res.status || res.text.slice(0, 80)})`
   const marketplace = `${$.plugin.root.replace(/[\\/]cache[\\/].*$/, '')}/marketplaces/${marketplaceOf($)}/public.json`
   const readLocal = async () => {
     const text = await $.fs.read(marketplace).catch(() => '')
@@ -4277,7 +4276,7 @@ async function latestAvailable($: EngineInterface): Promise<{ latest?: { version
   const via = best ? (best === fromWeb ? 'web' : 'marketplace') : undefined
   // A marketplace copy the refresh did not reach may be old: it can show a newer version, never that there is none.
   const fresh = via === 'web' || (via === 'marketplace' && refreshed)
-  return { latest: best, how: `${git.why}; ${web}; marketplace ${local?.version ?? 'unreadable'}${refreshed ? '' : ' (not refreshed)'}`, via, fresh }
+  return { latest: best, how: `${git.why}; ${web}; マーケットプレイス ${local?.version ?? '読み取り不可'}${refreshed ? '' : '（更新なし）'}`, via, fresh }
 }
 /** The session's timers. A reload starts the module over, on an older Claude Code with no session start (the countdown froze on "Cold"),
  * so the band's first draw starts them too. A session start always starts them: a timer started inside a request may
@@ -4321,7 +4320,7 @@ function startTimers($: EngineInterface, from: 'start' | 'draw') {
     if (sentClockAt !== undefined && sentTicksLeft > 0 && --sentTicksLeft === 0) $.ui.invalidate('ui.render')
     if (updateLoadTicks > 0 && --updateLoadTicks === 0)
       void update($, updateCard, c => (c && c.detail === UPDATE_LOADING ? { ...c, detail: NEW_CHAT } : c)).catch(() => undefined)
-    if (uninstalledTicks > 0 && --uninstalledTicks === 0) $.ui.toast('effortless is uninstalled but still runs in this chat. Open a new chat; if it runs there too, it is installed elsewhere as well (see /plugin).')
+    if (uninstalledTicks > 0 && --uninstalledTicks === 0) $.ui.toast('effortless をアンインストールしましたが、この会話ではまだ動いています。新しい会話を開いてください。そこでも動くときは、別の場所にも入っています（/plugin で確認できます）。')
     void finishHandoff($).catch(() => undefined)
     void checkAutoHandoff($).catch(() => undefined)
   })
@@ -4387,7 +4386,7 @@ async function checkUpdate($: EngineInterface): Promise<UpdateFound> {
 async function checkUpdateLook($: EngineInterface, outcome: UpdateOutcome) {
   const shown = await read($, updateCard)
   if (shown && shown.stage !== 'offer') {
-    lastUpdateCheck = `skipped while the ${shown.stage} card shows`
+    lastUpdateCheck = `更新のカード（${shown.stage}）を表示中のため省略`
     outcome.via = 'skipped'
     outcome.ok = true
     return
@@ -4403,7 +4402,7 @@ async function checkUpdateLook($: EngineInterface, outcome: UpdateOutcome) {
   const kept = updatedFor(await keptUpdated($), $.plugin.root, await chatRoot($))
   const mine = kept && (!running || isNewer(kept.version, running)) ? kept.version : running
   lastLook = { installed: mine, running }
-  lastUpdateCheck = `installed ${mine ?? 'unreadable'}${mine !== running ? `; this chat runs ${running ?? 'an unreadable version'}: open a new chat` : ''}; ${how}`
+  lastUpdateCheck = `導入済み ${mine ?? '読み取り不可'}${mine !== running ? `; この会話で動いている版は ${running ?? '読み取り不可'}。新しい会話を開くと切り替わります` : ''}; ${how}`
   if (!latest || !mine || !isNewer(latest.version, mine)) {
     // Up to date only when both versions were read and the newest came from a source just reached.
     outcome.found = latest && mine && fresh ? 'newest' : 'unknown'
@@ -4442,7 +4441,7 @@ async function checkUpdateNow($: EngineInterface) {
   // an updating card no update runs behind (left by a reload mid-update).
   await update($, updateCard, c => (c && (c.stage === 'done' || c.stage === 'failed' || (c.stage === 'updating' && !updateRunning)) ? null : c))
   const found = await checkUpdate($).catch((error: unknown): UpdateFound => {
-    lastUpdateCheck = `check failed: ${String(error).slice(0, 120)}`
+    lastUpdateCheck = `確認に失敗: ${String(error).slice(0, 120)}`
     return 'unknown'
   })
   await showHeldBack($, found)
@@ -4482,7 +4481,7 @@ const NOT_STARTED = /ENOENT|not found or is in an unsafe location|failed to star
 export function noClaudeHint(error: string, home: string | undefined): string | undefined {
   if (!NOT_STARTED.test(error)) return undefined
   const install = home && /^[A-Za-z]:/.test(home) ? 'irm https://claude.ai/install.ps1 | iex' : 'curl -fsSL https://claude.ai/install.sh | bash'
-  return `This needs the Claude Code CLI. Install it with ${install}, then reopen the app.`
+  return `Claude Code の CLI が必要です。次のコマンドで入れて、アプリを開き直してください: ${install}`
 }
 const homeDir = async ($: EngineInterface) => ((await envUserProfile($)) ?? (await envHome($))) || undefined
 /** `claude <args>`, from the next place it may be when one will not start. */
@@ -4517,7 +4516,7 @@ async function runUpdateOnce($: EngineInterface, card: UpdateCard) {
   await update($, updateCard, () => ({ ...card, stage: 'updating' }))
   const step = async (args: string[], cwd?: string) => {
     const r = await runClaude($, args, { timeoutMs: 180_000, env: GITHUB_OVER_HTTPS, ...(cwd ? { cwd } : {}) })
-    if (r.exitCode !== 0) throw new Error(updateFailure(r.stderr || r.stdout) || `claude ${args.join(' ')} failed`)
+    if (r.exitCode !== 0) throw new Error(updateFailure(r.stderr || r.stdout) || `claude ${args.join(' ')} に失敗しました`)
   }
   let installed: string | undefined
   let got: string | undefined
@@ -4549,7 +4548,7 @@ async function runUpdateOnce($: EngineInterface, card: UpdateCard) {
       }
     }
     if (!installed)
-      throw new Error(folders.length ? `claude plugin update finished, but ${got ?? 'an unreadable version'} is installed, not ${card.version}.` : `claude plugin update finished, but which install it updated could not be read.`)
+      throw new Error(folders.length ? `claude plugin update は終わりましたが、入っている版は ${got ?? '読み取り不可'} で、${card.version} ではありません。` : 'claude plugin update は終わりましたが、どこに入れた物が更新されたか読み取れませんでした。')
     mayCopy = mayCopyIntoRunning(after ?? [], entryKey(own), $.plugin.root)
     // The next Update or Uninstall in a chat of this project runs from the same folder, which this entry no longer
     // names: it is kept for that one, with the version it put in.
@@ -4597,7 +4596,7 @@ async function runUpdateOnce($: EngineInterface, card: UpdateCard) {
   // The reload loads the new version here; where the app takes no command from a plugin, it is typed for Enter.
   const reloaded = await $.command.run({ command: 'reload-plugins', args: RELOAD_ARGS } as never).then(() => true, () => false)
   if (!reloaded && (await typeCommand($, `/reload-plugins ${RELOAD_ARGS}`)))
-    await update($, updateCard, c => (c ? { ...c, detail: 'Press Enter to load it' } : c))
+    await update($, updateCard, c => (c ? { ...c, detail: 'Enter で読み込みます' } : c))
   // Still this code's words after a while: the reload did not load the new version, so a new chat has to.
   // Counted by the session's timer: one started in the press may end with it.
   updateLoadTicks = UPDATE_LOAD_TICKS
@@ -4612,7 +4611,7 @@ const isWindowsPath = (x: string) => /^[A-Za-z]:|\\/.test(x)
 /** What the copy into the running folder leaves out: the host's in-use marks (each names the folder a chat really loaded,
  * and copied they named one it did not) and the large folders the running code never reads (about 925 of 1000 files),
  * so the copy is a few dozen files and over quickly. */
-const COPY_SKIPS = ['.in_use', 'docs', 'site', 'textless', 'tests']
+const COPY_SKIPS = ['.in_use', 'docs', 'tests']
 /** The command that puts the installed version's files over the running copy, or nothing when they are the same folder or
  * either is not a plugin cache folder (a working copy is never written over). `names`: the installed folder's entries,
  * which cp names one by one (robocopy leaves COPY_SKIPS out by itself); without plugin.json's folder among them, the
@@ -4724,8 +4723,8 @@ export function mayCopyIntoRunning(after: readonly InstallEntry[], key: string, 
 }
 /** Said when this chat's entry cannot be told, and so nothing is run. */
 const noOwnEntry = (what: 'update' | 'uninstall') => {
-  const text = `which install this chat runs from could not be told (from installed_plugins.json, or this chat loads effortless from a folder), so nothing was run: ${what} it in a terminal with claude plugin ${what} --scope <scope>, in the project's folder for a project or local scope.`
-  return what === 'update' ? text[0]!.toUpperCase() + text.slice(1) : text
+  const done = what === 'update' ? '更新' : 'アンインストール'
+  return `この会話が使っている effortless の導入先を特定できないため、${done}していません（installed_plugins.json に無いか、フォルダから直接読み込んでいます）。ターミナルで claude plugin ${what} --scope <scope> を実行してください。scope が project か local のときは、そのプロジェクトのフォルダで実行します。`
 }
 /** `--scope` for the CLI, and the folder to run it in for a project's own scope, for `entry`; nothing for none. */
 export function scopeArgs(entry: InstallEntry | undefined): { args: string[]; cwd?: string } {
@@ -4746,15 +4745,15 @@ async function syncRunningCopy($: EngineInterface, installed: string | undefined
   const names = installed && !isWindowsPath($.plugin.root) ? (await $.fs.list(installed)).map(e => e.name) : []
   const argv = syncPlan($.plugin.root, installed, names)
   if (!argv) return false
-  if (!argv.length) throw new Error('folder list incomplete')
+  if (!argv.length) throw new Error('フォルダの一覧が揃っていません')
   const r = await $.process.run(argv, { timeoutMs: 120_000 })
   // robocopy answers below 8 when it copied (1 = files copied).
-  if (argv[0] === 'robocopy' ? r.exitCode >= 8 : r.exitCode !== 0) throw new Error(`copy failed (${r.exitCode})`)
+  if (argv[0] === 'robocopy' ? r.exitCode >= 8 : r.exitCode !== 0) throw new Error(`コピーに失敗しました (${r.exitCode})`)
   return true
 }
 // The reload is queued until Claude is idle: pressed mid-reply, it waits for the reply to finish.
-const UPDATE_LOADING = 'Installed. Loads as soon as Claude is idle.'
-const NEW_CHAT = 'Installed. Open a new chat to load it.'
+const UPDATE_LOADING = 'インストールしました。Claude の作業が終わると読み込みます。'
+const NEW_CHAT = 'インストールしました。新しい会話を開くと使えます。'
 /** A plain /reload-plugins holds back a change that would make the next message re-read the chat without the cache
  * (new commands do), says "installed but not applied" and keeps the old code running. Update was pressed: apply it. */
 export const RELOAD_ARGS = '--force'
@@ -4769,14 +4768,14 @@ function updateCardTree($: EngineInterface, e: RenderInput<'AbovePrompt'>, card:
   const { Box, Text, Svg, Button, Link } = themedEls($.ui.resolve(e))
   const landed = card.stage === 'done'
   const words = {
-    offer: [`✦ effortless ${card.version} is out`, card.note || 'A new version is ready.'],
-    updating: ['✦ Updating…', `Getting ${card.version}. Takes a few seconds.`],
-    done: [`✦ Updated to ${card.version}`, card.detail ?? 'Loaded in this chat.'],
-    failed: ['✦ Update failed', card.detail ?? `Try again, or run claude plugin update ${pluginId($)}.`],
+    offer: [`✦ effortless ${card.version} に更新できます`, card.note || '新しい版があります。'],
+    updating: ['✦ 更新中…', `${card.version} を取得しています。数秒で終わります。`],
+    done: [`✦ ${card.version} に更新しました`, card.detail ?? 'この会話に読み込みました。'],
+    failed: ['✦ 更新に失敗しました', card.detail ?? `もう一度試すか、claude plugin update ${pluginId($)} を実行してください。`],
   }[card.stage]
   const share = async () => {
     const r = await $.ui.copy({ text: SITE_URL, surface: e.surface }).catch(() => ({ isCopied: false as const }))
-    $.ui.toast(r.isCopied ? 'Link copied. Send it to a friend.' : 'effortless: could not copy the link')
+    $.ui.toast(r.isCopied ? 'リンクをコピーしました。' : 'effortless: リンクをコピーできませんでした')
   }
   const hide = async () => {
     if (card.stage === 'offer') await $.store.set('updateHidden', { version: card.version, at: await $.clock.now() })
@@ -4784,7 +4783,7 @@ function updateCardTree($: EngineInterface, e: RenderInput<'AbovePrompt'>, card:
   }
   const divider = (key: string) => (
     <Box key={key} flexShrink={0} marginX={1}>
-      <Svg source={DIVIDER_SVG} alt="divider" width={1} height={18} />
+      <Svg source={DIVIDER_SVG} alt="区切り" width={1} height={18} />
     </Box>
   )
   // Each control in a box of its own: under one shared box, hovering one lit the other too.
@@ -4800,31 +4799,31 @@ function updateCardTree($: EngineInterface, e: RenderInput<'AbovePrompt'>, card:
   const controls =
     card.stage === 'offer'
       ? [
-          own('update-go-box', <Button key="update-go" variant="primary" label="Update" onPress={() => runUpdate($, card)} />),
-          own('update-later-box', <Button key="update-later" variant="secondary" label="Later" onPress={hide} />),
+          own('update-go-box', <Button key="update-go" variant="primary" label="更新" onPress={() => runUpdate($, card)} />),
+          own('update-later-box', <Button key="update-later" variant="secondary" label="後で" onPress={hide} />),
         ]
       : card.stage === 'failed'
         ? [
             // No CLI: the install line can be cut off on a narrow card, so it is a press away whole.
             ...(installLine
-              ? [own('update-copy-box', <Button key="update-copy" variant="secondary" label="Copy install command" onPress={async () => {
+              ? [own('update-copy-box', <Button key="update-copy" variant="secondary" label="コマンドをコピー" onPress={async () => {
                   const r = await $.ui.copy({ text: installLine, surface: e.surface }).catch(() => ({ isCopied: false as const }))
-                  $.ui.toast(r.isCopied ? 'Install command copied. Paste it in PowerShell or Terminal, then reopen the app.' : `effortless: run ${installLine}`)
+                  $.ui.toast(r.isCopied ? 'コマンドをコピーしました。PowerShell かターミナルに貼り付けて実行し、アプリを開き直してください。' : `effortless: 次を実行してください: ${installLine}`)
                 }} />)]
               : []),
-            own('update-go-box', <Button key="update-go" variant="primary" label="Try again" onPress={() => runUpdate($, card)} />),
+            own('update-go-box', <Button key="update-go" variant="primary" label="再試行" onPress={() => runUpdate($, card)} />),
             own('update-close-box', <Button key="update-close" plain label="✕" hover={{ backgroundColor: CARD_CLOSE_HOVER }} onPress={hide} />),
           ]
         : landed
           ? [
               // White and bold: the app's blue link was hard to see on the green and the check.
-              own('update-link-box', <Text color="#ffffff" bold><Link href={WHATS_NEW_URL} label="What's new →" /></Text>),
+              own('update-link-box', <Text color="#ffffff" bold><Link href={WHATS_NEW_URL} label="変更点 →" /></Text>),
               divider('update-div-1'),
               own('update-share-box', (
                 // The icon and the word, with a blank button laid over both: its hover veil covers the icon too.
                 <Box key="update-share" position="relative" flexDirection="row" alignItems="center" gap={1} paddingX={1} flexShrink={0}>
-                  <Svg source={SHARE_MARK_SVG} alt="Share" width={14} height={14} />
-                  <Text>Share</Text>
+                  <Svg source={SHARE_MARK_SVG} alt="共有" width={14} height={14} />
+                  <Text>共有</Text>
                   <Box position="absolute" top={0} bottom={0} left={0} right={0} alignItems="center" justifyContent="center">
                     <Button key="update-share-go" plain hover={{ backgroundColor: UPDATED_HOVER }} label={' '.repeat(23)} onPress={share} />
                   </Box>
@@ -4834,7 +4833,7 @@ function updateCardTree($: EngineInterface, e: RenderInput<'AbovePrompt'>, card:
               own('update-star-box', (
                 <Box key="update-star" flexDirection="row" alignItems="center" gap={1}>
                   <Svg source={GITHUB_MARK_SVG} alt="GitHub" width={14} height={14} />
-                  <Link href={REPO_URL} label="Star on GitHub" />
+                  <Link href={REPO_URL} label="GitHub で開く" />
                 </Box>
               )),
               own('update-close-box', <Button key="update-close" plain label="✕" hover={{ backgroundColor: UPDATED_HOVER }} onPress={hide} />),
@@ -4849,7 +4848,7 @@ function updateCardTree($: EngineInterface, e: RenderInput<'AbovePrompt'>, card:
         </Box>
       ) : (
         <Box key="update-art" position="absolute" top={-1} right={0} bottom={-1}>
-          <Svg source={card.stage === 'updating' ? HANDOFF_SVG : BRAND_SVG} alt={card.stage === 'updating' ? 'updating' : 'effortless'} width={FROST_WIDTH * 2} height={FROST_HEIGHT * 2} />
+          <Svg source={card.stage === 'updating' ? HANDOFF_SVG : BRAND_SVG} alt={card.stage === 'updating' ? '更新中' : 'effortless'} width={FROST_WIDTH * 2} height={FROST_HEIGHT * 2} />
         </Box>
       )}
       <Box key="update-words" position="relative" flexDirection="column" flexShrink={1} minWidth={0}>
@@ -5132,10 +5131,10 @@ async function dashboardBand($: EngineInterface, e: RenderInput<'AbovePrompt'>) 
   const effortNow = effortOf(v, v.modelNow ?? (await sessionModel($)))
   const by = v.current?.by
   const reason = v.current
-    ? `${by === 'manual' || by === 'named' ? 'You' : by === 'jev' ? 'Jev' : 'Haiku'}: ${v.current.why}`
+    ? `${by === 'manual' || by === 'named' ? '手動' : by === 'jev' ? 'Jev' : 'Haiku'}: ${v.current.why}`
     : v.auto
-      ? 'Auto picks the effort at the next prompt'
-      : 'You pick the effort'
+      ? '次のメッセージからエフォートを自動で選びます'
+      : 'エフォートは手動で選びます'
   // Desktop draws the cache after the context ring, grey, with a hover that explains both; the terminal says it inline.
   const drawn = e.surface !== 'terminal' && 'Svg' in els
   // A cold cache is the cold band's to say; the resting bar shows the countdown only while there is one.
@@ -5149,7 +5148,7 @@ async function dashboardBand($: EngineInterface, e: RenderInput<'AbovePrompt'>) 
     // Desktop draws the context as a ring and a figure (as the swamp band does); the terminal says it in words.
     contextPercent: e.surface === 'terminal' && lastContext && lastContext.window ? lastContext.percent : null,
     // A prompt on a cheaper model names it in the judge's line ("On Sonnet · Haiku: a small fix"), not beside the effort word.
-    reason: adviceNow ? `Handoff would suit: ${adviceNow}` : config.hide.includes('reason') ? '' : reason,
+    reason: adviceNow ? `引き継ぎをおすすめ: ${adviceNow}` : config.hide.includes('reason') ? '' : reason,
     // The last reply's cost is left out of the bar: it was noise there. lastTurn still records it.
     last: null,
   })
@@ -5164,14 +5163,14 @@ async function dashboardBand($: EngineInterface, e: RenderInput<'AbovePrompt'>) 
     // Auto sits in the bar on both: in the terminal the effort row under the band drops its own (autoInBar), since
     // there it was cut off at the window's foot. The hotkey only in the terminal; the app draws it faint on grey.
     e.surface === 'terminal' ? (
-      <Button key="dash-auto" hotkey="a" variant={v.auto ? 'primary' : undefined} label={v.auto ? 'Auto on' : 'Auto off'} onPress={() => toggleAutoEffort($)} />
+      <Button key="dash-auto" hotkey="a" variant={v.auto ? 'primary' : undefined} label={v.auto ? '自動オン' : '自動オフ'} onPress={() => toggleAutoEffort($)} />
     ) : (
-      <Button key="dash-auto" variant="secondary" dimColor={!v.auto} label={v.auto ? 'Auto on' : 'Auto off'} onPress={() => toggleAutoEffort($)} />
+      <Button key="dash-auto" variant="secondary" dimColor={!v.auto} label={v.auto ? '自動オン' : '自動オフ'} onPress={() => toggleAutoEffort($)} />
     ),
     // Once the slot is Handoff (advised, or the setting says always), Compact stays beside it as quiet text, so both are
     // a press away. Desktop only, where there is room for it; the terminal compacts in one press from its own rows.
     ...(e.surface !== 'terminal' && 'Svg' in els && !config.hide.includes('handoff') && handoffSlot() && (typeof e.props.bodyColumns !== 'number' || e.props.bodyColumns >= COMPACT_BUTTON_MIN_COLUMNS)
-      ? [<Button key="dash-compact" plain dimColor label="Compact" onPress={() => openCompact($, e)} />]
+      ? [<Button key="dash-compact" plain dimColor label="圧縮" onPress={() => openCompact($, e)} />]
       : []),
     ...(config.hide.includes('handoff')
       ? []
@@ -5186,14 +5185,14 @@ async function dashboardBand($: EngineInterface, e: RenderInput<'AbovePrompt'>) 
               {/* No glow while a reply runs: the band redraws then, and each redraw restarted the glow, so it flickered. */}
               {HANDOFF_GLOW && handoffLoud() && !e.props.isWorking ? (
                 <Box key="dash-glow" position="absolute" top={0} bottom={0} left={-2} right={-2} alignItems="center" justifyContent="center">
-                  <els.Svg source={handoffGlowSvg(handoffGlowStep(handoffLevel()), nowMs)} alt="handoff glow" width={GLOW_W} height={GLOW_H} />
+                  <els.Svg source={handoffGlowSvg(handoffGlowStep(handoffLevel()), nowMs)} alt="引き継ぎの強調" width={GLOW_W} height={GLOW_H} />
                 </Box>
               ) : null}
               {/* The H key, once Handoff is loud: on a button of its own, clipped away, since a blank button with a
                   hotkey draws its letter over the label. */}
               {handoffLoud() ? (
                 <Box key="dash-handoff-key" width={0} height={1} overflow="hidden">
-                  <Button key="dash-handoff-h" plain hotkey="h" label="Handoff" onPress={() => openHandoffBar($)} />
+                  <Button key="dash-handoff-h" plain hotkey="h" label="引き継ぎ" onPress={() => openHandoffBar($)} />
                 </Box>
               ) : null}
               {/* Its width is a spacer in the flow, not the image: the app can lay an image out at no width, and the
@@ -5201,16 +5200,16 @@ async function dashboardBand($: EngineInterface, e: RenderInput<'AbovePrompt'>) 
               <Box key="dash-handoff-box" flexShrink={0} flexDirection="row" alignItems="center">
                 <Box width={9} height={1} flexShrink={0} />
                 <Box position="absolute" top={0} bottom={0} left={0} right={0} alignItems="center" justifyContent="center">
-                  <els.Svg source={handoffPillSvg(handoffLevel())} alt="Handoff box" width={HANDOFF_PILL_W} height={HANDOFF_PILL_H} />
+                  <els.Svg source={handoffPillSvg(handoffLevel())} alt="引き継ぎの枠" width={HANDOFF_PILL_W} height={HANDOFF_PILL_H} />
                 </Box>
                 {/* Its hover: a lighter pill shown over the box, not the app's ghost fill, which is sized to the blank
                     label and sat off the drawn box. */}
                 <Box position="absolute" top={0} bottom={0} left={0} right={0} alignItems="center" justifyContent="center"
                   display="none" hover={{ scope: 'handoff', display: 'flex' }}>
-                  <els.Svg source={handoffPillSvg(handoffLevel(), true)} alt="Handoff box" width={HANDOFF_PILL_W} height={HANDOFF_PILL_H} />
+                  <els.Svg source={handoffPillSvg(handoffLevel(), true)} alt="引き継ぎの枠" width={HANDOFF_PILL_W} height={HANDOFF_PILL_H} />
                 </Box>
                 <Box position="absolute" top={0} bottom={0} left={0} right={0} alignItems="center" justifyContent="center">
-                  <Text color={handoffLook(handoffLevel()).label} hover={{ scope: 'handoff', color: handoffLook(handoffLevel(), true).label }}>{handoffSlot() ? 'Handoff' : 'Compact'}</Text>
+                  <Text color={handoffLook(handoffLevel()).label} hover={{ scope: 'handoff', color: handoffLook(handoffLevel(), true).label }}>{handoffSlot() ? '引き継ぎ' : '圧縮'}</Text>
                 </Box>
                 {/* The cover that takes the click, as the settings cards' is: in a box that clips it and does not shrink
                     it. Shrunk, the app cuts its blank label to an ellipsis, white dots on the word. */}
@@ -5222,14 +5221,14 @@ async function dashboardBand($: EngineInterface, e: RenderInput<'AbovePrompt'>) 
               </Box>
             </Box>
           ) : handoffLoud() ? (
-            <Button key="dash-handoff" variant="primary" hotkey="h" label="Handoff" onPress={() => openHandoffBar($)} />
+            <Button key="dash-handoff" variant="primary" hotkey="h" label="引き継ぎ" onPress={() => openHandoffBar($)} />
           ) : (
-            <Button key="dash-handoff" variant="secondary" label="Handoff" onPress={() => openHandoffBar($)} />
+            <Button key="dash-handoff" variant="secondary" label="引き継ぎ" onPress={() => openHandoffBar($)} />
           ),
         ]),
     // The terminal says it in a word; the desktop draws an icon, with this button laid blank over it to take the click.
     // No-break spaces, not braille blanks: some fonts draw U+2800 as a dot.
-    <Button key="dash-settings" plain label={'Svg' in els && e.surface !== 'terminal' ? '   ' : 'Settings'} onPress={toggleSettings} />,
+    <Button key="dash-settings" plain label={'Svg' in els && e.surface !== 'terminal' ? '   ' : '設定'} onPress={toggleSettings} />,
   ].filter(Boolean)
   // The terminal flashes the effort word as the desktop does: violet on a change, fading back to white.
   if (e.surface === 'terminal')
@@ -5254,13 +5253,13 @@ async function dashboardBand($: EngineInterface, e: RenderInput<'AbovePrompt'>) 
       ) : null}
       {Svg && v.auto && nowMs - autoOnAt < AUTO_GLOW_MS && renderLog.push(`glow ${v.auto ? 'on' : 'off'} at ${nowMs - autoOnAt} ms`) ? (
         <Box key="dash-auto-glow" position="absolute" top={0} left={0} right={0} bottom={0}>
-          <Svg source={inPhase(autoGlowSvg(v.auto), nowMs - autoOnAt)} alt="auto glow" width={AUTO_GLOW_W} height={AUTO_GLOW_H} />
+          <Svg source={inPhase(autoGlowSvg(v.auto), nowMs - autoOnAt)} alt="自動の切り替え" width={AUTO_GLOW_W} height={AUTO_GLOW_H} />
         </Box>
       ) : null}
       {/* The judge decides: the violet rim lights up, holds, and fades from full once the verdict is in. */}
       {Svg && glowSource ? (
         <Box key="dash-judge-glow" position="absolute" top={0} left={0} right={0} bottom={0}>
-          <Svg source={glowSource} alt="deciding glow" width={AUTO_GLOW_W} height={AUTO_GLOW_H} />
+          <Svg source={glowSource} alt="判定中" width={AUTO_GLOW_W} height={AUTO_GLOW_H} />
         </Box>
       ) : null}
       {/* One row: the effort word, the context ring, the cache, then the reason and the last reply, dim. The word never shrinks;
@@ -5276,7 +5275,7 @@ async function dashboardBand($: EngineInterface, e: RenderInput<'AbovePrompt'>) 
           ) : <Text color={v.auto ? ACCENT : DASH_DIM} bold>✦ </Text>}
           {/* A new effort shows in violet, then white (effortFlash): plain text in the app's font. An animated image of the
               word looked cheap: another font, a late start and a jump back to the text. */}
-          <Text key="dash-level" color={wordColor} bold>{v.judging && Svg ? 'Deciding' : what}</Text>
+          <Text key="dash-level" color={wordColor} bold>{v.judging && Svg ? '判定中' : what}</Text>
           {/* The chat's model, dim, after the effort. */}
           {!v.judging && v.auto && MODELS.find(m => m.key === v.modelNow) ? (
             <Text key="dash-model" color={DASH_DIM}>{` · ${MODELS.find(m => m.key === v.modelNow)!.label}`}</Text>
@@ -5285,7 +5284,7 @@ async function dashboardBand($: EngineInterface, e: RenderInput<'AbovePrompt'>) 
               redraw does not restart it the way an interactive frame does). */}
           {v.judging && Svg ? (
             <Box key="dash-thinking" flexShrink={0} marginLeft={1} alignItems="center">
-              <Svg source={thinkingSvg()} alt="deciding" width={THINK_W} height={THINK_H} />
+              <Svg source={thinkingSvg()} alt="判定中" width={THINK_W} height={THINK_H} />
             </Box>
           ) : null}
         </Box>
@@ -5300,7 +5299,7 @@ async function dashboardBand($: EngineInterface, e: RenderInput<'AbovePrompt'>) 
         {Svg && lastContext && lastContext.window ? (
           <Box key="dash-ring" flexShrink={0} marginLeft={2} flexDirection="row" gap={1} alignItems="center"
             hover={{ scope: 'dash-cache', backgroundColor: HOVER_BOX }}>
-            <Svg source={ringSvg(lastContext.percent, DASH_TEXT)} alt={`${Math.round(lastContext.percent)}% of context`} width={16} height={16} />
+            <Svg source={ringSvg(lastContext.percent, DASH_TEXT)} alt={`コンテキスト ${Math.round(lastContext.percent)}%`} width={16} height={16} />
             <Text color={DASH_TEXT}>{`${Math.round(lastContext.percent)}%`}</Text>
           </Box>
         ) : null}
@@ -5312,9 +5311,9 @@ async function dashboardBand($: EngineInterface, e: RenderInput<'AbovePrompt'>) 
           <Box key="dash-tail" flexGrow={1} flexShrink={1} minWidth={0} height={1} overflow="hidden" flexDirection="row" flexWrap="wrap" marginLeft={2}>
             <Box width={0} height={1} />
             {cacheShown !== null ? (
-              <Box key="dash-cache-time" width={11} flexShrink={0} hover={{ scope: 'dash-cache', backgroundColor: HOVER_BOX }}>
+              <Box key="dash-cache-time" width={14} flexShrink={0} hover={{ scope: 'dash-cache', backgroundColor: HOVER_BOX }}>
                 <Svg source={cacheClockSvg(cacheExpires - (await $.clock.now()), cacheShown === 0 ? ICE : (cacheColor(cacheShown) ?? DASH_DIM))}
-                  alt={`cache ${cacheClock(cacheExpires - (await $.clock.now()))}`} width={84} height={17} />
+                  alt={`キャッシュ ${cacheClock(cacheExpires - (await $.clock.now()))}`} width={108} height={17} />
               </Box>
             ) : null}
             {detail ? (
@@ -5324,7 +5323,7 @@ async function dashboardBand($: EngineInterface, e: RenderInput<'AbovePrompt'>) 
                 <Text dimColor wrap="truncate">{detail}</Text>
                 <Box key="dash-cache-tip" position="absolute" top={0} left={0} right={0} bottom={0} backgroundColor={DASH_BG}
                   display="none" hover={{ scope: 'dash-cache', display: 'flex' }}>
-                  <Text dimColor wrap="truncate">{hoverTips(v).cache.replace(/^Prompt cache/, 'Cache')}</Text>
+                  <Text dimColor wrap="truncate">{hoverTips(v).cache}</Text>
                 </Box>
               </Box>
             ) : null}
@@ -5343,8 +5342,8 @@ async function dashboardBand($: EngineInterface, e: RenderInput<'AbovePrompt'>) 
         {Svg ? (
           // Auto as a switch, drawn, with a blank button laid over it to take the click (the cog's pattern).
           <Box key="dash-auto-switch" position="relative" flexDirection="row" alignItems="center" gap={1} paddingX={1}>
-            <Svg source={autoSwitchSvg(v.auto, nowMs - autoFlipAt)} alt={v.auto ? 'Auto on' : 'Auto off'} width={26} height={15} />
-            <Text color={v.auto ? DASH_TEXT : DASH_DIM}>Auto</Text>
+            <Svg source={autoSwitchSvg(v.auto, nowMs - autoFlipAt)} alt={v.auto ? '自動オン' : '自動オフ'} width={26} height={15} />
+            <Text color={v.auto ? DASH_TEXT : DASH_DIM}>自動</Text>
             <Box position="absolute" top={0} bottom={0} left={0} right={0} alignItems="center" justifyContent="center">
               <Button key="dash-auto" plain label={' '.repeat(24)} onPress={() => toggleAutoEffort($)} />
             </Box>
@@ -5356,7 +5355,7 @@ async function dashboardBand($: EngineInterface, e: RenderInput<'AbovePrompt'>) 
           // ones, and the desktop ignores position="relative" on a Box without absolute children. A Button is at most as
           // wide as its box, so the box keeps a cell of padding each side of the cog for the hover box.
           <Box key="dash-settings-icon" position="relative" alignItems="center" justifyContent="center" paddingX={1}>
-            <Svg source={settingsSvg(DASH_TEXT)} alt="Settings" width={14} height={14} />
+            <Svg source={settingsSvg(DASH_TEXT)} alt="設定" width={14} height={14} />
             <Box position="absolute" top={0} bottom={0} left={0} right={0} alignItems="center" justifyContent="center">
               {buttons[buttons.length - 1]}
             </Box>
@@ -5378,20 +5377,20 @@ async function effortRows($: EngineInterface, e: RenderInput<'AbovePrompt'>, opt
   const setEffort = (level: Effort) => () => pickEffort($, level)
   const notAligned = current && inUse !== 'haiku' && shownByApp && shownByApp !== current.effort
   const note = judging
-    ? 'Deciding…'
+    ? '判定中…'
     : notAligned
-      ? `/effort shows ${EFFORT_LABELS[shownByApp as Effort] ?? shownByApp}`
+      ? `/effort の表示は ${EFFORT_LABELS[shownByApp as Effort] ?? shownByApp}`
       : current
-        ? `${current.by === 'manual' ? 'You' : current.by === 'jev' ? 'Jev' : 'Haiku'}: ${current.why}`
+        ? `${current.by === 'manual' || current.by === 'named' ? '手動' : current.by === 'jev' ? 'Jev' : 'Haiku'}: ${current.why}`
         : auto
-          ? 'Picks the effort at the next prompt'
-          : 'Pick an effort'
+          ? '次のメッセージで選びます'
+          : 'エフォートを選んでください'
   return (
     <Box flexDirection="column">
       <Box flexDirection="row" gap={1} alignItems="center">
         {/* The word never breaks: the note at the end gives way first. */}
         <Box flexShrink={0}>
-          <Text dimColor>Effort</Text>
+          <Text dimColor>エフォート</Text>
         </Box>
         {EFFORTS.map(level =>
           level === effortNow ? (
@@ -5406,7 +5405,7 @@ async function effortRows($: EngineInterface, e: RenderInput<'AbovePrompt'>, opt
             key="auto"
             hotkey="a"
             variant={auto ? 'primary' : undefined}
-            label={auto ? 'Auto on' : 'Auto off'}
+            label={auto ? '自動オン' : '自動オフ'}
             onPress={() => toggleAutoEffort($)}
           />
         )}
@@ -5449,7 +5448,7 @@ async function helperEffort($: EngineInterface, prompt: string, type: string): P
   // The helper's model is not known yet: judged within the loosest Max, then held to its own model's at its spawn and requests.
   const loose = loosestCeiling()
   const effort = capped(bounded(leaned, helperFloor(config.floor, loose), loose), saving)
-  return { ...verdict, effort, why: effort !== leaned && EFFORTS.indexOf(leaned) < EFFORTS.indexOf(effort) ? `${verdict.why} (helpers start at medium)` : verdict.why }
+  return { ...verdict, effort, why: effort !== leaned && EFFORTS.indexOf(leaned) < EFFORTS.indexOf(effort) ? `${verdict.why}（サブエージェントは medium 以上）` : verdict.why }
 }
 
 /** The effort picked for this subagent, claiming a waiting pick the first time its id is seen. */
@@ -5570,7 +5569,7 @@ const mayBeCut = (usage: { output_tokens: number }, cap: number) => usage.output
 /** Haiku's summary of the transcript, or why there is none. */
 async function haikuCompaction($: EngineInterface, messages: Parameters<typeof compactTranscript>[0], instructions?: string): Promise<{ text: string } | { fail: string }> {
   const transcript = transcriptForHaiku(messages)
-  if (transcript === undefined) return { fail: 'the chat is too long for Haiku' }
+  if (transcript === undefined) return { fail: '会話が長すぎて Haiku に送れません' }
   const r = await $.model.complete({
     model: COMPACT_MODEL,
     system: COMPACT_SYSTEM,
@@ -5579,15 +5578,15 @@ async function haikuCompaction($: EngineInterface, messages: Parameters<typeof c
     effort: 'medium',
     timeoutMs: 240_000,
   })
-  if (!r.isAnswered) return { fail: 'reason' in r ? String(r.reason) : 'no answer' }
-  if (mayBeCut(r.usage, SUMMARY_MAX_TOKENS)) return { fail: 'its summary reached the token cap and may be cut off' }
-  return r.text.trim().length > 200 ? { text: r.text.trim() } : { fail: 'the summary came back empty' }
+  if (!r.isAnswered) return { fail: 'reason' in r ? String(r.reason) : '応答がありません' }
+  if (mayBeCut(r.usage, SUMMARY_MAX_TOKENS)) return { fail: '要約が長さの上限に達し、途中で切れたおそれがあります' }
+  return r.text.trim().length > 200 ? { text: r.text.trim() } : { fail: '要約が空でした' }
 }
 
 /** The quick handoff written by Haiku from the transcript, for a chat whose cache went cold, or why there is none. */
 async function haikuHandoff($: EngineInterface, messages: Parameters<typeof compactTranscript>[0]): Promise<{ text: string } | { fail: string }> {
   const transcript = transcriptForHaiku(messages)
-  if (transcript === undefined) return { fail: 'the chat is too long for Haiku' }
+  if (transcript === undefined) return { fail: '会話が長すぎて Haiku に送れません' }
   const r = await $.model.complete({
     model: COMPACT_MODEL,
     system: 'You read a conversation between a user and Claude Code, an AI coding agent, and write the handoff the user asks for.',
@@ -5597,9 +5596,9 @@ async function haikuHandoff($: EngineInterface, messages: Parameters<typeof comp
     // Someone waits on it: a reply at the cap takes some 90 seconds at the speed measured (about 200 tokens a second).
     timeoutMs: 120_000,
   })
-  if (!r.isAnswered) return { fail: 'reason' in r ? String(r.reason) : 'no answer' }
-  if (mayBeCut(r.usage, HANDOFF_MAX_TOKENS)) return { fail: 'its handoff reached the token cap and may be cut off' }
-  return r.text.trim().length > 100 ? { text: r.text.trim() } : { fail: 'the handoff came back empty' }
+  if (!r.isAnswered) return { fail: 'reason' in r ? String(r.reason) : '応答がありません' }
+  if (mayBeCut(r.usage, HANDOFF_MAX_TOKENS)) return { fail: '引き継ぎが長さの上限に達し、途中で切れたおそれがあります' }
+  return r.text.trim().length > 100 ? { text: r.text.trim() } : { fail: '引き継ぎが空でした' }
 }
 
 export const register: Register = (on, options) => {
@@ -5640,7 +5639,7 @@ export const register: Register = (on, options) => {
       if (now !== '' && now !== compactAskedIn) {
         compactAskedIn = ''
         compactTurnedDown = true
-        return { skip: 'Compact was pressed in another chat' }
+        return { skip: '別の会話で圧縮が押されました' }
       }
     }
     // The chat is compacted (typed, automatic, or the mod's own): the app's reading of the cache is not taken again till
@@ -5658,12 +5657,12 @@ export const register: Register = (on, options) => {
     }
     if (e.agentId !== undefined || config.compactWith !== 'haiku') return passOn()
     // Ahead-of-time summaries would be written by the chat's model and then not used: none.
-    if (e.trigger === 'precompute') return { skip: 'effortless compacts with Haiku when it is time' }
+    if (e.trigger === 'precompute') return { skip: '圧縮は、時機が来たら effortless が Haiku で行います' }
     // The transcript comes with the event; read it if not (a test's engine hands none).
     const messages = Array.isArray(e.messages) && e.messages.length ? e.messages : await $.session.messages().catch(() => [])
     const got = await haikuCompaction($, messages, e.instructions).catch((error: unknown) => ({ fail: String(error).slice(0, 80) }))
     if ('fail' in got) {
-      $.ui.toast(`effortless: Haiku could not compact (${got.fail}). The chat's own model does it.`)
+      $.ui.toast(`effortless: Haiku で圧縮できませんでした（${got.fail}）。会話のモデルで圧縮します。`)
       return passOn()
     }
     lastHaikuCompact = Date.now()
@@ -5727,7 +5726,7 @@ export const register: Register = (on, options) => {
     ])
     // The command file lists /effortless before the session starts; registering it here makes plain /effortless the
     // mod's own command afterwards, instead of the file run as a skill.
-    void $.command.register({ name: 'effortless', description: 'effortless: settings, debug, handoff, setup, bench, auto, stats.' }).catch(() => undefined)
+    void $.command.register({ name: 'effortless', description: 'effortless の設定・引き継ぎ・統計など（settings, handoff, setup, bench, auto, stats, update, debug）' }).catch(() => undefined)
     void $.fs.read(`${$.plugin.root}/.claude-plugin/plugin.json`).then(t => { ownVersion = String(JSON.parse(String(t)).version ?? '') }).catch(() => undefined)
     void afterLoad($).catch(() => undefined)
     void drainSetupSave($).catch(() => undefined)
@@ -5757,7 +5756,7 @@ export const register: Register = (on, options) => {
       }
     }
     if (e.reason !== 'unload' && e.sessionId === handoffChat && handoffPhase !== 'idle' && handoffPhase !== 'clearing')
-      await callOffHandoff($, `called off: its chat was left, so nothing was ${handoffPhase === 'ready' ? '' : 'written or '}cleared`).catch(() => undefined)
+      await callOffHandoff($, `取り消しました: 会話を離れたため、${handoffPhase === 'ready' ? '' : '何も書かず、'}消去もしていません`).catch(() => undefined)
     return next(e)
   })
 
@@ -5799,10 +5798,10 @@ export const register: Register = (on, options) => {
       chatMoves++
       if (handoffPhase === 'turn') {
         if (handoffTurnId === undefined) handoffTurnId = e.turnId
-        else if (e.turnId !== handoffTurnId) void callOffHandoff($, 'called off: another turn began, so its answer cannot be told apart. Nothing was cleared').catch(() => undefined)
+        else if (e.turnId !== handoffTurnId) void callOffHandoff($, '取り消しました: 別の応答が始まり、引き継ぎの答えと区別できません。会話は消去していません').catch(() => undefined)
       }
       // Written and waiting for the press: the chat went on past it, so it no longer covers all of the work.
-      else if (handoffPhase === 'ready') void callOffHandoff($, 'called off: the chat went on after it was written. Nothing was cleared').catch(() => undefined)
+      else if (handoffPhase === 'ready') void callOffHandoff($, '取り消しました: 作成の後に会話が進みました。会話は消去していません').catch(() => undefined)
     }
     try {
       return await next(e)
@@ -5865,7 +5864,7 @@ export const register: Register = (on, options) => {
       resetHandoff()
       await update($, handoffStage, () => null)
       await update($, handoffCard, () => null)
-      $.ui.toast('effortless: the handoff was not written, nothing was cleared')
+      $.ui.toast('effortless: 引き継ぎを作成できませんでした。会話は消去していません')
     }
     return result
   })
@@ -5882,23 +5881,23 @@ export const register: Register = (on, options) => {
       // update runs behind (left by a reload mid-update).
       if (updateRunning) {
         const running = await read($, updateCard)
-        return { text: `Already updating${running ? ` to ${running.version}` : ''}.` }
+        return { text: `${running ? `${running.version} に` : ''}更新中です。` }
       }
       await update($, updateCard, c => (c && (c.stage === 'done' || c.stage === 'failed' || c.stage === 'updating') ? null : c))
       const found = await checkUpdate($).catch((error: unknown): UpdateFound => {
-        lastUpdateCheck = `check failed: ${String(error).slice(0, 120)}`
+        lastUpdateCheck = `確認に失敗: ${String(error).slice(0, 120)}`
         return 'unknown'
       })
       await showHeldBack($, found)
       const card = await read($, updateCard)
       if (!card || card.stage === 'done')
-        return { text: found === 'newest' ? `effortless ${lastLook.installed ?? (await installedVersion($)) ?? ''} is the newest (${lastUpdateCheck}).` : `Could not tell whether a newer effortless is out (${lastUpdateCheck}).` }
+        return { text: found === 'newest' ? `effortless ${lastLook.installed ?? (await installedVersion($)) ?? ''} が最新の版です（${lastUpdateCheck}）。` : `新しい版があるか確認できませんでした（${lastUpdateCheck}）。` }
       void runUpdate($, card)
-      return { text: `Updating to ${card.version}…` }
+      return { text: `${card.version} に更新しています…` }
     }
     if (arg === 'auto') {
       await toggleAutoEffort($)
-      return { text: (await read($, isAuto)) ? 'Auto on: effort is picked for every prompt.' : 'Auto off: the effort is yours.' }
+      return { text: (await read($, isAuto)) ? '自動をオンにしました。メッセージごとにエフォートを選びます。' : '自動をオフにしました。エフォートは手動で選びます。' }
     }
     // A test aid: marks the cache cold now, so the Compact button can be tried without waiting out the hour.
     if (arg === 'hot') {
@@ -5907,20 +5906,20 @@ export const register: Register = (on, options) => {
       await $.store.set('hotClosed', null).catch(() => undefined)
       await update($, hot, () => ({ kind: 'five_hour', percent: 82, resetsAt: new Date(Date.now() + 2 * 3600_000).toISOString() }))
       $.ui.invalidate('ui.render')
-      return { text: 'The running-hot band is showing now (a test). It goes away at the next check unless a limit really is close.' }
+      return { text: '利用上限の帯を試しに表示しました。実際に上限が近くなければ、次の確認で消えます。' }
     }
     if (arg === 'down') {
       await update($, judgeDownHidden, () => null)
-      await update($, judgeDown, () => 'Jev is out of credits (402)')
+      await update($, judgeDown, () => 'Jev の残高がありません (402)')
       $.ui.invalidate('ui.render')
-      return { text: 'The judge-down band is showing now (a test). It goes away once the judge answers again.' }
+      return { text: '判定の不調の帯を試しに表示しました。次に判定が応答すると消えます。' }
     }
     if (arg === 'swamp') {
       // Shows the swamp band now, to try it: the next check puts back the real figure.
       await update($, swampHiddenAt, () => null)
       await update($, swamped, () => SWAMP_TOKENS)
       $.ui.invalidate('ui.render')
-      return { text: 'The swamp band is showing now (a test). It goes away at the next check unless the chat really is swamped.' }
+      return { text: 'コンテキスト増加の帯を試しに表示しました。実際に増えていなければ、次の確認で消えます。' }
     }
     if (arg === 'save') return { text: await toggleSave($) }
     if (arg === 'handoff off') {
@@ -5928,9 +5927,9 @@ export const register: Register = (on, options) => {
       // An auto handoff asked or being written is held off in this chat, as Not now does.
       if (autoAsk || handoffAuto !== undefined) {
         await callOffAutoHandoff($)
-        return { text: 'The auto handoff is called off.' }
+        return { text: '自動の引き継ぎを取り消しました。' }
       }
-      if (await callOffHandoff($)) return { text: 'The handoff is called off.' }
+      if (await callOffHandoff($)) return { text: '引き継ぎを取り消しました。' }
       // Typed while the band counted down, the band went as the box filled: this chat is held off all the same.
       if (config.autoHandoff !== 'off') {
         const chat = await $.session.id().catch(() => '')
@@ -5938,10 +5937,10 @@ export const register: Register = (on, options) => {
         if (chat && percent !== undefined) {
           const quietBelow = Math.max(autoHold.get(chat)?.quietBelow ?? 0, percent + AUTO_REGROW)
           autoHold.set(chat, { quietBelow, misses: 0 })
-          return { text: `No handoff is waiting. No auto handoff in this chat until its context reaches ${Math.min(100, quietBelow)}%.` }
+          return { text: `待機中の引き継ぎはありません。この会話では、コンテキストが ${Math.min(100, quietBelow)}% になるまで自動の引き継ぎを行いません。` }
         }
       }
-      return { text: 'No handoff is waiting to be called off.' }
+      return { text: '取り消す引き継ぎはありません。' }
     }
     if (arg === 'handoff go') return { text: goReadyHandoff($) }
     if (arg === 'handoff' || arg === 'handoff full') {
@@ -5950,53 +5949,53 @@ export const register: Register = (on, options) => {
       if (!(await startHandoff($, full, after)))
         return {
           text: handoffPhase === 'ready'
-            ? 'A written handoff waits on the band. Run /effortless handoff go to clear the chat and send it, or /effortless handoff off to call it off.'
+            ? '作成済みの引き継ぎが帯で待っています。会話を消去して送るには /effortless handoff go、取り消すには /effortless handoff off を実行してください。'
             : handoffPhase === 'clearing'
               ? CLEARING_SAID
               : handoffPhase === 'idle'
-                ? 'The handoff did not start: the note above says why.'
-                : 'A handoff is already under way. Run /effortless handoff off to call it off.',
+                ? '引き継ぎを始められませんでした。理由は上の通知のとおりです。'
+                : '別の引き継ぎが進行中です。取り消すには /effortless handoff off を実行してください。',
         }
       const what = handoffWhat({ kind: full ? 'full' : 'quick', after }, config.handoffSkill)
-      return { text: `Writing the ${full ? 'full' : 'quick'} handoff. ${what.by}. ${what.then}` }
+      return { text: `${full ? '詳細な' : '簡易な'}引き継ぎを始めます。${what.by}。${what.then}` }
     }
     if (arg === 'debug') {
-      const ago = (t: number) => (t ? `${Math.round((Date.now() - t) / 1000)}s ago` : 'never')
+      const ago = (t: number) => (t ? `${Math.round((Date.now() - t) / 1000)} 秒前` : 'なし')
       const lastFork = (await $.store.get('lastFork').catch(() => null)) as { at: number; outcome: string } | null
       return {
         text: [
           `session.start ${ago(sessionStarted)}`,
-          `app SessionStart: ${classicStart ? `${ago(classicStart.at)} (${classicStart.said})` : 'never'}`,
-          `cache: ${cacheExpires === 0 ? 'not started' : `${await cacheMinutes($)} min left`}, shown ${await read($, cacheLeft)}, ttl ${cacheTtl}, last reply ${lastResponseAt ? ago(lastResponseAt) : 'none seen'}, replies seen ${repliesSeen}, forced ${coldForced}`,
-          `band asked for ${renderCalls} times, last ${ago(lastRenderAt)}`,
-          `band error: ${lastRenderError || 'none'}`,
-          `last draw: ${lastRenderBranch || 'none'}`,
-          `app sent: ${lastRenderProps || 'nothing'}`,
-          `settings open: ${await read($, settingsOpen)}`,
-          `setup step: ${await read($, setupStep)}`,
-          `handoff: ${await read($, handoffStage)}`,
-          `last fork: ${lastFork ? `${lastFork.outcome}, ${ago(lastFork.at)}` : 'none'}`,
-          `hidden: ${config.hide.join(',') || 'nothing'}`,
+          `アプリの SessionStart: ${classicStart ? `${ago(classicStart.at)}（${classicStart.said}）` : 'なし'}`,
+          `キャッシュ: ${cacheExpires === 0 ? '未開始' : `残り ${await cacheMinutes($)} 分`}、表示 ${await read($, cacheLeft)}、有効期間 ${cacheTtl}、最後の応答 ${ago(lastResponseAt)}、応答の数 ${repliesSeen}、試しの期限切れ ${coldForced}`,
+          `帯の描画 ${renderCalls} 回、最後 ${ago(lastRenderAt)}`,
+          `帯のエラー: ${lastRenderError || 'なし'}`,
+          `最後に描いた物: ${lastRenderBranch || 'なし'}`,
+          `アプリから届いた値: ${lastRenderProps || 'なし'}`,
+          `設定の画面: ${await read($, settingsOpen)}`,
+          `初期設定の段階: ${await read($, setupStep)}`,
+          `引き継ぎ: ${await read($, handoffStage)}`,
+          `最後の引き継ぎの作成: ${lastFork ? `${lastFork.outcome}、${ago(lastFork.at)}` : 'なし'}`,
+          `表示しない項目: ${config.hide.join(',') || 'なし'}`,
           lastRequest
-            ? `last request: app asked ${lastRequest.appModel} at ${lastRequest.appEffort ?? 'none'}, sent ${lastRequest.model} at ${lastRequest.effort ?? 'none'}${lastRequest.model === lastRequest.appModel && lastRequest.effort === lastRequest.appEffort ? ' (unchanged)' : ' (changed by effortless)'}, ${ago(lastRequest.at)}`
-            : 'last request: none yet',
-          `compact with: ${config.compactWith}${lastHaikuCompact ? `, last by Haiku ${ago(lastHaikuCompact)}` : ''}`,
+            ? `最後のリクエスト: アプリの指定 ${lastRequest.appModel} / ${lastRequest.appEffort ?? 'なし'}、送信 ${lastRequest.model} / ${lastRequest.effort ?? 'なし'}${lastRequest.model === lastRequest.appModel && lastRequest.effort === lastRequest.appEffort ? '（変更なし）' : '（effortless が変更）'}、${ago(lastRequest.at)}`
+            : '最後のリクエスト: なし',
+          `圧縮のモデル: ${config.compactWith}${lastHaikuCompact ? `、Haiku での最後の圧縮 ${ago(lastHaikuCompact)}` : ''}`,
           // Why an auto handoff would not be written now, and the share this chat is held below.
-          `auto handoff: ${config.autoHandoff}, held by ${(await autoHeld($)) || 'nothing'}, chat held below ${autoHold.get(await $.session.id().catch(() => ''))?.quietBelow ?? 0}%`,
+          `自動の引き継ぎ: ${config.autoHandoff}、止めている理由 ${(await autoHeld($)) || 'なし'}、この会話で行わない範囲 ${autoHold.get(await $.session.id().catch(() => ''))?.quietBelow ?? 0}% 未満`,
         ].join(' | ') +
           // On its own line, easy to find: the model and effort the last request actually ran on.
           `
-model used: ${lastRequest ? `${lastRequest.model} at ${lastRequest.effort ?? 'none'}` : 'none yet'}`,
+使用したモデル: ${lastRequest ? `${lastRequest.model} / ${lastRequest.effort ?? 'なし'}` : 'なし'}`,
       }
     }
     if (arg === 'settings' || arg === '') {
       await openPluginSettings($)
-      return { text: 'The effortless settings are open above the prompt.' }
+      return { text: '入力欄の上に設定の画面を開きました。' }
     }
     if (arg === 'setup') {
       await update($, setupStep, () => 'pick')
       $.ui.invalidate('ui.render')
-      return { text: 'The effortless setup is open above the prompt.' }
+      return { text: '入力欄の上に初期設定を開きました。' }
     }
     if (arg === 'bench') {
       const cases = (JSON.parse(await $.fs.read(`${$.plugin.root}/bench/judge-cases.json`)) as { cases: BenchCase[] }).cases
@@ -6008,7 +6007,7 @@ model used: ${lastRequest ? `${lastRequest.model} at ${lastRequest.effort ?? 'no
       await $.fs.write(`${out}.md`, report)
       return { text: `${report}
 
-Saved to ${out}.md and .json` }
+${out}.md と .json に保存しました` }
     }
     if (arg === 'cold') {
       coldForced = true
@@ -6017,10 +6016,10 @@ Saved to ${out}.md and .json` }
       cacheGen++
       await update($, cacheLeft, () => 0)
       $.ui.invalidate('ui.render')
-      return { text: 'The cache shows as cold now (a test). Compact is in the footer. The next response restarts the countdown.' }
+      return { text: 'キャッシュ切れの表示を試しに出しました。次の応答で残り時間の表示に戻ります。' }
     }
-    if (arg === 'stats' || arg === 'saved') return { text: `Auto, this session:\n${savedText(await read($, saved))}` }
-    return { text: `No such command: ${arg}. Use settings, handoff, setup, bench, auto, stats, debug or update.` }
+    if (arg === 'stats' || arg === 'saved') return { text: `この会話での自動の実績:\n${savedText(await read($, saved))}` }
+    return { text: `「${arg}」というコマンドはありません。使えるのは settings, handoff, setup, bench, auto, stats, update, debug です。` }
   })
 
   on('prompt.submit', async ($, e, nextRaw) => {
@@ -6091,7 +6090,7 @@ ${text}` : text
     const named = !slash ? namedEffort(text) : undefined
     if (named) {
       const inUse = await sessionModel($)
-      const applied: Pick = { model: inUse, effort: named, why: 'you asked for it', by: 'named' }
+      const applied: Pick = { model: inUse, effort: named, why: 'メッセージで指定', by: 'named' }
       const running = await read($, pick)
       if (midTurn && running && EFFORTS.indexOf(named) < EFFORTS.indexOf(goesOut(running, modelId))) heldPick = applied
       else {
@@ -6134,7 +6133,7 @@ ${text}` : text
       $.ui.invalidate('ui.render')
       // No verdict: the effort in force stays. One named for the prompt before ran past Min and Max for that prompt alone.
       if (!verdict && !midTurn && now?.by === 'named')
-        await choose($, { ...now, effort: bounded(now.effort, config.floor, loosestCeiling()), why: 'kept: no verdict', by: 'haiku' })
+        await choose($, { ...now, effort: bounded(now.effort, config.floor, loosestCeiling()), why: '判定の答えがないため前の水準のまま', by: 'haiku' })
       if (verdict) {
         // Effort follows the verdict at once. The model stays the one the person picked.
         const saving = (await read($, saveUntil)) !== null
@@ -6198,10 +6197,10 @@ ${text}` : text
       if (isByPerson || takesApp) {
         await update($, isAuto, () => false)
         await $.store.set('isAuto', false)
-        await choose($, { model: await sessionModel($), effort: seen, why: 'your pick in the app', by: 'manual' })
+        await choose($, { model: await sessionModel($), effort: seen, why: 'アプリの操作で選択', by: 'manual' })
         void proof($, `request ${e.index}: you set effort ${seen} yourself, Auto off`)
         // The app has no event for its effort picker: this is the first request after the pick, so say it plainly.
-        $.ui.toast(`effortless: Auto is off. You picked ${EFFORT_LABELS[seen as Effort] ?? seen}; turn Auto on to hand it back.`)
+        $.ui.toast(`effortless: ${EFFORT_LABELS[seen as Effort] ?? seen} を手動で選んだため、自動をオフにしました。自動に戻すには、自動をオンにしてください。`)
         return yield* send(e)
       }
     }
@@ -6276,12 +6275,12 @@ ${text}` : text
     // Save mode paints the level in the running-hot band's ember until the limit resets.
     const saving = (await read($, saveUntil)) !== null
     const label = v.judging
-      ? 'Deciding…'
+      ? '判定中…'
       : v.switchedNow
         ? `${EFFORT_LABELS[v.switchedNow.from]} → ${EFFORT_LABELS[v.switchedNow.to]}`
         : effortNow
           ? EFFORT_LABELS[effortNow]
-          : 'Auto'
+          : '自動'
     return (
       <Box flexDirection="row" gap={1} alignItems="center">
         {e.props.modes.length > 0 ? <Text dimColor>{e.props.modes.join(' & ')}</Text> : null}
@@ -6290,7 +6289,7 @@ ${text}` : text
         {v.auto && v.pausedNow ? (
           // Models not listed in cacheSafe (such as Fable 5.1 and older): Auto waits, as an effort change may rewrite the cache.
           <Text dimColor hover={{ scope: 'effort', backgroundColor: HOVER_BOX }}>
-            {' Paused '}
+            {' 一時停止 '}
           </Text>
         ) : v.auto ? (
           <Text color={saving ? EMBER : ACCENT} bold hover={{ scope: 'effort', backgroundColor: HOVER_BOX }}>
@@ -6298,7 +6297,7 @@ ${text}` : text
           </Text>
         ) : (
           <Text dimColor hover={{ scope: 'effort', backgroundColor: HOVER_BOX }}>
-            {' Off '}
+            {' オフ '}
           </Text>
         )}
         {/* The one thing to click: it switches Auto off and on. Text cannot be clicked, so it is a small button. */}
@@ -6308,7 +6307,7 @@ ${text}` : text
           <Button
             key="setup"
             plain
-            label=" Setup "
+            label=" 初期設定 "
             hover={{ scope: 'setup', backgroundColor: HOVER_BOX }}
             onPress={async () => {
               await update($, setupStep, () => 'pick')
@@ -6339,7 +6338,7 @@ ${text}` : text
             key="handoff"
             plain
             dimColor={!advised}
-            label={handoffNow ? ' … ' : advised ? ' ⇥ Handoff ' : ' ⇥ '}
+            label={handoffNow ? ' … ' : advised ? ' ⇥ 引き継ぎ ' : ' ⇥ '}
             hover={{ scope: 'handoff', backgroundColor: HOVER_BOX }}
             onPress={async () => ((await read($, handoffPick)) ? closeHandoffBar($) : openHandoffBar($))}
           />
@@ -6408,10 +6407,10 @@ ${text}` : text
     const took = Math.max(1, Math.round(e.props.durationMs / 1000))
     return (
       <Box key="turn-line" flexDirection="row" gap={1}>
-        <Text dimColor>{`${e.props.word} ${took < 60 ? `${took}s` : `${Math.floor(took / 60)}m ${took % 60}s`}`}</Text>
-        <Text color={ACCENT}>{`✦ ${effortNow ? EFFORT_LABELS[effortNow] : 'Auto'}`}</Text>
+        <Text dimColor>{`${e.props.word} ${took < 60 ? `${took}秒` : `${Math.floor(took / 60)}分${took % 60}秒`}`}</Text>
+        <Text color={ACCENT}>{`✦ ${effortNow ? EFFORT_LABELS[effortNow] : '自動'}`}</Text>
         {v.cacheNow === null ? null : (
-          <Text dimColor={cacheColor(v.cacheNow) === undefined} color={cacheColor(v.cacheNow)}>{`· ${v.cacheNow <= 0 ? 'cache cold' : `cache ${cacheLabel(v.cacheNow)}`}`}</Text>
+          <Text dimColor={cacheColor(v.cacheNow) === undefined} color={cacheColor(v.cacheNow)}>{`· ${v.cacheNow <= 0 ? 'キャッシュの期限切れ' : `キャッシュ ${cacheLabel(v.cacheNow)}`}`}</Text>
         )}
       </Box>
     )
@@ -6558,10 +6557,10 @@ ${text}` : text
       const hidden = (draft.hide ?? config.hide.join(',')).split(',').filter(Boolean)
       const judgeName = shown.judge === 'haiku' ? 'Haiku' : hasKey || shown.judge === 'jev' ? 'Haiku + Jev' : 'Haiku'
       const summaries: Record<SettingsCard, string> = {
-        effort: `${BIAS_WORDS[shown.bias + 2]} · ${shown.floor} to ${shown.ceiling}${shown.fableCeiling !== 'same' ? ` · Fable/Mythos to ${EFFORTS[Math.max(EFFORTS.indexOf(shown.floor), EFFORTS.indexOf(shown.fableCeiling))]}` : ''}${shown.helpers === 'on' ? ' · helpers' : ''}`,
-        judge: tested && tested.ok !== null ? `${judgeName} · ${tested.ok ? 'working' : 'failing'}` : judgeName,
-        handoff: `${shown.handoffSkill ? `/${shown.handoffSkill}` : 'Built in'} · compact alert at ${shown.swampAt}%`,
-        show: `${shown.layout === 'minimal' ? 'Minimal' : 'Dashboard'} · ${2 - ['timer', 'reason'].filter(h => hidden.includes(h)).length} of 2 on`,
+        effort: `${BIAS_WORDS[shown.bias + 2]} · ${shown.floor}〜${shown.ceiling}${shown.fableCeiling !== 'same' ? ` · Fable/Mythos は ${EFFORTS[Math.max(EFFORTS.indexOf(shown.floor), EFFORTS.indexOf(shown.fableCeiling))]} まで` : ''}${shown.helpers === 'on' ? ' · サブエージェントも判定' : ''}`,
+        judge: tested && tested.ok !== null ? `${judgeName} · ${tested.ok ? '応答あり' : '応答なし'}` : judgeName,
+        handoff: `${shown.handoffSkill ? `/${shown.handoffSkill}` : '標準の引き継ぎ'} · ${shown.swampAt}% で通知`,
+        show: `${shown.layout === 'minimal' ? '最小表示' : 'ダッシュボード'} · 項目 ${2 - ['timer', 'reason'].filter(h => hidden.includes(h)).length}/2`,
       }
       // The cache timer, the judge's line (who picked and how sure) and the three alerts can be switched off here (an
       // alert's ✕ only closes it for now); the rest is the mod itself. A ticked box in plain text, dim when off: lighter than a row of white buttons.
@@ -6573,9 +6572,9 @@ ${text}` : text
             onPress={() => set('hide')(after.join(','))} />
         )
       }
-      const toggles = ([['timer', 'Cache timer'], ['reason', 'Judge line']] as const).map(box)
+      const toggles = ([['timer', 'キャッシュの残り時間'], ['reason', '判定の理由']] as const).map(box)
       // The alerts sit in the Handoff card, next to the share of context the context alert waits for.
-      const alertToggles = ([['swamp', 'Context alert'], ['hot', 'Running low alert'], ['cold', 'Cold cache alert']] as const).map(box)
+      const alertToggles = ([['swamp', 'コンテキスト増加の通知'], ['hot', '利用上限の通知'], ['cold', 'キャッシュ切れの通知']] as const).map(box)
       // The slider: five stops, the marker on the one in force. No animation, a click moves it.
       const track: unknown[] = []
       for (const n of [-2, -1, 0, 1, 2]) {
@@ -6643,11 +6642,11 @@ ${text}` : text
             <Box key="settings-bar" position="absolute" top={-1} left={0} right={0} height={3.5} overflow="hidden" backgroundColor={DASH_HEAD}>
               {/* The mark, big, tilted and cut off by the bar's edges, behind the title and the buttons. */}
               <Box key="settings-bar-mark" position="absolute" top={-2} right={20} marginTop={1}>
-                <Svg source={SETTINGS_MARK} alt="effortless mark" width={140} height={140} />
+                <Svg source={SETTINGS_MARK} alt="effortless" width={140} height={140} />
               </Box>
               {/* A hairline along the bar's bottom: a one-pixel image stretched across (a Box cannot draw one pixel). */}
               <Box key="settings-rule" position="absolute" bottom={0} left={0} right={0} height={1} alignItems="flex-end">
-                <Svg source={`<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1" viewBox="0 0 1600 1" preserveAspectRatio="none"><rect width="1600" height="1" fill="${DASH_EDGE}"/></svg>`} alt="rule" width={1600} height={1} />
+                <Svg source={`<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1" viewBox="0 0 1600 1" preserveAspectRatio="none"><rect width="1600" height="1" fill="${DASH_EDGE}"/></svg>`} alt="区切り" width={1600} height={1} />
               </Box>
             </Box>
           ) : null}
@@ -6662,47 +6661,47 @@ ${text}` : text
             <Text color="#6b6b73">{ownVersion ? `v${ownVersion} fork` : 'fork'}</Text>
             {/* Inside a part: Back to the cards, then the part's name. */}
             {card === null ? (
-              <Text dimColor>Settings</Text>
+              <Text dimColor>設定</Text>
             ) : (
               <Box key="settings-trail" flexDirection="row" alignItems="center" gap={1}>
                 {/* A real button: a dim "Settings" in a trail did not read as a way back. */}
-                <Button key="settings-back" variant="secondary" label="← Back" onPress={openCard(null)} />
+                <Button key="settings-back" variant="secondary" label="← 戻る" onPress={openCard(null)} />
                 <Text color={DASH_TEXT} bold>{CARDS.find(c => c.id === card)?.title}</Text>
               </Box>
             )}
-            {dirty ? <Text dimColor> · unsaved changes</Text> : null}
+            {dirty ? <Text dimColor> · 未保存の変更あり</Text> : null}
           </Box>,
           <Box key="settings-actions" {...(term ? { flexShrink: 1, flexWrap: 'wrap', columnGap: 2 } : { position: 'absolute', top: 0, right: 2, height: 2.5, gap: 2 })} flexDirection="row" alignItems="center">
             {checking === 'checking' ? (
-              <Text dimColor>Checking…</Text>
+              <Text dimColor>確認中…</Text>
             ) : checking === 'newest' ? (
-              <Text dimColor>✓ Up to date</Text>
+              <Text dimColor>✓ 最新の版です</Text>
             ) : checking === 'failed' ? (
-              <Button key="settings-check-update" plain dimColor label="Could not check · Try again" onPress={() => void checkUpdateNow($)} />
+              <Button key="settings-check-update" plain dimColor label="確認できませんでした · 再試行" onPress={() => void checkUpdateNow($)} />
             ) : checking.startsWith('found ') && (!ownVersion || isNewer(checking.slice(6), ownVersion)) ? (
-              <Button key="settings-update" variant="primary" label={`Update to ${checking.slice(6)}`} onPress={async () => {
+              <Button key="settings-update" variant="primary" label={`${checking.slice(6)} に更新`} onPress={async () => {
                 const card = await read($, updateCard)
                 await update($, updateCheck, () => 'idle')
                 if (card) void runUpdate($, card)
                 await close()
               }} />
             ) : (
-              <Button key="settings-check-update" plain dimColor label="Check for updates" onPress={() => void checkUpdateNow($)} />
+              <Button key="settings-check-update" plain dimColor label="更新を確認" onPress={() => void checkUpdateNow($)} />
             )}
             {/* A terminal without link support prints the whole address after the label, so there it copies instead. */}
             {term ? (
-              <Button key="settings-bug" plain dimColor label="Report a bug" onPress={async () => {
+              <Button key="settings-bug" plain dimColor label="不具合を報告" onPress={async () => {
                 const r = await $.ui.copy({ text: bugUrl, surface: e.surface }).catch(() => ({ isCopied: false as const }))
-                $.ui.toast(r.isCopied ? `Bug report link copied: ${bugUrl}` : `effortless: report a bug at ${bugUrl}`)
+                $.ui.toast(r.isCopied ? `不具合の報告先をコピーしました: ${bugUrl}` : `effortless: 不具合の報告先: ${bugUrl}`)
               }} />
             ) : (
-              <Text color="#9a9aa3"><Link href={bugUrl} label="Report a bug" /></Text>
+              <Text color="#9a9aa3"><Link href={bugUrl} label="不具合を報告" /></Text>
             )}
             {/* Grey and inert until something changed: there is nothing to save. */}
             {dirty ? (
-              <Button key="settings-save" variant="primary" hotkey="s" label="Save" onPress={() => saveDraft($)} />
+              <Button key="settings-save" variant="primary" hotkey="s" label="保存" onPress={() => saveDraft($)} />
             ) : (
-              <Button key="settings-save" variant="secondary" dimColor label="Save" onPress={() => {}} />
+              <Button key="settings-save" variant="secondary" dimColor label="保存" onPress={() => {}} />
             )}
             <Button key="settings-close" plain label="✕" onPress={close} />
           </Box>,
@@ -6755,43 +6754,43 @@ ${text}` : text
               <Text dimColor wrap="truncate">{CARDS.find(c => c.id === card)?.about}</Text>
               <Box flexDirection="row" flexWrap="wrap" gap={1} alignItems="center">
                 {card === 'effort' ? [
-            <Text key="cheap" dimColor>Cheaper</Text>,
+            <Text key="cheap" dimColor>節約</Text>,
             <Box key="track" flexDirection="row" alignItems="center">
               {track}
             </Box>,
-            <Text key="smart" dimColor>Smarter</Text>,
+            <Text key="smart" dimColor>品質</Text>,
             <Box key="gap" width={2} />,
-            pick({ key: "settings-floor", label: "Min", value: shown.floor, options: opts(EFFORTS), onSelect: set('floor') }),
-            pick({ key: "settings-ceiling", label: "Max", value: shown.ceiling, options: opts(EFFORTS), onSelect: set('ceiling') }),
+            pick({ key: "settings-floor", label: "下限", value: shown.floor, options: opts(EFFORTS), onSelect: set('floor') }),
+            pick({ key: "settings-ceiling", label: "上限", value: shown.ceiling, options: opts(EFFORTS), onSelect: set('ceiling') }),
             // Fable's own Max (Mythos is the same model): same follows the Max above; a level caps Auto on Fable and Mythos alone.
-            pick({ key: "settings-fable-ceiling", label: "Fable/Mythos max", value: shown.fableCeiling, options: [{ value: 'same', label: 'same as Max' }, ...opts(EFFORTS)], onSelect: set('fableCeiling'), row: true }),
+            pick({ key: "settings-fable-ceiling", label: "Fable/Mythos の上限", value: shown.fableCeiling, options: [{ value: 'same', label: '上限と同じ' }, ...opts(EFFORTS)], onSelect: set('fableCeiling'), row: true }),
             // Effort for helpers on a row of its own: the dashboard's Auto switch exactly (switch, word, slide,
             // one blank button laid over both), then what it does now.
             <Box key="settings-helpers-row" width="100%" flexDirection="row" alignItems="center" gap={1}>
               {Svg && !term ? (
                 <Box key="settings-helpers" position="relative" flexDirection="row" alignItems="center" gap={1} paddingX={1}>
-                  <Svg source={autoSwitchSvg(shown.helpers === 'on', helpersNow - helpersFlipAt)} alt={shown.helpers === 'on' ? 'Helpers on' : 'Helpers off'} width={26} height={15} />
-                  <Text color={shown.helpers === 'on' ? DASH_TEXT : DASH_DIM}>Helpers</Text>
+                  <Svg source={autoSwitchSvg(shown.helpers === 'on', helpersNow - helpersFlipAt)} alt={shown.helpers === 'on' ? 'サブエージェントの判定オン' : 'サブエージェントの判定オフ'} width={26} height={15} />
+                  <Text color={shown.helpers === 'on' ? DASH_TEXT : DASH_DIM}>サブエージェント</Text>
                   {/* The cards' cover: no-break spaces (plain ones collapse to a dot), wider than the switch and its
                       word, clipped to them, so the click reaches both edges. */}
                   <Box position="absolute" top={0} bottom={0} left={0} right={0} flexDirection="row" alignItems="center" justifyContent="center" overflow="hidden">
                     <Box flexShrink={0}>
-                      <Button key="settings-helpers-switch" plain hover={{ backgroundColor: '#00000000' }} label={'\u00a0'.repeat(40)} onPress={() => set('helpers')(shown.helpers === 'on' ? 'off' : 'on')} />
+                      <Button key="settings-helpers-switch" plain hover={{ backgroundColor: '#00000000' }} label={'\u00a0'.repeat(70)} onPress={() => set('helpers')(shown.helpers === 'on' ? 'off' : 'on')} />
                     </Box>
                   </Box>
                 </Box>
               ) : (
-                <Button key="settings-helpers-switch" plain label={`${shown.helpers === 'on' ? '◉' : '○'} Helpers`} onPress={() => set('helpers')(shown.helpers === 'on' ? 'off' : 'on')} />
+                <Button key="settings-helpers-switch" plain label={`${shown.helpers === 'on' ? '◉' : '○'} サブエージェント`} onPress={() => set('helpers')(shown.helpers === 'on' ? 'off' : 'on')} />
               )}
-              <Text dimColor wrap="truncate">{shown.helpers === 'on' ? "The judge picks each subagent's effort, medium or more" : "Subagents run at the chat's effort"}</Text>
+              <Text dimColor wrap="truncate">{shown.helpers === 'on' ? 'エフォートを medium 以上で個別に判定します' : '会話と同じエフォートで動かします'}</Text>
             </Box>,
 ] : card === 'judge' ? [
-            pick({ key: "settings-judge-pick", value: shown.judge, options: [{ value: 'auto', label: hasKey ? 'Haiku + Jev' : 'Haiku (Jev if added)' }, { value: 'haiku', label: 'Haiku only' }], onSelect: v => set('judge')(v === 'haiku' ? 'haiku' : 'auto') }),
+            pick({ key: "settings-judge-pick", value: shown.judge, options: [{ value: 'auto', label: hasKey ? 'Haiku + Jev' : 'Haiku（Jev を追加可）' }, { value: 'haiku', label: 'Haiku のみ' }], onSelect: v => set('judge')(v === 'haiku' ? 'haiku' : 'auto') }),
             ...(shown.judge !== 'haiku'
-              ? [field('key-field', <Input key="settings-key" placeholder={hasKey ? 'Key saved. Paste to replace' : 'Paste TypeSafe key'}
-                  value={draft.key ?? ''} submitLabel="ok" onInput={set('key')} onSubmit={set('key')} />, 30)]
+              ? [field('key-field', <Input key="settings-key" placeholder={hasKey ? 'キーは保存済み（貼り付けで変更）' : 'TypeSafe のキーを貼り付け'}
+                  value={draft.key ?? ''} submitLabel="確定" onInput={set('key')} onSubmit={set('key')} />, 30)]
               : []),
-            <Button key="settings-judge-test" variant="secondary" dimColor={tested?.ok === null} label={tested?.ok === null ? 'Testing…' : 'Test'}
+            <Button key="settings-judge-test" variant="secondary" dimColor={tested?.ok === null} label={tested?.ok === null ? '確認中…' : '応答を確認'}
               onPress={async () => {
                 if (tested?.ok === null) return
                 const run = ++judgeTestRun
@@ -6806,19 +6805,19 @@ ${text}` : text
               ? [<Text key="settings-judge-result" color={tested.ok ? '#7fd49b' : '#ff8a80'}>{`${tested.ok ? '✓' : '✗'} ${tested.text}`}</Text>]
               : []),
 ] : card === 'handoff' ? [
-            pick({ key: "settings-skill", label: "Handoff skill", value: shown.handoffSkill || '-', options: [
-                { value: '-', label: 'effortless (built in)' },
+            pick({ key: "settings-skill", label: "引き継ぎのスキル", value: shown.handoffSkill || '-', options: [
+                { value: '-', label: '標準（effortless）' },
                 ...[...new Set([...(shown.handoffSkill ? [shown.handoffSkill] : []), ...skillNames])].map(name => ({ value: name, label: `/${name}` })),
               ], onSelect: v => set('handoffSkill')(v === '-' ? '' : v) }),
-            pick({ key: "settings-swamp", label: "Compact alert at", value: shown.swampAt, options: SWAMP_STEPS.map(n => ({ value: String(n), label: `${n}%` })), onSelect: set('swampAt') }),
-            pick({ key: "settings-compact-with", label: "Compact with", value: shown.compactWith, options: [{ value: 'haiku', label: 'Haiku 5.5' }, { value: 'session', label: "Chat's model" }], onSelect: set('compactWith') }),
-            pick({ key: "settings-handoff-button", label: "Handoff button", value: shown.handoffButton, options: [{ value: 'advised', label: 'When advised' }, { value: 'always', label: 'Always' }], onSelect: set('handoffButton') }),
-            pick({ key: "settings-auto-handoff", label: "Auto handoff", value: shown.autoHandoff, options: AUTO_HANDOFF_STEPS.map(s => ({ value: s, label: s === 'off' ? 'Off' : `At ${s}%` })), onSelect: set('autoHandoff') }),
+            pick({ key: "settings-swamp", label: "圧縮をすすめる使用率", value: shown.swampAt, options: SWAMP_STEPS.map(n => ({ value: String(n), label: `${n}%` })), onSelect: set('swampAt') }),
+            pick({ key: "settings-compact-with", label: "圧縮のモデル", value: shown.compactWith, options: [{ value: 'haiku', label: 'Haiku 5.5' }, { value: 'session', label: "会話のモデル" }], onSelect: set('compactWith') }),
+            pick({ key: "settings-handoff-button", label: "引き継ぎのボタン", value: shown.handoffButton, options: [{ value: 'advised', label: 'おすすめの時だけ' }, { value: 'always', label: '常に表示' }], onSelect: set('handoffButton') }),
+            pick({ key: "settings-auto-handoff", label: "自動の引き継ぎ", value: shown.autoHandoff, options: AUTO_HANDOFF_STEPS.map(s => ({ value: s, label: s === 'off' ? 'オフ' : `${s}% で作成` })), onSelect: set('autoHandoff') }),
             ...alertToggles,
 ] : [
-            pick({ key: "settings-layout", label: "Look", value: shown.layout, options: [{ value: 'default', label: 'Dashboard' }, { value: 'minimal', label: 'Minimal' }], onSelect: set('layout') }),
-            pick({ key: "settings-appearance", label: "Appearance", value: shown.appearance, options: [{ value: 'auto', label: 'Match Claude Code' }, { value: 'dark', label: 'Dark' }, { value: 'light', label: 'Light' }], onSelect: set('appearance') }),
-            pick({ key: "settings-theme", label: "Theme", value: shown.theme, options: [{ value: 'violet', label: 'Violet' }, { value: 'orange', label: 'Claude orange' }, { value: 'rose', label: 'Cherry blossom' }], onSelect: set('theme') }),
+            pick({ key: "settings-layout", label: "レイアウト", value: shown.layout, options: [{ value: 'default', label: 'ダッシュボード' }, { value: 'minimal', label: '最小表示' }], onSelect: set('layout') }),
+            pick({ key: "settings-appearance", label: "明るさ", value: shown.appearance, options: [{ value: 'auto', label: 'Claude Code に合わせる' }, { value: 'dark', label: 'ダーク' }, { value: 'light', label: 'ライト' }], onSelect: set('appearance') }),
+            pick({ key: "settings-theme", label: "テーマ", value: shown.theme, options: [{ value: 'violet', label: '紫' }, { value: 'orange', label: 'Claude のオレンジ' }, { value: 'rose', label: '桜' }], onSelect: set('theme') }),
             ...toggles,
             uninstallButton($, themedEls($.ui.resolve(e))),
 ]}
@@ -6833,19 +6832,19 @@ ${text}` : text
     if (handoffPhase === 'ready') {
       const start = handoffStart(handoffText ?? '')
       const pressed = handoffGoAsked === handoffGen
-      const goLabel = pressed ? 'Going on…' : handoffThen === 'copy' ? 'Copy' : handoffThen === 'confirm' ? 'Clear & wait' : 'Clear & carry on'
+      const goLabel = pressed ? '実行中…' : handoffThen === 'copy' ? 'コピー' : handoffThen === 'confirm' ? '消去して待つ' : '消去して続ける'
       const controls = [
         <Button key="handoff-ready-go" variant="primary" label={goLabel} onPress={() => { $.ui.toast(`effortless: ${goReadyHandoff($)}`) }} />,
         <Button key="handoff-ready-off" plain role="dismiss" label="✕" onPress={() => callOffHandoff($)} />,
       ]
-      const words = `${handoffAutoWritten !== undefined ? 'Written while you were away' : 'Written'}. Check its start: ${start}`
-      if (e.surface === 'terminal') return terminalPanel($, e, 'handoff-ready', '⇥ Handoff ready', words, controls)
+      const words = `${handoffAutoWritten !== undefined ? '離れている間に自動で作成しました' : '作成しました'}。冒頭を確認してください: ${start}`
+      if (e.surface === 'terminal') return terminalPanel($, e, 'handoff-ready', '⇥ 引き継ぎの準備ができました', words, controls)
       return (
         <Box key="handoff-ready" position="relative" flexDirection="row" alignItems="center" paddingX={1} overflow="hidden"
           backgroundColor={BRAND_BG} borderStyle="round" borderColor={BRAND_EDGE}>
           <Box key="handoff-ready-words" position="relative" flexDirection="row" gap={1} flexShrink={1} minWidth={0}>
             <Text color={ACCENT} bold wrap="truncate">
-              ⇥ Handoff ready
+              ⇥ 引き継ぎの準備ができました
             </Text>
             <Text key="handoff-ready-what" dimColor wrap="truncate">
               {words}
@@ -6912,10 +6911,10 @@ ${text}` : text
           {introLayer({ Box, Svg }, 'compact', await introShows($, 'compact'))}
           {/* One line, as tall as the bands: the name, then the field and the buttons on the right. */}
           <Box key="compact-words" position="relative" flexShrink={0}>
-            {markTitle({ Box, Text, Svg }, 'compact-title', ACCENT, '✦ Compact')}
+            {markTitle({ Box, Text, Svg }, 'compact-title', ACCENT, '✦ 圧縮')}
             <Box key="compact-switch-box" position="relative" flexShrink={0} marginLeft={1}>
               <Box position="absolute" top={0} left={0} />
-              <Button key="compact-to-handoff" plain dimColor label="Handoff instead" onPress={async () => { await update($, compactAsk, () => false); await openHandoffBar($) }} />
+              <Button key="compact-to-handoff" plain dimColor label="引き継ぎに変更" onPress={async () => { await update($, compactAsk, () => false); await openHandoffBar($) }} />
             </Box>
           </Box>
           <Box key="compact-controls" position="relative" flexGrow={1} flexShrink={1} minWidth={0} flexDirection="row" justifyContent="flex-end" alignItems="center" gap={1}>
@@ -6929,7 +6928,7 @@ ${text}` : text
             <Box key="compact-field" position="relative" width={48} minWidth={6} height={1} flexShrink={1}>
               <Box position="absolute" top={-1} bottom={-1} left={0} right={0} overflow="hidden">
                 <Box position="absolute" top={0} bottom={0} right={-3} width={60} flexDirection="row" alignItems="center" justifyContent="flex-end" paddingRight={1}>
-                  <Input key="compact-note" placeholder="Summary (optional)" submitLabel={'​'}
+                  <Input key="compact-note" placeholder="要約への指示（任意）" submitLabel={'​'}
                       onInput={v => { compactNote = v }} onSubmit={v => { compactNote = v; void go() }} />
                 </Box>
               </Box>
@@ -6940,10 +6939,10 @@ ${text}` : text
             <Box key="compact-go-box" position="relative" flexShrink={0} flexDirection="row" alignItems="center">
               <Box width={GO_CELLS} height={1} flexShrink={0} />
               <Box position="absolute" top={0} bottom={0} left={0} right={0} alignItems="center" justifyContent="center">
-                <Svg source={goPillSvg()} alt="Compact" width={GO_W} height={20} />
+                <Svg source={goPillSvg()} alt="圧縮" width={GO_W} height={20} />
               </Box>
               <Box position="absolute" top={0} bottom={0} left={0} right={0} flexDirection="row" alignItems="center" justifyContent="center" gap={1}>
-                <Text color="#141416">Compact</Text>
+                <Text color="#141416">圧縮</Text>
                 <Svg source={enterSvg('#141416')} alt="Enter" width={14} height={14} />
               </Box>
               <Box position="absolute" top={0} bottom={0} left={0} right={0} alignItems="center" justifyContent="center">
@@ -6962,20 +6961,20 @@ ${text}` : text
     const autoNow = await at.autoHandoffAsk
     if (autoNow) {
       const secs = Math.max(0, Math.ceil((autoNow.until - (await $.clock.now().catch(() => Date.now()))) / 1000))
-      const words = `At ${autoNow.percent}% and idle: a quick handoff is written${secs ? ` in ${secs}s` : ''}, to clear and carry on when you are back.`
-      const cancel = <Button key="auto-handoff-cancel" variant="primary" hotkey="n" label="Not now" onPress={() => callOffAutoHandoff($)} />
-      if (e.surface === 'terminal') return terminalPanel($, e, 'auto-handoff', '⇥ Auto handoff', words, [cancel])
+      const words = `コンテキストが ${autoNow.percent}% で操作がないため、${secs ? `${secs} 秒後に` : ''}簡易な引き継ぎを作成します。会話の消去は、戻ってからボタンを押すまで行いません。`
+      const cancel = <Button key="auto-handoff-cancel" variant="primary" hotkey="n" label="今はしない" onPress={() => callOffAutoHandoff($)} />
+      if (e.surface === 'terminal') return terminalPanel($, e, 'auto-handoff', '⇥ 自動の引き継ぎ', words, [cancel])
       return (
         <Box key="auto-handoff" position="relative" flexDirection="row" gap={1} alignItems="center" paddingX={1} overflow="hidden"
           backgroundColor={BRAND_BG} borderStyle="round" borderColor={BRAND_EDGE}>
           <Box flexShrink={0}>
-            <Text color={ACCENT} bold wrap="truncate">⇥ Auto handoff</Text>
+            <Text color={ACCENT} bold wrap="truncate">⇥ 自動の引き継ぎ</Text>
           </Box>
           <Box flexShrink={1} minWidth={0}>
             <Text key="auto-handoff-what" wrap="truncate">{words}</Text>
           </Box>
           {/* Room for Not now, which sits over the band's right end. */}
-          <Box flexGrow={1} minWidth={11} flexShrink={0} />
+          <Box flexGrow={1} minWidth={13} flexShrink={0} />
           <Box key="auto-handoff-actions" position="absolute" top={0} right={1} bottom={0} flexDirection="row" gap={1} alignItems="center">
             {cancel}
           </Box>
@@ -7001,13 +7000,13 @@ ${text}` : text
           <Box key="handoff-kind" position="relative" flexShrink={0} flexDirection="row" alignItems="center">
             <Box width={KIND_CELLS * 2} height={1} flexShrink={0} />
             <Box position="absolute" top={0} bottom={0} left={0} right={0} alignItems="center" justifyContent="center">
-              <Svg source={kindSwitchSvg(choice.kind, kindNow - kindFlipAt)} alt={choice.kind === 'full' ? 'Full handoff' : 'Quick handoff'} width={KIND_W} height={KIND_H} />
+              <Svg source={kindSwitchSvg(choice.kind, kindNow - kindFlipAt)} alt={choice.kind === 'full' ? '詳細な引き継ぎ' : '簡易な引き継ぎ'} width={KIND_W} height={KIND_H} />
             </Box>
             <Box position="absolute" top={0} bottom={0} left={0} right={0} flexDirection="row" alignItems="center">
               {(['quick', 'full'] as const).map(k => (
                 <Box key={`handoff-kind-${k}`} flexGrow={1} width={0} flexDirection="row" alignItems="center" justifyContent="center">
-                  <Box flexShrink={0} width={2} alignItems="center"><Svg source={rowIconSvg(k, choice.kind === k ? '#141416' : DASH_DIM)} alt={k === 'quick' ? 'bolt' : 'pen'} width={14} height={14} /></Box>
-                  <Text color={choice.kind === k ? '#141416' : DASH_DIM}>{k === 'quick' ? 'Quick' : 'Full'}</Text>
+                  <Box flexShrink={0} width={2} alignItems="center"><Svg source={rowIconSvg(k, choice.kind === k ? '#141416' : DASH_DIM)} alt={k === 'quick' ? '簡易' : '詳細'} width={14} height={14} /></Box>
+                  <Text color={choice.kind === k ? '#141416' : DASH_DIM}>{k === 'quick' ? '簡易' : '詳細'}</Text>
                 </Box>
               ))}
             </Box>
@@ -7021,32 +7020,32 @@ ${text}` : text
           </Box>
         ) : null,
         term || !Svg ? (choice.kind === 'quick' ? (
-          <Button key="handoff-quick" hotkey={term ? 'q' : undefined} variant="secondary" label="Quick" onPress={setBar({ kind: 'quick' })} />
+          <Button key="handoff-quick" hotkey={term ? 'q' : undefined} variant="secondary" label="簡易" onPress={setBar({ kind: 'quick' })} />
         ) : (
-          <Button key="handoff-quick" hotkey={term ? 'q' : undefined} plain dimColor label="Quick" onPress={setBar({ kind: 'quick' })} />
+          <Button key="handoff-quick" hotkey={term ? 'q' : undefined} plain dimColor label="簡易" onPress={setBar({ kind: 'quick' })} />
         )) : null,
         term || !Svg ? (choice.kind === 'full' ? (
-          <Button key="handoff-full" hotkey={term ? 'f' : undefined} variant="secondary" label="Full" onPress={setBar({ kind: 'full' })} />
+          <Button key="handoff-full" hotkey={term ? 'f' : undefined} variant="secondary" label="詳細" onPress={setBar({ kind: 'full' })} />
         ) : (
-          <Button key="handoff-full" hotkey={term ? 'f' : undefined} plain dimColor label="Full" onPress={setBar({ kind: 'full' })} />
+          <Button key="handoff-full" hotkey={term ? 'f' : undefined} plain dimColor label="詳細" onPress={setBar({ kind: 'full' })} />
         )) : null,
         <Select key="handoff-after" value={choice.after}
           options={[
-            { value: 'continue', label: 'Clear & carry on' },
-            { value: 'confirm', label: 'Clear & wait' },
-            { value: 'copy', label: 'Keep chat & copy' },
+            { value: 'continue', label: '消去して続ける' },
+            { value: 'confirm', label: '消去して待つ' },
+            { value: 'copy', label: '残してコピー' },
           ]}
           onSelect={v => setBar({ after: v as HandoffAfter })()} />,
-        <Button key="handoff-go" variant="primary" autoFocus label="Go" onPress={() => goHandoff($, choice)} />,
+        <Button key="handoff-go" variant="primary" autoFocus label="実行" onPress={() => goHandoff($, choice)} />,
         <Button key="handoff-close" plain role="dismiss" label="✕" onPress={() => closeHandoffBar($)} />,
       ]
       // The terminal says all of it; the desktop bar only what the picked kind does: the dropdown beside it already
       // says what happens after.
       // Haiku's reason for a fresh chat, when it gave one, goes first: the minimal footer has no room to say it.
       const advice = await adviceShown($)
-      const said = e.surface === 'terminal' ? `${what.by}. ${what.then}` : choice.kind === 'full' ? (config.handoffSkill ? `/${config.handoffSkill}` : 'Saves HANDOFF.md') : 'A few seconds'
-      const line = advice ? `Handoff would suit: ${advice.replace(/[.。\s]+$/, '')}. ${said}` : said
-      if (e.surface === 'terminal') return terminalPanel($, e, 'handoff-bar', '⇥ Handoff', line, controls)
+      const said = e.surface === 'terminal' ? `${what.by}。${what.then}` : choice.kind === 'full' ? (config.handoffSkill ? `/${config.handoffSkill}` : 'HANDOFF.md に保存') : '数秒で作成'
+      const line = advice ? `引き継ぎをおすすめ: ${advice.replace(/[.。\s]+$/, '')}。${said}` : said
+      if (e.surface === 'terminal') return terminalPanel($, e, 'handoff-bar', '⇥ 引き継ぎ', line, controls)
       return (
         // The art is a still image here: an animated one sits in a frame the app rebuilds on every redraw, and the bar
         // redraws on every choice. The title over the line on what happens, on the left; the controls on the right in
@@ -7062,7 +7061,7 @@ ${text}` : text
           {/* One line: the name, then what the picked kind does, dim. */}
           <Box key="handoff-words" position="relative" flexDirection="row" gap={1} flexShrink={1} minWidth={0}>
             <Text color={ACCENT} bold wrap="truncate">
-              ⇥ Handoff
+              ⇥ 引き継ぎ
             </Text>
             <Text key="handoff-what" dimColor wrap="truncate">
               {line}
@@ -7070,7 +7069,7 @@ ${text}` : text
           </Box>
           <Box flexGrow={1} minWidth={48} />
           <Box key="handoff-actions" position="absolute" top={0} right={1} bottom={0} flexDirection="row" gap={1} alignItems="center">
-            {!term ? <Button key="handoff-to-compact" plain dimColor label="Compact instead" onPress={async () => { await closeHandoffBar($); await openCompact($, e) }} /> : null}
+            {!term ? <Button key="handoff-to-compact" plain dimColor label="圧縮に変更" onPress={async () => { await closeHandoffBar($); await openCompact($, e) }} /> : null}
             {controls}
           </Box>
         </Box>
@@ -7089,17 +7088,17 @@ ${text}` : text
       const counter = setupCounter(step)
       // The ✕ closes the guide without picking: until a judge is picked the footer keeps offering "Setup".
       const nav = (forward: unknown) => [
-        ...(back ? [<Button key="setup-back" plain dimColor label="Back" onPress={go(back)} />] : []),
+        ...(back ? [<Button key="setup-back" plain dimColor label="戻る" onPress={go(back)} />] : []),
         forward,
         <Button key="setup-close" plain role="dismiss" label="✕" onPress={() => closeSetup($)} />,
       ]
-      const nextButton = <Button key="setup-next" variant="primary" label="Next" onPress={go(setupNext(step))} />
+      const nextButton = <Button key="setup-next" variant="primary" label="次へ" onPress={go(setupNext(step))} />
       // The title over one line of words on the left, the controls on the right. The controls are their own absolute
       // layer, drawn last: the app draws anything in the flow under the absolute art, where it takes no clicks
       // (position="relative" does not lift it). The spacer keeps the words clear of them; room is their width in
       // columns. The art is still: every click redraws the band.
       const band = (words: unknown, room: number, controls: unknown[]) => e.surface === 'terminal' ? (
-        terminalPanel($, e, 'setup', counter ? `✦ effortless setup  ${counter}` : '✦ effortless setup', words, controls)
+        terminalPanel($, e, 'setup', counter ? `✦ effortless の初期設定  ${counter}` : '✦ effortless の初期設定', words, controls)
       ) : (
         <Box key="setup" position="relative" flexDirection="row" alignItems="center" paddingX={1} overflow="hidden"
           backgroundColor={BRAND_BG} borderStyle="round" borderColor={BRAND_EDGE}>
@@ -7108,7 +7107,7 @@ ${text}` : text
           </Box>
           <Box key="setup-words" position="relative" flexDirection="column" flexShrink={1} minWidth={0}>
             <Text color={ACCENT} bold wrap="truncate">
-              {counter ? `✦ effortless setup  ${counter}` : '✦ effortless setup'}
+              {counter ? `✦ effortless の初期設定  ${counter}` : '✦ effortless の初期設定'}
             </Text>
             {typeof words === 'string' ? <Text key="setup-what" wrap="truncate">{words}</Text> : words}
           </Box>
@@ -7119,28 +7118,28 @@ ${text}` : text
         </Box>
       )
       if (step === 'pick')
-        return band('Haiku judges. Add Jev too?', 62, [
+        return band('Haiku が判定します。Jev も追加しますか？', 62, [
           // Haiku first and filled: it needs no key. Jev is the optional faster one; with a key, it is tried first and
           // Haiku stands in whenever it does not answer. Each mark sits tight against its own button.
           <Box key="pick-haiku" flexDirection="row" gap={1} alignItems="center">
             <Svg source={CLAUDE_MARK} alt="Claude" width={16} height={16} />
-            <Button key="setup-haiku" variant="primary" label="Just Haiku (no key)" onPress={() => pickJudge($, 'haiku')} />
+            <Button key="setup-haiku" variant="primary" label="Haiku だけ（キー不要）" onPress={() => pickJudge($, 'haiku')} />
           </Box>,
           <Box key="pick-jev" flexDirection="row" gap={1} alignItems="center">
             <Svg source={TYPESAFE_MARK} alt="TypeSafe" width={12} height={18} />
-            <Button key="setup-jev" variant="secondary" label="Add Jev (needs a key)" onPress={() => pickJudge($, 'jev')} />
+            <Button key="setup-jev" variant="secondary" label="Jev を追加（要キー）" onPress={() => pickJudge($, 'jev')} />
           </Box>,
           ...nav(
-            <Button key="setup-skip" plain dimColor label="Skip" onPress={async () => {
+            <Button key="setup-skip" plain dimColor label="スキップ" onPress={async () => {
               await markSetupDone($)
               await goSetup($, 'lean')
             }} />,
           ),
         ])
       if (step === 'jev')
-        return band('Key from typesafe.ai:', 52, [
+        return band('typesafe.ai のキー:', 52, [
           <Box key="key-field" width={30} flexShrink={1}>
-            <Input key="setup-key" placeholder="TypeSafe key" value={draft.key ?? ''} submitLabel="Save"
+            <Input key="setup-key" placeholder="TypeSafe のキー" value={draft.key ?? ''} submitLabel="保存"
               onInput={(v: string) => pick('key', v)}
               onSubmit={async (v: string) => {
                 if (!v.trim()) return
@@ -7149,7 +7148,7 @@ ${text}` : text
                 await goSetup($, 'lean')
               }} />
           </Box>,
-          ...nav(<Button key="setup-skip" plain label="Skip" onPress={go('lean')} />),
+          ...nav(<Button key="setup-skip" plain label="スキップ" onPress={go('lean')} />),
         ])
       if (step === 'lean') {
         // Five stops, the marker on the one picked. The track is lit in purple from the middle out to the marker, so it
@@ -7173,21 +7172,21 @@ ${text}` : text
           </Box>,
           62,
           [
-            side('Cheaper', lean < 0),
+            side('節約', lean < 0),
             <Box key="track" flexDirection="row" alignItems="center">
               {track}
             </Box>,
-            side('Smarter', lean > 0),
+            side('品質', lean > 0),
             ...nav(nextButton),
           ],
         )
       }
       if (step === 'handoff') {
         const skillNames = await read($, installedSkills)
-        return band('Who writes a Full ⇥ handoff?', 48, [
+        return band('詳細な引き継ぎは何で作りますか？', 48, [
           <Select key="setup-skill" value={shown.handoffSkill || '-'}
             options={[
-              { value: '-', label: 'effortless (built in)' },
+              { value: '-', label: '標準（effortless）' },
               ...[...new Set([...(shown.handoffSkill ? [shown.handoffSkill] : []), ...skillNames])].map(name => ({ value: name, label: `/${name}` })),
             ]}
             onSelect={(v: string) => pick('handoffSkill', v === '-' ? '' : v)} />,
@@ -7197,15 +7196,15 @@ ${text}` : text
       if (step === 'look') {
         // Match Claude Code is the default; the other two fix it. The choice shows at once.
         const mode = shown.appearance
-        return band('Dark or light panels?', 56, [
+        return band('画面の明るさを選んでください', 56, [
           ...(['auto', 'dark', 'light'] as const).map(value => (
-            <Button key={`setup-look-${value}`} plain label={`${mode === value ? '◉' : '○'} ${{ auto: 'Match Claude Code', dark: 'Dark', light: 'Light' }[value]}`} onPress={() => pick('appearance', value)} />
+            <Button key={`setup-look-${value}`} plain label={`${mode === value ? '◉' : '○'} ${{ auto: 'Claude Code に合わせる', dark: 'ダーク', light: 'ライト' }[value]}`} onPress={() => pick('appearance', value)} />
           )),
           ...nav(nextButton),
         ])
       }
-      return band('⏻ Auto on or off. ⚙ all settings. Auto pauses on Fable 5.1.', 24, [
-        ...nav(<Button key="setup-done" variant="primary" autoFocus label="Done" onPress={() => finishSetup($)} />),
+      return band('⏻ で自動のオン・オフ、⚙ で設定を開きます。Fable 5.1 では自動を一時停止します。', 24, [
+        ...nav(<Button key="setup-done" variant="primary" autoFocus label="完了" onPress={() => finishSetup($)} />),
       ])
     }
     // The judge the person picked is failing: Haiku stands in until it works again.
@@ -7214,10 +7213,10 @@ ${text}` : text
     if (downReason && !config.hide.includes('down') && (!closedFor || failureKind(downReason) !== failureKind(closedFor))) {
       if (e.surface === 'terminal')
         return terminalBand($, e, {
-          key: 'down', kind: 'down', color: SLATE, bg: SLATE_BG, edge: SLATE_EDGE, title: 'Judge down',
-          detail: `${downReason}. Haiku stands in.`,
+          key: 'down', kind: 'down', color: SLATE, bg: SLATE_BG, edge: SLATE_EDGE, title: 'Jev で判定できません',
+          detail: `${downReason}。代わりに Haiku が判定しています。`,
           buttons: [
-            <Button key="down-settings" variant="primary" hotkey="s" label="Settings" onPress={() => openPluginSettings($)} />,
+            <Button key="down-settings" variant="primary" hotkey="s" label="設定" onPress={() => openPluginSettings($)} />,
             <Button key="down-close" plain role="dismiss" label="✕" onPress={() => update($, judgeDownHidden, () => downReason)} />,
           ],
         })
@@ -7225,18 +7224,18 @@ ${text}` : text
         <Box key="down" position="relative" flexDirection="row" gap={1} alignItems="center" paddingX={1} overflow="hidden"
           backgroundColor={SLATE_BG} borderStyle="round" borderColor={SLATE_EDGE}>
           <Box key="down-art" position="absolute" top={-1} right={0} bottom={-1}>
-            <Svg source={DOWN_SVG} alt="judge down" width={FROST_WIDTH} height={FROST_HEIGHT} />
+            <Svg source={DOWN_SVG} alt="判定の不調" width={FROST_WIDTH} height={FROST_HEIGHT} />
           </Box>
           {introLayer({ Box, Svg }, 'down', await introShows($, 'down'), '#7d8aa8', '#e6ecf8')}
           <Box flexShrink={0}>
             <Text color={SLATE} bold wrap="truncate">
-              ✦ Judge down
+              ✦ Jev で判定できません
             </Text>
           </Box>
-          <Text wrap="truncate">{`${downReason}. Haiku stands in.`}</Text>
+          <Text wrap="truncate">{`${downReason}。代わりに Haiku が判定しています。`}</Text>
           <Box flexGrow={1} minWidth={30} />
           <Box key="down-actions" position="absolute" top={0} right={1} bottom={0} flexDirection="row" gap={1} alignItems="center">
-            <Button key="down-settings" variant="primary" label="Open settings" onPress={() => openPluginSettings($)} />
+            <Button key="down-settings" variant="primary" label="設定を開く" onPress={() => openPluginSettings($)} />
             <Button key="down-close" plain role="dismiss" label="✕" onPress={() => update($, judgeDownHidden, () => downReason)} />
           </Box>
         </Box>
@@ -7246,14 +7245,14 @@ ${text}` : text
     const heat = await at.hot
     if (heat && !config.hide.includes('hot') && hotVisible(heat, await hotClosedNow($))) {
       const saving = (await read($, saveUntil)) !== null
-      const window = heat.kind === 'five_hour' ? '5h' : 'weekly'
+      const window = heat.kind === 'five_hour' ? '5 時間' : '週'
       const resets = resetLabel(heat.resetsAt, await $.clock.now())
       if (e.surface === 'terminal')
         return terminalBand($, e, {
-          key: 'hot', kind: 'hot', color: EMBER, bg: EMBER_BG, edge: EMBER_EDGE, title: 'Running hot',
-          detail: `${Math.round(heat.percent)}% of your ${window} limit used${resets ? ` · resets ${resets}` : ''}`,
+          key: 'hot', kind: 'hot', color: EMBER, bg: EMBER_BG, edge: EMBER_EDGE, title: '利用上限が近づいています',
+          detail: `${window}の上限の ${Math.round(heat.percent)}% を使用${resets ? ` · ${resets} にリセット` : ''}`,
           buttons: [
-            <Button key="hot-save" variant="primary" hotkey="s" label={saving ? 'Save mode on' : 'Save mode'}
+            <Button key="hot-save" variant="primary" hotkey="s" label={saving ? '節約モードを終了' : '節約モード'}
               onPress={async () => { $.ui.toast(`effortless: ${await toggleSave($)}`) }} />,
             <Button key="hot-close" plain role="dismiss" label="✕" onPress={() => closeHot($, heat)} />,
           ],
@@ -7262,21 +7261,21 @@ ${text}` : text
         <Box key="hot" position="relative" flexDirection="row" gap={1} alignItems="center" paddingX={1} overflow="hidden"
           backgroundColor={EMBER_BG} borderStyle="round" borderColor={EMBER_EDGE}>
           <Box key="ember" position="absolute" top={-1} right={0} bottom={-1}>
-            <Svg source={EMBER_SVG} alt="embers" width={FROST_WIDTH} height={FROST_HEIGHT} />
+            <Svg source={EMBER_SVG} alt="火の粉" width={FROST_WIDTH} height={FROST_HEIGHT} />
           </Box>
           {introLayer({ Box, Svg }, 'hot', await introShows($, 'hot'), EMBER, '#ffd2a8')}
           <Box flexShrink={0}>
             <Text color={EMBER} bold wrap="truncate">
-              ✦ Running hot
+              ✦ 利用上限が近づいています
             </Text>
           </Box>
-          <Text wrap="truncate">{`${Math.round(heat.percent)}% of your ${window} limit used${resets ? ` · resets ${resets}` : ''}`}</Text>
+          <Text wrap="truncate">{`${window}の上限の ${Math.round(heat.percent)}% を使用${resets ? ` · ${resets} にリセット` : ''}`}</Text>
           <Box flexGrow={1} minWidth={30} />
           <Box key="hot-actions" position="absolute" top={0} right={1} bottom={0} flexDirection="row" gap={1} alignItems="center">
             <Button
               key="hot-save"
               variant="primary"
-              label={saving ? 'Save mode on' : 'Save mode'}
+              label={saving ? '節約モードを終了' : '節約モード'}
               onPress={async () => {
                 $.ui.toast(`effortless: ${await toggleSave($)}`)
               }}
@@ -7306,15 +7305,15 @@ ${text}` : text
       // The slot the app gives the band is narrower than it was (it has a frame of its own now): the long line ended in
       // an ellipsis in front of the buttons, so a narrow band says the same in fewer words.
       const narrow = typeof e.props.bodyColumns === 'number' && e.props.bodyColumns < 115
-      const line = narrow ? `Rereads ${kTokens(coldTokens)} tokens at full price.` : `Next message rereads ${kTokens(coldTokens)} tokens at full price.`
+      const line = narrow ? `${kTokens(coldTokens)} トークンを通常の料金で再読します。` : `次のメッセージで ${kTokens(coldTokens)} トークンを通常の料金で読み直します。`
       if (e.surface === 'terminal')
         return terminalBand($, e, {
-          key: 'cold', kind: 'cold', color: ICE, bg: ICE_BG, edge: ICE_EDGE, title: 'Chat went cold',
-          detail: `${line} Hand off or compact first.`,
+          key: 'cold', kind: 'cold', color: ICE, bg: ICE_BG, edge: ICE_EDGE, title: 'キャッシュが切れました',
+          detail: `${line}先に引き継ぎか圧縮をすると節約できます。`,
           buttons: [
-            <Button key="cold-hide" plain hotkey="n" label="Not now" onPress={() => update($, isColdHidden, () => true)} />,
-            <Button key="cold-compact" hotkey="c" label="Compact" onPress={() => openCompact($, e)} />,
-            <Button key="cold-handoff" variant="primary" hotkey="h" label="Handoff" onPress={() => openHandoffBar($)} />,
+            <Button key="cold-hide" plain hotkey="n" label="今はしない" onPress={() => update($, isColdHidden, () => true)} />,
+            <Button key="cold-compact" hotkey="c" label="圧縮" onPress={() => openCompact($, e)} />,
+            <Button key="cold-handoff" variant="primary" hotkey="h" label="引き継ぎ" onPress={() => openHandoffBar($)} />,
           ],
         })
       // The art is a backdrop: an absolutely placed layer behind the right side, so the words and buttons sit on it.
@@ -7333,24 +7332,24 @@ ${text}` : text
         >
           {/* Taller than the band and clipped by it, so the frost reaches every edge on the right. */}
           <Box key="frost" position="absolute" top={-1} right={0} bottom={-1}>
-            <Svg source={FROST_SVG} alt="frost" width={FROST_WIDTH} height={FROST_HEIGHT} />
+            <Svg source={FROST_SVG} alt="霜" width={FROST_WIDTH} height={FROST_HEIGHT} />
           </Box>
           <Box key="cold-glow" position="absolute" top={0} left={0} right={0} bottom={0}>
-            <Svg source={inPhase(coldGlowSvg(), (await $.clock.now()) % COLD_GLOW_MS)} alt="cold glow" width={AUTO_GLOW_W} height={AUTO_GLOW_H} />
+            <Svg source={inPhase(coldGlowSvg(), (await $.clock.now()) % COLD_GLOW_MS)} alt="キャッシュ切れ" width={AUTO_GLOW_W} height={AUTO_GLOW_H} />
           </Box>
           {introLayer({ Box, Svg }, 'cold', await introShows($, 'cold'), ICE, '#cfeeff')}
           <Box flexShrink={0}>
             <Text color={ICE} bold wrap="truncate">
-              ✦ Chat went cold
+              ✦ キャッシュが切れました
             </Text>
           </Box>
           <Text wrap="truncate">{line}</Text>
           {/* Room for the buttons, which sit in their own layer after the frost so they are drawn on top of it. */}
           <Box flexGrow={1} minWidth={34} />
           <Box key="cold-actions" position="absolute" top={0} right={1} bottom={0} flexDirection="row" gap={1} alignItems="center">
-            <Button key="cold-hide" plain label="Not now" onPress={() => update($, isColdHidden, () => true)} />
-            <Button key="cold-compact" variant="secondary" label="Compact" onPress={() => openCompact($, e)} />
-            <Button key="cold-handoff" variant="primary" label="Handoff" onPress={() => openHandoffBar($)} />
+            <Button key="cold-hide" plain label="今はしない" onPress={() => update($, isColdHidden, () => true)} />
+            <Button key="cold-compact" variant="secondary" label="圧縮" onPress={() => openCompact($, e)} />
+            <Button key="cold-handoff" variant="primary" label="引き継ぎ" onPress={() => openHandoffBar($)} />
           </Box>
         </Box>
       )
@@ -7362,11 +7361,11 @@ ${text}` : text
       const handing = (await read($, handoffStage)) !== null
       if (e.surface === 'terminal')
         return terminalBand($, e, {
-          key: 'swamp', kind: 'swamp', color: BOG, bg: BOG_BG, edge: BOG_EDGE, title: 'Chat is getting swamped',
-          detail: `${Math.round(swampTokens / 1000)}k tokens${lastContext && lastContext.window ? ` (${Math.round(lastContext.percent)}% of context)` : ''} re-read every message.`,
+          key: 'swamp', kind: 'swamp', color: BOG, bg: BOG_BG, edge: BOG_EDGE, title: 'コンテキストが増えています',
+          detail: `メッセージごとに ${Math.round(swampTokens / 1000)}k トークン${lastContext && lastContext.window ? `（コンテキストの ${Math.round(lastContext.percent)}%）` : ''}を読み直しています。`,
           buttons: [
-            <Button key="swamp-compact" variant="primary" label="Compact" onPress={() => openCompact($, e)} />,
-            <Button key="swamp-handoff" label={handing ? 'Handing off…' : 'Handoff'} onPress={() => openHandoffBar($)} />,
+            <Button key="swamp-compact" variant="primary" label="圧縮" onPress={() => openCompact($, e)} />,
+            <Button key="swamp-handoff" label={handing ? '引き継ぎ中…' : '引き継ぎ'} onPress={() => openHandoffBar($)} />,
             <Button key="swamp-close" plain role="dismiss" label="✕" onPress={() => update($, swampHiddenAt, () => swampTokens)} />,
           ],
         })
@@ -7384,28 +7383,28 @@ ${text}` : text
           borderColor={BOG_EDGE}
         >
           <Box key="bog" position="absolute" top={-1} right={0} bottom={-1}>
-            <Svg source={SWAMP_SVG} alt="swamp" width={FROST_WIDTH} height={FROST_HEIGHT} />
+            <Svg source={SWAMP_SVG} alt="沼" width={FROST_WIDTH} height={FROST_HEIGHT} />
           </Box>
           {introLayer({ Box, Svg }, 'swamp', await introShows($, 'swamp'), '#6f9a4f', '#d6ecc2')}
           <Box flexShrink={0}>
             <Text color={BOG} bold wrap="truncate">
-              ✦ Chat is getting swamped
+              ✦ コンテキストが増えています
             </Text>
           </Box>
           {/* How full the context is, as a ring and a figure: the tokens alone do not say how close the limit is. */}
           {lastContext && lastContext.window ? (
             <Box key="swamp-ring" flexShrink={0} flexDirection="row" gap={1} alignItems="center">
-              <Svg source={ringSvg(lastContext.percent, BOG)} alt={`${Math.round(lastContext.percent)}% of context`} width={16} height={16} />
+              <Svg source={ringSvg(lastContext.percent, BOG)} alt={`コンテキスト ${Math.round(lastContext.percent)}%`} width={16} height={16} />
               <Text color={BOG}>{`${Math.round(lastContext.percent)}%`}</Text>
             </Box>
           ) : null}
           <Text wrap="truncate">
-            {`${Math.round(swampTokens / 1000)}k tokens re-read every message.`}
+            {`メッセージごとに ${Math.round(swampTokens / 1000)}k トークンを読み直しています。`}
           </Text>
           <Box flexGrow={1} minWidth={34} />
           <Box key="swamp-actions" position="absolute" top={0} right={1} bottom={0} flexDirection="row" gap={1} alignItems="center">
-            <Button key="swamp-compact" variant="primary" label="Compact" onPress={() => openCompact($, e)} />
-            <Button key="swamp-handoff" label={handing ? 'Handing off…' : 'Handoff'} onPress={() => openHandoffBar($)} />
+            <Button key="swamp-compact" variant="primary" label="圧縮" onPress={() => openCompact($, e)} />
+            <Button key="swamp-handoff" label={handing ? '引き継ぎ中…' : '引き継ぎ'} onPress={() => openHandoffBar($)} />
             <Button key="swamp-close" plain role="dismiss" label="✕" onPress={() => update($, swampHiddenAt, () => swampTokens)} />
           </Box>
         </Box>
