@@ -1,7 +1,7 @@
 {
   "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
   "name": "effortless-ayumu",
-  "description": "Mods for Claude Code: automatic reasoning effort and a cache countdown (effortless), and one pixel-art card while Claude works (textless).",
+  "description": "A mod for Claude Code: automatic reasoning effort and a cache countdown.",
   "owner": {
     "name": "AyumuIshihara",
     "url": "https://github.com/AyumuIshihara"
@@ -14,17 +14,6 @@
         "source": "url",
         "url": "https://github.com/AyumuIshihara/effortless.git",
         "ref": "main"
-      },
-      "category": "productivity"
-    },
-    {
-      "name": "textless",
-      "description": "While Claude works, the chat shows one tall pixel-art card instead of every step.",
-      "source": {
-        "source": "git-subdir",
-        "url": "https://github.com/HeyCubit/effortless.git",
-        "path": "textless/plugin",
-        "ref": "stable"
       },
       "category": "productivity"
     }

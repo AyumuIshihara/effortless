@@ -4154,9 +4154,8 @@ function handoffCardTree($: EngineInterface, e: RenderInput<'AssistantMessage'> 
   )
 }
 
-/** Where the mod learns of a new version: the newest entry of public.json on main, written only by tools/publish.sh.
- * Releases between publishes (releases.json) reach the dev channel, never this card. In this fork public.json is
- * written by hand (README, Publishing this fork). */
+/** Where the mod learns of a new version: the newest entry of public.json on main.
+ * Written by hand (README, Publishing this fork). */
 // The API, not raw.githubusercontent.com: the raw file sits behind a cache that lagged two releases behind.
 const RELEASES_URL = `https://api.github.com/repos/${REPO_OWNER}/effortless/contents/public.json?ref=${RELEASE_BRANCH}`
 const WHATS_NEW_URL = `${REPO_URL}/blob/${RELEASE_BRANCH}/public.json`

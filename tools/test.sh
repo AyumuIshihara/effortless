@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# Runs effortless's own tests. `claude plugin test .` runs every *.test.ts under the folder and has no exclude, so a
-# plugin kept in a subfolder (textless/) would have its tests run against effortless. This runs them on a copy of the
-# working tree without those folders: tracked files plus new ones not ignored, as they are on disk now.
+# Runs effortless's own tests on a copy of the working tree: tracked files plus new ones not ignored, as they are on disk
+# now. `claude plugin test .` runs every *.test.ts under the folder, a worktree kept inside it included.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 # This fork publishes by hand: plugin.json's version and the newest entry of public.json and releases.json must agree.
@@ -42,10 +41,9 @@ for path in ("public.json", "releases.json"):
     if got != own:
         sys.exit(f"版が揃っていません: plugin.json は {own}、{path} の先頭は {got}")
 EOF
-OTHER='^textless/'
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-git ls-files -z --cached --others --exclude-standard | grep -zvE "$OTHER" | while IFS= read -r -d '' f; do
+git ls-files -z --cached --others --exclude-standard | while IFS= read -r -d '' f; do
   [ -f "$f" ] && cp --parents -- "$f" "$tmp"
 done
 cd "$tmp"
