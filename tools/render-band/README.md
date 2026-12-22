@@ -17,7 +17,9 @@ Prints the paths of the page, the PNG and a JSON of measured boxes (CSS px), all
    `HANDOFF_GLOW` in the copy only.
 2. **The DOM and CSS come from the installed app.** `page.js` fetches the app's renderer chunk (the one containing
    `data-press-cue` and `--engine-band-line`), strips its imports and runs it with the app's other modules stubbed,
-   except the design tokens and DOMPurify, which are imported for real. It then calls the app's own functions: the band's
+   except the design tokens and DOMPurify, which are imported for real. Newer builds (seen in 19.54601) have no token
+   import and spread the renderer's helpers over many shared files, so there every module it imports is loaded for real
+   and only one that fails to load is stubbed (listed under `stubbed` in the JSON). It then calls the app's own functions: the band's
    tree shaper, the shadow-root setup with the engine CSS and the band's surface CSS, and the element renderer. The page
    loads the app's three stylesheets and fonts from `ion-dist`, and nests the host in the same wrappers and classes the
    app uses.
@@ -53,7 +55,7 @@ in `render.mjs`). After an app update it either keeps working or exits and says 
 | `--tree file.json` | | redraw a tree saved earlier (`out/*.tree.json`) without running the mod |
 | `--serve [--port N]` | | keep a local server running and print the page URL (the page applies CSS zoom to match the app) |
 | `--out file.html` | `out/band-<percent>-<width>[-glow].html` | |
-| `--app <ion-dist>` / `--chrome <exe>` | auto | Where the app keeps `ion-dist` packed (`app/resources/ion-dist.asar`, seen in 4.23118), unpack it to a folder outside the app (`npx @electron/asar extract <ion-dist.asar> <folder>`) and pass that folder as `--app` |
+| `--app <ion-dist>` / `--chrome <exe>` | auto | Where the app keeps `ion-dist` packed (`app/resources/ion-dist.asar`, seen in 4.23118 and 19.54601), unpack it to a folder outside the app (`npx @electron/asar extract <ion-dist.asar> <folder>`) and pass that folder as `--app` |
 
 ## Limits
 

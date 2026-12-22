@@ -62,10 +62,21 @@
       [R.windowImport]: (e) => (e ? (e.nodeType === 9 ? e : e.ownerDocument)?.defaultView ?? null : null),
       [R.elementImport]: (e) => (e?.nodeType === 1 ? e : null),
     }
+    // Newer builds: every module the renderer imports, for real; one that does not load here is stubbed below.
+    const loaded = new Map()
+    const stubbed = []
+    await Promise.all(
+      (R.importFiles ?? []).map((f) =>
+        import(`/assets/v1/${f}`).then(
+          (m) => loaded.set(`./${f}`, m),
+          (e) => stubbed.push(`${f}: ${e?.message ?? e}`),
+        ),
+      ),
+    )
     const resolved = new Map()
     for (const [local, { from, name }] of imports) {
       const key = `${from.replace(/^\.\//, '').replace(/-[\w-]{8}\.js$/, '')}:${name}` // same key as render.mjs keyOf
-      resolved.set(local, key in real ? real[key] : stub)
+      resolved.set(local, key in real ? real[key] : (loaded.get(from)?.[name] ?? stub))
       if (key in real) R.used.push(`${local} = ${key}`)
     }
     const store = new Map()
@@ -110,7 +121,7 @@
       const shaped = app.shapeTree(tree) // the band's shapeTree (without the host's "Turn off" button)
       const marks = app.newMarks()
       const drawn = R.names.optionsStyle
-        ? app.buildTree(shaped, handlers, { marks, ink: app.inkOf(host), liftsHoverCards: true })
+        ? app.buildTree(shaped, handlers, { marks, ink: app.inkOf(host), liftsHoverCards: true, isWide: true })
         : app.buildTree(shaped, handlers, app.colorOf, marks, app.inkOf(host), true)
       if (!drawn) throw new Error('the app renderer built nothing from the tree (names: ' + JSON.stringify(R.names) + ', shaped: ' + JSON.stringify(shaped)?.slice(0, 200) + ')')
       if (drawn) {
@@ -130,7 +141,7 @@
     await document.fonts.ready
     // Images (the Svg leaves are <img> with data: URLs) decode before the screenshot.
     await Promise.all([...root.querySelectorAll('img')].map((i) => i.decode().catch(() => undefined)))
-    window.RIG_MEASURE = measure(root)
+    window.RIG_MEASURE = { ...measure(root), ...(stubbed.length ? { stubbed } : {}) }
     // --hit: render.mjs calls this right before the shot (after --wait), so it sees what a click would see then.
     window.RIG_HIT = () => R.hit.map((key) => hitTest(root, R.tree, key))
     status('ready')

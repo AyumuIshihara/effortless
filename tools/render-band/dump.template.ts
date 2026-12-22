@@ -35,7 +35,8 @@ const DESK_BAND = { plugin: 'effortless', surface: 'desktop', ...BAND } as never
 const IDLE_BAND = { plugin: 'effortless', surface: 'desktop', ...BAND, props: { ...BAND.props, isWorking: false } } as never
 
 describe('render rig', () => {
-  test('dump the desktop band', { options: { layout: 'default', ...P.options } } as never, async ($, on) => {
+  // Up to an hour of the mod's clock is run through (--cache 0): on a busy PC that takes longer than the default 5 s.
+  test('dump the desktop band', { timeoutMs: 120_000, options: { layout: 'default', ...P.options } } as never, async ($, on) => {
     // --trace: the patched copy reports each ui.render of the band as a store write of '__rigRenders', taken here (the
     // test's hooks are the one channel the mod's module and this one share).
     let rigRenders = 0

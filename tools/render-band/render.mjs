@@ -98,8 +98,10 @@ const tokensImport = importsOf.find((i) => sourceOf(i).startsWith('var e={radius
 const purifyImport = importsOf.find((i) => i.name === 't' && sourceOf(i).includes('DOMPurify') && /export\{\w+ as t\};?\s*$/.test(sourceOf(i)))
 const windowImport = importsOf.find((i) => /^function \w+\(e\)\{return e\?\(\w+\(e\)\?e:e\.ownerDocument\)\?\.defaultView\?\?null:null\}/.test(definitionOf(i.file, i.name)))
 const elementImport = importsOf.find((i) => /^function \w+\(e\)\{return e\?\.nodeType===1\?e:null\}/.test(definitionOf(i.file, i.name)))
-if (!tokensImport || !windowImport || !elementImport)
-  fail(`renderer imports changed: tokens ${!!tokensImport}, ownerWindow ${!!windowImport}, asElement ${!!elementImport}`)
+// Newer builds (seen in 19.54601) write the tokens' CSS variables out in the renderer and import no token module.
+const tokensOk = !!tokensImport || !rendererSource.includes('cssVar')
+if (!tokensOk || !windowImport || !elementImport)
+  fail(`renderer imports changed: tokens ${tokensOk}, ownerWindow ${!!windowImport}, asElement ${!!elementImport}`)
 const names = rendererNames(rendererSource)
 
 // --- 1. The tree, from the real mod -------------------------------------------------------------------------------------
@@ -117,6 +119,8 @@ const rig = {
   rendererUrl: `/assets/v1/${renderer}`,
   realModules: [tokensImport, purifyImport].filter(Boolean).map((i) => ({ key: keyOf(i), url: `/assets/v1/${i.file}`, export: i.name })),
   matchZoom: serveOnly ? zoom : 0,
+  // Without the token module the renderer's helpers are spread over the app's shared chunks: the page loads them all.
+  importFiles: tokensImport ? [] : [...new Set(importsOf.map((i) => i.file))],
   windowImport: keyOf(windowImport),
   elementImport: keyOf(elementImport),
   names,
@@ -241,7 +245,8 @@ function rendererNames(src) {
     `component:"AbovePrompt"[^}]*?surfaceCss:(${id})`)
   // Opens the host's shadow root once and puts the engine CSS plus the site's CSS in a <style> as its first child.
   find('attachRoot', 'the shadow-root setup (if (host.shadowRoot) return it; else attachShadow and add the engine CSS)',
-    `function (${id})\\((${id}),${id}\\)\\{if\\(\\2\\.shadowRoot\\)return \\2\\.shadowRoot;let ${id}=\\2\\.attachShadow\\(`)
+    // Newer builds get the root from a helper and look for its first child instead.
+    `function (${id})\\((${id}),${id}\\)\\{(?:if\\(\\2\\.shadowRoot\\)return \\2\\.shadowRoot;let ${id}=\\2\\.attachShadow\\(|var (${id})=${id}\\(\\2\\);if\\(\\3\\.firstChild!==null\\)return \\3;)`)
   // A fresh collector for what one draw leaves behind: the image leaves, the hover rules, the groups. Newer builds
   // declare it as a function, older ones as an arrow in a variable.
   const arrow = `(${id})=\\(\\)=>\\(\\{leaves:\\[\\],hoverRules:\\[\\]`
@@ -252,7 +257,7 @@ function rendererNames(src) {
     // calls it with the host's ink as `ink: inkOf(host)`.
     names.optionsStyle = true
     find('buildTree', 'the tree builder (tree, handlers, options = { marks, ink, liftsHoverCards })',
-      `function (${id})\\(${id},${id},${id}\\)\\{let ${id}=${id}\\(${id},\\{handlers:${id},colorOf:${id},marks:${id}\\?\\.marks\\?\\?${esc(names.newMarks)}\\(\\)`)
+      `function (${id})\\(${id},${id},${id}\\)\\{(?:let|var) ${id}=${id}\\(${id},\\{handlers:${id},colorOf:${id},marks:${id}\\?\\.marks\\?\\?${esc(names.newMarks)}\\(\\)`)
     find('inkOf', "the host's ink (the site's `ink:` argument to the tree builder)",
       `${esc(names.buildTree)}\\(${id},${id}\\.handlers,\\{marks:${id},ink:(${id})\\(`)
   } else {
@@ -268,7 +273,7 @@ function rendererNames(src) {
   // Writes the collected hover rules into one <style>, wrapped in @media (hover:hover).
   // Newer builds take a third list, the rules that hold with or without a pointer (the collector's allRules).
   find('applyHover', 'the hover-rule writer (one <style> with @media (hover:hover){...})',
-    `function (${id})\\((${id}),(${id})(?:,${id})?\\)\\{let ${id}=\\(?\\3\\.length===0\\?"":\`@media \\(hover:hover\\)\\{`)
+    `function (${id})\\((${id}),(${id})(?:,${id})?\\)\\{(?:let|var) ${id}=\\(?\\3\\.length===0\\?"":\`@media \\(hover:hover\\)\\{`)
   return names
 }
 
