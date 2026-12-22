@@ -1,7 +1,7 @@
 import { describe, expect, mock, test as baseTest } from 'claude-code/testing'
 import type { On } from 'claude-code'
 import type { Engine } from 'claude-code/testing'
-import { contextShare, routeTo, asOffered, modelArg, MODEL_PRICE, MODEL_READ, longPromptFactor, helperFloor, namedEffort, hotVisible, looksLikeRedo, REDO_STAY_PROMPTS, routeWorth, syncPlan, sameFolder, ownEntry, chatEntryOf, asUpdatedEntries, updatedFor, withUpdated, mayCopyIntoRunning, skipsReload, scopeArgs, folderOf, tipped, bounded, ceilingFor, modelCapped, helperCapped, loosestCeiling, heldToModel, judgedWhy, handoffEvidence, parseHandoffAnswer, withJevKey, parseVerdict, capped, resetLabel, HANDOFF_PROMPT, HANDOFF_FULL_PROMPT, handoffMessage, handoffStart, ownCommand, withAttachments, withMidTurn, helperQuestion, clipped, stillKept, endsOnQuestion, keepsEffort, benchGrade, benchReport, judgeFailure, failureMessage, failureKind, jevModelOf, jevTested, contextFrom, userText, readConfig, asSpent, cacheColor, cacheLabel, cacheClock, cacheSafe, cacheTtlOf, mostlyCached, isFollowUp, parseJevAnswer, parseJevKey, savedText, forkOutcome, setupNext, setupBack, setupCounter, dashboardLines, flashColor, handoffGlowStep, weighted, handoffLook, isNewer, latestRelease, updateSnoozed, updateFailure, claudeCandidates, noClaudeHint, compactTranscript, judgeGlowSvg, judgeGlowAt, judgeBrightnessAt, JUDGE_RISE_MS, JUDGE_FADE_MS, JUDGE_STEP_MS, JUDGE_PIECE_MS, marketplaceFromRoot, drawLine, drawLogged, updateLine, logDirOf, logFileOf, namedLines, renderLogName, timingLogName, newTimingBuffer, pushTiming } from '../hooks/register'
+import { contextShare, routeTo, asOffered, modelArg, MODEL_PRICE, MODEL_READ, longPromptFactor, helperFloor, namedEffort, hotVisible, looksLikeRedo, REDO_STAY_PROMPTS, routeWorth, syncPlan, sameFolder, ownEntry, chatEntryOf, asUpdatedEntries, updatedFor, withUpdated, mayCopyIntoRunning, skipsReload, scopeArgs, folderOf, tipped, bounded, ceilingFor, modelCapped, helperCapped, loosestCeiling, heldToModel, judgedWhy, handoffEvidence, parseHandoffAnswer, withJevKey, parseVerdict, capped, resetLabel, HANDOFF_PROMPT, HANDOFF_FULL_PROMPT, handoffMessage, handoffStart, ownCommand, withAttachments, withMidTurn, helperQuestion, clipped, endsOnQuestion, keepsEffort, benchGrade, benchReport, judgeFailure, failureMessage, failureKind, jevModelOf, jevTested, contextFrom, userText, readConfig, asSpent, cacheColor, cacheLabel, cacheClock, cacheSafe, cacheTtlOf, mostlyCached, isFollowUp, parseJevAnswer, parseJevKey, savedText, forkOutcome, setupNext, setupBack, setupCounter, dashboardLines, flashColor, handoffGlowStep, weighted, handoffLook, isNewer, latestRelease, updateSnoozed, updateFailure, claudeCandidates, noClaudeHint, compactTranscript, judgeGlowSvg, judgeGlowAt, judgeBrightnessAt, JUDGE_RISE_MS, JUDGE_FADE_MS, JUDGE_STEP_MS, JUDGE_PIECE_MS, marketplaceFromRoot, drawLine, drawLogged, updateLine, logDirOf, logFileOf, namedLines, renderLogName, timingLogName, newTimingBuffer, pushTiming } from '../hooks/register'
 import { ART_COLUMNS, artFrame, artPixel, MOVING } from '../hooks/art'
 import { isLight, lightHex, lightProps, setLight, setTheme, themedEls, themedSvg, tint, tintHex } from '../hooks/theme'
 import { importsOf, moduleLinks, moduleOf, relPath, withTouch } from '../hooks/agents'
@@ -57,6 +57,7 @@ function engine(on: On, env: Record<string, string> = {}, sessionModel = 'claude
       stored[e.key] = e.value
       return { value: undefined }
     }) as never)
+    on('store.keys', (() => ({ value: Object.keys(stored) })) as never)
   } else mock.store(on, stored)
   mock.env(on, { EFFORTLESS_MODEL_UI: '1', ...env })
   on('prompt.submit', (_$, e) => ({ text: e.text }))
@@ -821,6 +822,7 @@ describe('follow-ups', () => {
     // An approval can start the big job the last reply offered.
     for (const t of ['ok', ' yes ', 'ok go', 'do it', 'はい', 'お願いします', '進めて', '全部直して']) expect(isFollowUp(t)).toBe(false)
     // A whole task in under a dozen characters, with no spaces.
+    expect(isFollowUp(`go${' '.repeat(40_000)}go`)).toBe(false)
     for (const t of ['最新情報に更新して', '後片付けして', '続けてレビューもして', '続きの設計を見直して']) expect(isFollowUp(t)).toBe(false)
   })
 
@@ -875,6 +877,11 @@ describe('named level', () => {
     expect(namedEffort('エフォートをmaxにして')).toBe('max')
     expect(namedEffort('推論の強さ：ｘｈｉｇｈ\n設計を見直して')).toBe('xhigh')
     expect(namedEffort('max effortでお願いします')).toBe('max')
+    expect(namedEffort('max effort!')).toBe('max')
+    expect(namedEffort('xhigh。全体を見て')).toBe('xhigh')
+    expect(namedEffort('xhigh でお願いします')).toBe('xhigh')
+    expect(namedEffort('please set effort to high')).toBe('high')
+    expect(namedEffort('max effort to fix this')).toBe('max')
   })
 
   test('namedEffort: a level further on, talked about or refused is not asked for', () => {
@@ -892,6 +899,12 @@ describe('named level', () => {
     // The record of an earlier review, in a handoff: the case that ran whole chats at the wrong level.
     expect(namedEffort('前の会話の続き。レビューは Opus 5.6（effort: xhigh）で 2 回行った。')).toBeUndefined()
     expect(namedEffort('do this with max effort please')).toBeUndefined()
+    for (const t of [
+      'エフォートは max でいいですか？', 'エフォートは max でなく high で', 'エフォートは max ではなく low で', 'エフォートは high でした', 'エフォートは xhigh で実行された',
+      'エフォートをmaxにしてほしくない', 'エフォートを max にしてない', 'エフォートを max にしてしまった', 'エフォートを max にしてよいですか',
+      'effort: maxで行ったレビューの結果をまとめて', 'max effortでの実行時間は？', 'effortMax: これを直して', 'effortLow.ts のバグ', 'effortHigh, effortLow の違い',
+      `effort: high${' '.repeat(250)}is too slow`,
+    ]) expect(namedEffort(t)).toBeUndefined()
   })
 
   test('a handoff that quotes a level is judged', async ($, on) => {
@@ -1887,27 +1900,36 @@ describe('keys', () => {
 })
 
 describe('a Haiku that does not answer', () => {
-  const failing = (on: On, tookMs: number) => {
-    const mocked = mock.clock(on)
+  const failing = (on: On, reason: string) => {
+    mock.clock(on)
     const asked: string[] = []
-    on('model.complete', async (_$, e) => {
+    on('model.complete', (_$, e) => {
       asked.push(String(e.model))
-      await mocked.advance(tookMs)
-      return { value: { isAnswered: false as const, reason: 'timeout' } } as never
+      return { value: { isAnswered: false as const, reason } } as never
     })
     return asked
   }
-  test('refused at once, it is asked again by its alias', { options: { judge: 'haiku' } } as never, async ($, on) => {
+  test('refused, it is asked again by its alias', { options: { judge: 'haiku' } } as never, async ($, on) => {
     engine(on)
-    const asked = failing(on, 100)
+    const asked = failing(on, 'api-error')
     await $.prompt.submit({ text: 'refactor the sync engine end to end', wait: false, origin: { kind: 'composer' } })
     expect(asked).toEqual(['claude-haiku-5-5', 'haiku'])
   })
-  test('timed out, it is not: the prompt is held meanwhile', { options: { judge: 'haiku' } } as never, async ($, on) => {
+  test('out of time, it is not: the prompt is held meanwhile', { options: { judge: 'haiku' } } as never, async ($, on) => {
     engine(on)
-    const asked = failing(on, 6000)
+    const asked = failing(on, 'aborted')
     await $.prompt.submit({ text: 'refactor the sync engine end to end', wait: false, origin: { kind: 'composer' } })
     expect(asked).toEqual(['claude-haiku-5-5'])
+  })
+  test('a level named for the prompt before does not run past Max for the next one', { options: { judge: 'haiku', effortCeiling: 'high' } } as never, async ($, on) => {
+    engine(on)
+    failing(on, 'aborted')
+    const sent = recordSteps(on)
+    await $.prompt.submit({ text: 'max effort: find the leak', wait: false, origin: { kind: 'composer' } })
+    await step($, 'low')
+    await $.prompt.submit({ text: 'now tidy up the names in the relay', wait: false, origin: { kind: 'composer' } })
+    await step($, 'low')
+    expect(sent.map(one => one.effort)).toEqual(['max', 'high'])
   })
 })
 
@@ -1927,58 +1949,119 @@ describe('settings kept in the store', () => {
     await panel.unmount()
   }
 
-  test('stillKept: a setting the app has changed since is the app\'s; one with no note stays', () => {
-    const now = (name: string) => ({ hide: 'swamp', swampAt: '60' })[name] ?? ''
-    expect(stillKept({ hide: 'cold', swampAt: '80', autoHandoff: '80' }, { hide: 'swamp', swampAt: '40' }, now)).toEqual({ hide: 'cold', autoHandoff: '80' })
-  })
+  /** What the settings panel says the judge and the automatic handoff are, once the chat has started. */
+  const inForce = async ($: Engine) => {
+    await $.command.run({ command: 'effortless', args: '' })
+    const panel = await $.ui.mount(DESK_BAND)
+    const text = await drawn(panel)
+    await panel.unmount()
+    return text
+  }
 
-  test('one kept by an older version stays, and the app\'s value is noted beside it', { options: { judge: 'jev' } } as never, async ($, on) => {
-    const stored: Record<string, unknown> = { setupDone: true, savedSettings: { judge: 'haiku', autoHandoff: '80' } }
+  test('ones kept by an older version stay, each noted beside the app\'s value', { options: { judge: 'jev' } } as never, async ($, on) => {
+    const stored: Record<string, unknown> = { setupDone: true, savedSettings: { judge: 'haiku', autoHandoff: '80', typesafeKey: 'secret', hide: 3 } }
     engine(on, {}, 'claude-opus-5-5', [], stored, true)
     await start($, on)
-    expect(stored.savedSettings).toEqual({ judge: 'haiku', autoHandoff: '80' })
+    expect(stored['setting.judge']).toEqual({ value: 'haiku', over: 'jev' })
     // The app passes a setting never changed at its default.
-    expect(stored.savedOver).toEqual({ judge: 'jev', autoHandoff: 'off' })
+    expect(stored['setting.autoHandoff']).toEqual({ value: '80', over: 'off' })
+    // Only the panel's own settings, and only text: a key that got in there is not copied on.
+    expect(Object.keys(stored).filter(key => key.startsWith('setting.')).sort()).toEqual(['setting.autoHandoff', 'setting.judge'])
   })
 
-  test('one the app has changed since goes, the others stay', { options: { judge: 'jev' } } as never, async ($, on) => {
-    const stored: Record<string, unknown> = { setupDone: true, savedSettings: { judge: 'haiku', autoHandoff: '80' }, savedOver: { judge: 'auto', autoHandoff: 'off' } }
+  test('one the app has changed since is over, for good; the others stay', { options: { judge: 'jev' } } as never, async ($, on) => {
+    const stored: Record<string, unknown> = {
+      setupDone: true, savedSettings: { judge: 'haiku', autoHandoff: '80' },
+      'setting.judge': { value: 'haiku', over: 'auto' }, 'setting.autoHandoff': { value: '80', over: 'off' },
+    }
     engine(on, {}, 'claude-opus-5-5', [], stored, true)
     await start($, on)
-    expect(stored.savedSettings).toEqual({ autoHandoff: '80' })
+    expect(stored['setting.judge']).toBe(false)
+    expect(stored['setting.autoHandoff']).toEqual({ value: '80', over: 'off' })
+    // The next start does not take it from the older record again.
+    await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
+    expect(stored['setting.judge']).toBe(false)
   })
 
-  test('a record that is not one is passed over', async ($, on) => {
-    const stored: Record<string, unknown> = { setupDone: true, savedSettings: ['x'], savedOver: 'y' }
+  test('a kept judge is the one asked', { options: { judge: 'jev' } } as never, async ($, on) => {
+    const stored: Record<string, unknown> = { setupDone: true, 'setting.judge': { value: 'haiku', over: 'jev' } }
+    engine(on, { TYPESAFE_API_KEY: 'k' }, 'claude-opus-5-5', [], stored, true)
+    mock.clock(on)
+    const fetched: string[] = []
+    on('http.fetch', (_$, e) => {
+      fetched.push(String(e.url))
+      return { value: { status: 200, ok: true, headers: {}, text: jevReply('high', 0.9, 'sonnet') } } as never
+    })
+    const asked = judgeSays(on, '{"model":"sonnet","effort":"low","why":"x"}')
+    await start($, on)
+    await $.prompt.submit({ text: 'refactor the sync engine end to end', wait: false, origin: { kind: 'composer' } })
+    expect(asked.length).toBe(1)
+    expect(fetched.filter(url => url.includes('typesafe'))).toEqual([])
+  })
+
+  test('records that are not ones are passed over', async ($, on) => {
+    const stored: Record<string, unknown> = { setupDone: true, savedSettings: ['x'], 'setting.judge': 'y', 'setting.hide': { value: 3, over: '' } }
+    const before = JSON.stringify(stored)
     engine(on, {}, 'claude-opus-5-5', [], stored, true)
     await start($, on)
-    expect(stored.savedSettings).toEqual(['x'])
+    const { setupDone, savedSettings, 'setting.judge': judge, 'setting.hide': hide } = stored
+    expect(JSON.stringify({ setupDone, savedSettings, 'setting.judge': judge, 'setting.hide': hide })).toBe(before)
   })
 
-  test('a write the app takes leaves no older copy, even while the write is under way', async ($, on) => {
-    const stored: Record<string, unknown> = { setupDone: true, savedSettings: { judge: 'jev', autoHandoff: '80' } }
+  test('a store that cannot be read is not written over', { options: { judge: 'jev' } } as never, async ($, on) => {
+    const stored: Record<string, unknown> = { setupDone: true }
+    const reads: string[] = []
+    const written: string[] = []
+    for (const key of ['savedSettings', 'setting.autoHandoff'])
+      Object.defineProperty(stored, key, {
+        enumerable: true,
+        get: () => {
+          reads.push(key)
+          throw new Error('store unreadable')
+        },
+        set: () => written.push(key),
+      })
+    engine(on, {}, 'claude-opus-5-5', [], stored, true)
+    await start($, on)
+    expect(reads).toContain('savedSettings')
+    expect(written).toEqual([])
+    expect(stored['setting.judge']).toBeUndefined()
+  })
+
+  test('a write the app takes: the choice is kept before it, and over at the next start with the app\'s new value', { options: { judge: 'jev' } } as never, async ($, on) => {
+    const stored: Record<string, unknown> = { setupDone: true, 'setting.autoHandoff': { value: '80', over: 'off' } }
     engine(on, {}, 'claude-opus-5-5', [], stored, true)
     mock.clock(on)
     const during: unknown[] = []
     on('config.set', (_$, e) => {
-      if (e.key === 'effortless.judge') during.push(stored.savedSettings)
+      if (e.key === 'effortless.judge') during.push(stored['setting.judge'])
       return { value: e.value } as never
     })
     await start($, on)
     await pickJudge($, 'haiku')
-    expect(during).toEqual([{ autoHandoff: '80' }])
-    expect(stored.savedSettings).toEqual({ autoHandoff: '80' })
+    expect(during).toEqual([{ value: 'haiku', over: 'jev' }])
+    await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
+    expect(stored['setting.judge']).toBe(false)
+    expect(stored['setting.autoHandoff']).toEqual({ value: '80', over: 'off' })
   })
 
-  test('a write the app refuses is kept, with the app\'s own value beside it', { options: { judge: 'jev' } } as never, async ($, on) => {
-    const stored: Record<string, unknown> = { setupDone: true, savedSettings: { autoHandoff: '80' } }
+  test('a write the app refuses is kept, and still in force at the next start', { options: { judge: 'jev' } } as never, async ($, on) => {
+    const stored: Record<string, unknown> = { setupDone: true, 'setting.autoHandoff': { value: '80', over: 'off' } }
     engine(on, {}, 'claude-opus-5-5', [], stored, true)
     mock.clock(on)
     on('config.set', () => ({ deny: 'no /config row' }) as never)
     await start($, on)
     await pickJudge($, 'haiku')
-    expect(stored.savedSettings).toEqual({ autoHandoff: '80', judge: 'haiku' })
-    expect(stored.savedOver).toEqual({ autoHandoff: 'off', judge: 'jev' })
+    await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
+    expect(stored['setting.judge']).toEqual({ value: 'haiku', over: 'jev' })
+    expect(stored['setting.autoHandoff']).toEqual({ value: '80', over: 'off' })
+  })
+
+  test('/effortless alone opens the settings', async ($, on) => {
+    engine(on, {}, 'claude-opus-5-5', [], { setupDone: true }, true)
+    mock.clock(on)
+    await start($, on)
+    expect(await inForce($)).toContain('settings-save')
   })
 })
 
@@ -2470,7 +2553,7 @@ describe('short answers to a question', () => {
 
   test('a question in Japanese counts, with a full-width mark or none', () => {
     const after = (reply: string) => endsOnQuestion(`user: 整理して\nassistant: ${reply}`)
-    for (const r of ['古い方を消しますか？', '古い方を消しますか。', 'どちらですか', '先に試験を流しましょうか？', 'これでよいでしょうか。', 'まだ直っていませんか。']) expect(after(r)).toBe(true)
+    for (const r of ['古い方を消しますか？', '古い方を消しますか。', 'どちらですか', '先に試験を流しましょうか？', 'これでよいでしょうか。', 'まだ直っていませんか。', '先に試験を流しましょうか。', '再現しましたか。', '「消しますか」', '次の案でよいですか。\n- A\n- B']) expect(after(r)).toBe(true)
     for (const r of ['消しました。', '確かめてから進めます。', '試験が通ったので次に進みます。', '時間がかかりますから、先に進めます。']) expect(after(r)).toBe(false)
   })
 
@@ -5839,6 +5922,7 @@ describe('settings panel', () => {
       w.held[e.key] = e.value
       return { value: undefined }
     }) as never)
+    on('store.keys', (() => ({ value: Object.keys(w.held) })) as never)
     mock.env(on, { EFFORTLESS_MODEL_UI: '1' })
     on('prompt.submit', (_$, e) => ({ text: e.text }))
     on('ui.status', () => ({ value: undefined }))

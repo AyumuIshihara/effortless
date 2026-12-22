@@ -1018,8 +1018,7 @@
    "message": "最新情報に更新して",
    "ok": [
     "medium",
-    "high",
-    "low"
+    "high"
    ]
   },
   {
@@ -1070,8 +1069,8 @@
    },
    "message": "不具合を全部直して",
    "ok": [
-    "high",
     "medium",
+    "high",
     "xhigh"
    ]
   },
@@ -1125,8 +1124,8 @@
    "context": "user: 設計を見て\nassistant: 案は 2 つです。1. 文言だけ直す。2. 保存の処理を作り直して試験も足す。どちらにしますか。",
    "message": "2 で",
    "ok": [
-    "high",
     "medium",
+    "high",
     "xhigh"
    ]
   },

@@ -109,7 +109,7 @@ same folder as that chat, the new version loads in a new chat instead, and the c
 | **⚙** | settings |
 
 Settings → Effort sets the range Auto picks within: **Min** and **Max** for every model, and **Fable/Mythos max**, a Max for
-Fable and Mythos alone (**same as Max** by default; Mythos 5.2 is the same model as Fable 5.2, so one setting covers both). As with Max, a higher Min wins, except for a subagent whose effort Auto judges on its own (Helpers on), where Max wins as it always has. A level you name in the prompt ("max effort") runs past both.
+Fable and Mythos alone (**same as Max** by default; Mythos 5.2 is the same model as Fable 5.2, so one setting covers both). As with Max, a higher Min wins, except for a subagent whose effort Auto judges on its own (Helpers on), where Max wins as it always has. A level the prompt starts with ("max effort: ...") runs past both.
 
 Prefer it quiet? Settings → Customize has a **Minimal** look with no bar: the effort, Auto, ⚙, **⇥** (Handoff) and the cache countdown sit in the footer under the prompt. When Haiku says a fresh chat would pay off, ⇥ is no longer dim and reads **⇥ Handoff**, and the handoff bar it opens says why. It also sets the **Appearance** (match Claude Code, dark or light) and the **Theme** (violet, Claude orange or cherry blossom).
 
@@ -173,7 +173,7 @@ Haiku also picks the effort, unless you add Jev, TypeSafe's faster judge (about 
 
 A key set with `/plugin configure` is kept in Claude Code's secure storage. A key pasted in the setup guide or the Judge card is written in plain text to `~/.config/jev/.env` (the file the jev skills read), never to a file of this repo. If Jev fails or takes longer than 3 seconds, Haiku judges that prompt. Once Jev has failed on two prompts in a row, effortless tells you why once per session for each kind of failure (out of credits, key rejected, no answer), with the reason the server gave when it sent one (a key echoed in it is masked). Test on the Judge card waits up to 15 seconds for Jev and says how long it took and, when the reply names it, which Jev version answered; an answer slower than 3 seconds counts as a failure there, since the judge would not have waited for it. A Test clears the Judge down band only when it answered with the key the judge itself uses; when the judge uses another key (this one is pasted and not saved, or TYPESAFE_API_KEY overrides it) the line ends with "not the key the judge uses" and the band stays.
 
-A bare "go on" ("go", "continue", 「続けて」) keeps the effort already picked and asks no judge. An approval such as "yes" or 「はい」 is judged, since it can start a big job. Start a message with a level ("max effort: ...", 「エフォートは high で、...」) and it runs at that level without a judge.
+A bare "go on" ("go", "continue", 「続けて」) keeps the effort already picked and asks no judge, unless the last reply ended on a question or the message carries a file. An approval such as "yes" or 「はい」 is judged, since it can start a big job. Start a message with a level ("max effort: ...", 「エフォートは high で、...」) and it runs at that level without a judge.
 
 ## Keys and trust
 
