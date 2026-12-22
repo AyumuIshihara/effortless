@@ -185,3 +185,23 @@ export function themedEls<T extends object>(els: T): T {
   if (light) for (const part of ['Box', 'Text', 'Button']) if (part in els) out[part] = lit((els as Record<string, unknown>)[part])
   return out as T
 }
+
+/** The deciding dots' size in pixels: fixed, so their interactive frame fits them. */
+export const THINK_W = 34
+export const THINK_H = 16
+
+/** While the judge decides: three dots pulsing one after another, like thinking. */
+export function thinkingSvg(): string {
+  const color = tintHex(VIOLET)
+  const dots = [0, 1, 2]
+    .map(i => `<circle class="dot" style="animation-delay:${(i * 0.18).toFixed(2)}s" cx="${6 + i * 11}" cy="${THINK_H / 2}" r="3" fill="${color}"/>`)
+    .join('')
+  return (
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${THINK_W}" height="${THINK_H}" viewBox="0 0 ${THINK_W} ${THINK_H}">` +
+    '<style>:root{color-scheme:light dark}html,body{margin:0;overflow:hidden}svg{background:transparent;display:block}' +
+    '.dot{transform-box:fill-box;transform-origin:center;opacity:.3;animation:dot 1.1s ease-in-out infinite}' +
+    '@keyframes dot{30%{opacity:1;transform:translateY(-2.5px) scale(1.15)}60%{opacity:.3;transform:none}}</style>' +
+    dots +
+    '</svg>'
+  )
+}

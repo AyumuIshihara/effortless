@@ -1,12 +1,10 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, ModelForkResult, Register, RenderInput } from 'claude-code'
 
-import type { AgentRec, Effort, HandoffAfter, HandoffChoice, ModelKey, Pick, SettingsDraft, Spent } from '../types'
-import { agentsPane, demoAgents, demoFiles, demoSteps, importsOf, relPath, toolLine, touchOf, withTouch, withWaits } from './agents'
+import type { Effort, HandoffAfter, HandoffChoice, ModelKey, Pick, SettingsDraft, Spent } from '../types'
 import { ART_COLUMNS, ART_FRAME_MS, ART_MIN_WIDTH, ART_ROWS, type ArtKind, artFrame, MOVING } from './art'
 import { MARK_SVG } from './brand-mark'
-import { accent, setLight, setTheme, themedEls, type ThemeName, THEMES, tintHex } from './theme'
-import { PILL_H, stepsFromTodos, thinkingSvg, THINK_W, withTaskCreated, withTaskUpdated } from './progress'
+import { accent, setLight, setTheme, themedEls, type ThemeName, THEMES, THINK_H, THINK_W, thinkingSvg, tintHex } from './theme'
 
 // The ladders the two sliders walk, cheapest first.
 export const MODELS: { key: ModelKey; label: string; long: string; id: string }[] = [
@@ -236,13 +234,6 @@ const hot = atom({ plugin: 'effortless', key: 'hot' } as const, null)
 // The running-hot band was closed at this many percent; it returns ten points later or in a new window.
 // The running-hot band closed with its cross: in which window and how full. Kept in the store too, so a new chat keeps it closed.
 const hotHidden = atom({ plugin: 'effortless', key: 'hotHidden' } as const, null as HotClosed | null)
-// The agent panel: this chat's subagents, and the card opened in it (hooks/agents.tsx).
-const agentsState = atom({ plugin: 'effortless', key: 'agents' } as const, [])
-const agentsOpen = atom({ plugin: 'effortless', key: 'agentsOpen' } as const, null)
-// The panel's map: the files touched, the main chat's own steps, the module opened in its list.
-const agentFiles = atom({ plugin: 'effortless', key: 'agentFiles' } as const, [])
-const agentSteps = atom({ plugin: 'effortless', key: 'agentSteps' } as const, null)
-const agentsModule = atom({ plugin: 'effortless', key: 'agentsModule' } as const, null)
 // Save mode: Auto picks at most medium until this time (ms), when the limit resets.
 const saveUntil = atom({ plugin: 'effortless', key: 'saveUntil' } as const, null)
 const isColdHidden = atom({ plugin: 'effortless', key: 'isColdHidden' } as const, false)
@@ -753,10 +744,10 @@ export const SWAMP_STEPS = [10, 20, 30, 40, 50, 60, 70, 80] as const
 export const AUTO_HANDOFF_STEPS = ['off', '40', '50', '60', '70', '80'] as const
 export type AutoHandoff = (typeof AUTO_HANDOFF_STEPS)[number]
 
-/** The parts of effortless a person can switch off: the footer's (setup) and the progress bar's (setup, settings).
+/** The parts of effortless a person can switch off: the footer's (setup, settings).
  * The context (swamp), running-low (hot) and cold-cache alerts can be switched off for good in Customize; the judge-down
  * alert always shows. Each alert also has its own ✕. */
-export const HIDEABLE = ['handoff', 'timer', 'reason', 'progress', 'sounds', 'swamp', 'hot', 'cold'] as const
+export const HIDEABLE = ['handoff', 'timer', 'reason', 'swamp', 'hot', 'cold'] as const
 export type Hideable = (typeof HIDEABLE)[number]
 // What the app passed to register, so settings kept in the store can be laid over it at session start.
 let pluginOptions: Record<string, unknown> = {}
@@ -3737,8 +3728,6 @@ function effortOf(v: Snap, inUse: ModelKey): Effort | undefined {
 }
 
 // For /effortless debug: how often the app asked for the band, when, and the last error drawing it.
-// /effortless probe N: 1 a bare box, 2 the panel's frame and header only, 3 the panel without pickers or fields.
-let probeLevel = 0
 let renderCalls = 0
 let lastRenderProps = ''
 let lastRenderBranch = ''
@@ -4450,7 +4439,6 @@ function startTimers($: EngineInterface, from: 'start' | 'draw') {
   handoffTimer?.cancel()
   handoffTimer = $.clock.every(HANDOFF_POLL_MS, () => {
     void checkAgentsLive($).catch(() => undefined)
-    void agentWaits($).catch(() => undefined)
     if (redrawsOwed > 0) {
       // Drawn since the ask: the band is up to date, so a redraw would only restart its animations.
       if (lastRenderAt > redrawAskedAt + REDRAW_SETTLE_MS) redrawsOwed = 0
@@ -5440,7 +5428,7 @@ async function dashboardBand($: EngineInterface, e: RenderInput<'AbovePrompt'>) 
               redraw does not restart it the way an interactive frame does). */}
           {v.judging && Svg ? (
             <Box key="dash-thinking" flexShrink={0} marginLeft={1} alignItems="center">
-              <Svg source={thinkingSvg('planning')} alt="deciding" width={THINK_W} height={PILL_H} />
+              <Svg source={thinkingSvg()} alt="deciding" width={THINK_W} height={THINK_H} />
             </Box>
           ) : null}
         </Box>
@@ -5635,30 +5623,6 @@ async function effortRows($: EngineInterface, e: RenderInput<'AbovePrompt'>, opt
   return { question, rows }
 }
 
-// --- The agent panel (hooks/agents.tsx): the $ side, kept short ------------------------------------------------------
-
-/** Changes one agent's record, if the panel knows it. */
-async function agentSet($: EngineInterface, id: string, fn: (a: AgentRec) => AgentRec) {
-  await update($, agentsState, list => (list.some(a => a.id === id) ? list.map(a => (a.id === id ? fn(a) : a)) : list))
-}
-
-/** The tool an agent was in has ended: it no longer waits on it. */
-async function agentToolEnded($: EngineInterface, id: string) {
-  if (!(await read($, agentsState)).some(a => a.id === id && a.toolSince !== undefined)) return
-  await agentSet($, id, a => ({ ...a, toolSince: undefined, file: undefined, state: a.state === 'waiting' ? 'running' : a.state }))
-}
-
-/** An agent's loop ended: done when it answered, failed otherwise. */
-async function agentEnded($: EngineInterface, id: string, reason: string) {
-  const now = await $.clock.now()
-  await agentSet($, id, a => ({ ...a, state: reason === 'answer' ? 'done' : 'failed', endedAt: now, toolSince: undefined, now: undefined }))
-}
-
-/** Adds a request's weighted tokens to its agent. */
-async function agentCost($: EngineInterface, id: string, cost: number) {
-  await agentSet($, id, a => ({ ...a, cost: (a.cost ?? 0) + cost }))
-}
-
 // Effort for helpers: the effort the judge picked for each subagent, by its id. A subagent's first request can come
 // before its spawn resolves with the id (seen 2026-10-10), so a pick waits under the spawn's description and type
 // until a request from an unknown subagent claims it through $.agent.list().
@@ -5728,26 +5692,6 @@ async function helperTally($: EngineInterface, usage: Parameters<typeof weighted
     const t = asSpent(old)
     return { ...t, helpers: { ...t.helpers, requests: t.helpers.requests + 1, cost: t.helpers.cost + weighted(usage) } }
   })
-}
-
-/** A file read or changed by the main chat or an agent: added to the map, its imports read the first time. */
-async function fileTouched($: EngineInterface, path: string, edited: boolean, by: string) {
-  const rel = relPath(path, await $.session.root())
-  if (!rel) return
-  const now = await $.clock.now()
-  const known = (await read($, agentFiles)).find(f => f.path === rel)
-  let imports: string[] | undefined
-  if (!known || edited) imports = importsOf(rel, await $.fs.read(path).then(t => t.slice(0, 512_000), () => ''))
-  await update($, agentFiles, list => withTouch(list, rel, edited, by, now, imports))
-}
-
-/** From the 1 s timer: an agent long in one tool call turns to waiting. Writes only when one changes. */
-async function agentWaits($: EngineInterface) {
-  const list = await read($, agentsState)
-  if (!list.length) return
-  const now = await $.clock.now()
-  // Worked out again from the list as it is at the write: a tool that ended meanwhile stays ended.
-  if (withWaits(list, now)) await update($, agentsState, cur => withWaits(cur, now) ?? cur)
 }
 
 // A compaction written by Haiku 5.5: Anthropic names compaction among the jobs it is built for, at a fraction of the
@@ -6104,7 +6048,6 @@ export const register: Register = (on, options) => {
         await setTurnBusy($, false)
       }
     }
-    if (e.agentId) await agentEnded($, e.agentId, e.reason)
     // A lower verdict for a message typed during the turn takes over now, if Auto is still on.
     if (!e.agentId && heldPick) {
       const held = heldPick
@@ -6138,23 +6081,6 @@ export const register: Register = (on, options) => {
     if (e.command !== 'effortless' && e.command !== 'effortless:effortless') return next(e)
     const wanted = await read($, suggestion)
     const arg = e.args.trim().toLowerCase()
-    // /effortless card offer|updating|done|failed: draws that update card with made-up text, to look at it before a publish.
-    if (arg.startsWith('card')) {
-      const stage = arg.slice(4).trim() || 'done'
-      const stages = ['offer', 'updating', 'done', 'failed']
-      if (stage === 'off') {
-        await update($, updateCard, () => null)
-        return { text: 'The preview card is gone.' }
-      }
-      if (!stages.includes(stage)) return { text: 'Use /effortless card offer, updating, done, failed or off.' }
-      const version = (await installedVersion($)) ?? '1.0.0'
-      await update($, updateCard, () => ({
-        stage: stage as UpdateCard['stage'], version, note: 'A short release note, as users see it.', at: Date.now(),
-        ...(stage === 'failed' ? { detail: 'A made-up failure, for the look of the card.' } : {}),
-      }))
-      $.ui.invalidate('ui.render')
-      return { text: `The update card shows its "${stage}" look (a preview). /effortless card off clears it.` }
-    }
     if (arg === 'update') {
       // Asking is a decision to look, past a Later pressed earlier (as Check for updates in Settings).
       await $.store.set('updateHidden', null).catch(() => undefined)
@@ -6175,16 +6101,6 @@ export const register: Register = (on, options) => {
         return { text: found === 'newest' ? `effortless ${lastLook.installed ?? (await installedVersion($)) ?? ''} is the newest (${lastUpdateCheck}).` : `Could not tell whether a newer effortless is out (${lastUpdateCheck}).` }
       void runUpdate($, card)
       return { text: `Updating to ${card.version}…` }
-    }
-    if (arg === 'agents' || arg === 'agents demo') {
-      if (arg === 'agents demo') {
-        const now = await $.clock.now()
-        await update($, agentsState, () => demoAgents(now))
-        await update($, agentFiles, () => demoFiles(now))
-        await update($, agentSteps, () => demoSteps())
-      }
-      await $.ui.open({ id: 'effortless-agents', title: 'Agents' })
-      return { text: arg === 'agents demo' ? 'The agent panel shows sample agents (a preview).' : 'The agent panel is open.' }
     }
     if (arg === 'auto') {
       await toggleAutoEffort($)
@@ -6249,12 +6165,6 @@ export const register: Register = (on, options) => {
         }
       const what = handoffWhat({ kind: full ? 'full' : 'quick', after }, config.handoffSkill)
       return { text: `Writing the ${full ? 'full' : 'quick'} handoff. ${what.by}. ${what.then}` }
-    }
-    if (arg.startsWith('probe')) {
-      probeLevel = Number(arg.slice(5).trim()) || 0
-      await update($, settingsOpen, () => true)
-      $.ui.invalidate('ui.render')
-      return { text: `Probe ${probeLevel} drawn above the prompt (0 is the real panel). Tell me if you see it.` }
     }
     if (arg === 'debug') {
       const ago = (t: number) => (t ? `${Math.round((Date.now() - t) / 1000)}s ago` : 'never')
@@ -6531,11 +6441,8 @@ ${text}` : text
       // A prompt run on a cheaper model leaves the chat's own cache as it was: only the chat's model restarts the countdown.
       if (e.agentId === undefined && answer?.usage && request.model === e.model) await cacheTouched($, answer.usage).catch(() => undefined)
       if (e.agentId === undefined && answer?.usage) turnCost += weighted(answer.usage)
-      if (e.agentId !== undefined && answer?.usage) await agentCost($, e.agentId, weighted(answer.usage)).catch(() => undefined)
       return answer
     }
-    // A subagent's next request: the tool it was in, where only the check named it (web, MCP), has ended.
-    if (e.agentId !== undefined) await agentToolEnded($, e.agentId).catch(() => undefined)
     if (e.agentId === undefined) await setTurnBusy($, true)
     if (e.agentId === undefined) await modelIs($, e.model)
     if (e.agentId === undefined && typeof e.effort === 'string') {
@@ -6726,10 +6633,6 @@ ${text}` : text
     )
   })
 
-  // The terminal's line under each reply ("Baked 3s") in the brand's colours, with the effort and the cache. The
-  // desktop draws no such line; the bands above the prompt warn there (a card under the reply repeated them, removed).
-  // The agent panel. Each subagent the chat sends off gets a record: spawned, what it does now, its own steps, how it
-  // ended. Teammates and workflow agents are left out for now.
   on('agent.spawn', async ($, e, next) => {
     // Effort for helpers: the judge reads the subagent's task before it starts (a fork shares the chat's context and
     // keeps its effort). Without a verdict it runs at the chat's effort, as with the setting off.
@@ -6742,11 +6645,10 @@ ${text}` : text
     const waiting = helper ? { description: e.description, type: e.subagentType, parentId: e.parentAgentId, effort: helper.effort } : null
     if (waiting) helperWaiting = [...helperWaiting, waiting].slice(-20)
     const result = await next(e)
-    // One given an effort of its own keeps it (see turn.step): the judged level is neither counted nor shown for it.
+    // One given an effort of its own keeps it (see turn.step): the judged level is not counted for it.
     const own = 'agentId' in result && result.agentId ? await ownEffortOf($, result.agentId) : undefined
     // On Haiku and on a model not cacheSafe, turn.step sends the app's effort: the judged one is not used.
     const steered = !('model' in result) || typeof result.model !== 'string' || (keyOf(result.model) !== 'haiku' && cacheSafe(result.model))
-    let shownHelper: Effort | undefined
     if (waiting && typeof own === 'string') {
       helperWaiting = helperWaiting.filter(w => w !== waiting)
       void proof($, `helper ${e.subagentType} "${e.description}": its own effort ${own}`)
@@ -6756,10 +6658,9 @@ ${text}` : text
     } else if (waiting) {
       helperWaiting = helperWaiting.filter(w => w !== waiting)
       // helperPicks keeps the judged level, whichever way the first request came; each request is held to its model's Max
-      // as it goes out. Counted and shown here at the Max of the model the helper starts on.
+      // as it goes out. Counted here at the Max of the model the helper starts on.
       if ('agentId' in result && result.agentId && !helperPicks.has(result.agentId)) helperPicks.set(result.agentId, waiting.effort)
       const shown = 'model' in result && typeof result.model === 'string' ? helperCapped(waiting.effort, result.model) : waiting.effort
-      shownHelper = shown
       if ('agentId' in result && result.agentId) {
         await update($, saved, old => {
           const t = asSpent(old)
@@ -6768,93 +6669,11 @@ ${text}` : text
         void proof($, `helper ${e.subagentType} "${e.description}": ${shown} (${helper?.why})`)
       }
     }
-    if (e.isTeammate || e.workflow || !('agentId' in result) || !result.agentId) return result
-    const id = result.agentId
-    const now = await $.clock.now()
-    const rec: AgentRec = { id, type: e.fork ? 'fork' : e.subagentType, task: e.description, state: 'running', startedAt: now, model: result.model }
-    if (typeof own === 'string') {
-      rec.effort = (EFFORT_LABELS as Record<string, string>)[own] ?? own
-      rec.why = 'its own effort'
-    } else if (helper && !steered) {
-      rec.why = "the app's effort on this model"
-    } else if (helper) {
-      rec.effort = EFFORT_LABELS[shownHelper ?? helper.effort]
-      // Held below the judged level by its model's Max: the reason says so, not that helpers start at medium.
-      rec.why = shownHelper && shownHelper !== helper.effort ? `${helper.why.replace(' (helpers start at medium)', '')} (this model's Max)` : helper.why
-    }
-    if (e.parentAgentId) rec.parentId = e.parentAgentId
-    await update($, agentsState, list => [...list.filter(a => a.id !== id), rec].slice(-40))
     return result
   })
 
-  // Not the web tools nor a served (MCP) one: a hook that may match a tool, even one that only passes the call on, turns
-  // off that tool's move to the background and its live output (Claude Code's types, at tool.run). A subagent's card
-  // names those from the permission check below instead. Their end is not seen: the card drops the name at the
-  // subagent's next request, so beside a longer tool in the same reply it can go on saying it waits on a web tool.
-  on('tool.check', { tool: /^(?:WebFetch|WebSearch)$|^mcp__/ }, async ($, e, next) => {
-    const id = e.agentId
-    if (id !== undefined) {
-      await (async () => {
-        const now = await $.clock.now()
-        await agentSet($, id, a => ({ ...a, now: toolLine(e.tool, (e.input ?? {}) as Record<string, unknown>), toolSince: now, file: undefined }))
-      })().catch(() => undefined)
-    }
-    return next(e)
-  })
-
-  on('tool.call', { tool: /^(?!(?:WebFetch|WebSearch)$|mcp__)/ }, async ($, e, next) => {
-    const id = e.agentId
-    const input = e as unknown as Record<string, unknown>
-    const touch = touchOf(e.tool, input)
-    const isList = e.tool === 'TodoWrite' || e.tool === 'TaskCreate' || e.tool === 'TaskUpdate'
-    const known = id !== undefined && (await read($, agentsState)).some(a => a.id === id)
-    if (!touch && !known && !(id === undefined && isList)) return next(e)
-    if (known && id !== undefined) {
-      const now = await $.clock.now()
-      const file = touch ? (relPath(touch.path, await $.session.root()) ?? undefined) : undefined
-      await agentSet($, id, a => ({ ...a, now: toolLine(e.tool, input), toolSince: now, file }))
-    }
-    const result = await next(e)
-    const ok = !('deny' in result && result.deny) && !result.isError
-    if (ok && touch) await fileTouched($, touch.path, touch.edited, id ?? 'main').catch(() => undefined)
-    if (ok && id === undefined && isList) {
-      if (e.tool === 'TodoWrite') await update($, agentSteps, () => stepsFromTodos(e.todos))
-      else if (e.tool === 'TaskCreate') {
-        const taskId = (result.result as { task?: { id?: string } } | undefined)?.task?.id
-        if (taskId) await update($, agentSteps, steps => withTaskCreated(steps ?? [], taskId, e))
-      } else await update($, agentSteps, steps => (steps ? withTaskUpdated(steps, e) : steps))
-    }
-    if (known && id !== undefined) {
-      const steps = ok && e.tool === 'TodoWrite' ? stepsFromTodos(e.todos) : undefined
-      await agentSet($, id, a => ({ ...a, toolSince: undefined, file: undefined, state: a.state === 'waiting' ? 'running' : a.state, ...(steps ? { steps } : {}) }))
-    }
-    return result
-  })
-
-  on('ui.render', { component: 'Pane', requestId: 'effortless-agents' }, async ($, e) => {
-    const els = themedEls($.ui.resolve(e))
-    const agents = await read($, agentsState)
-    const open = await read($, agentsOpen)
-    const rows = Math.max(12, e.props.scroll.bodyRows)
-    return agentsPane(
-      {
-        ...els,
-        rows,
-        nowMs: await $.clock.now(),
-        title: 'This chat',
-        open,
-        ringSvg,
-        cardArt: { source: DASH_SVG, width: FROST_WIDTH * 2, height: FROST_HEIGHT * 2 },
-        onOpen: (id: string) => update($, agentsOpen, cur => (cur === id ? null : id)),
-        files: await read($, agentFiles),
-        steps: await read($, agentSteps),
-        module: await read($, agentsModule),
-        onModule: (key: string) => update($, agentsModule, cur => (cur === key ? null : key)),
-      },
-      agents,
-    )
-  })
-
+  // The terminal's line under each reply ("Baked 3s") in the brand's colours, with the effort and the cache. The
+  // desktop draws no such line; the bands above the prompt warn there (a card under the reply repeated them, removed).
   on('ui.render', { component: 'TurnDuration' }, async ($, e, next) => {
     if (config.hide.includes('line')) return next(e)
     const { Box, Text } = themedEls($.ui.resolve(e))
@@ -7083,16 +6902,6 @@ ${text}` : text
       // One column, a row per setting, its hint at the end. The header is three absolute layers, drawn in order (bar and
       // art, then the title, then the buttons): an absolute layer covers whatever is in the flow, so nothing of the
       // header is in the flow but a spacer that keeps its row free.
-      if (probeLevel === 1) {
-        return (
-          <Box key="probe" borderStyle="round" borderColor={BRAND_EDGE} paddingX={1}>
-            <Text>effortless probe 1: a bare box</Text>
-          </Box>
-        )
-      }
-      // Probe 2 keeps only the frame and header; probe 3 keeps the rows of buttons and text, no pickers or fields.
-      const frameOnly = probeLevel === 2
-      const bare = probeLevel === 3
       // Desktop keeps title and buttons as absolute layers straight under the panel; the terminal gets a wrapping row.
       const headRow = (kids: unknown[]) => term
         ? <Box key="settings-head" flexDirection="row" flexWrap="wrap" justifyContent="space-between" columnGap={2}>{kids}</Box>
@@ -7175,7 +6984,7 @@ ${text}` : text
           </Box>,
           ])}
           {term ? null : <Box key="settings-spacer" height={roomy ? 2 : 1} />}
-          {frameOnly ? null : card === null ? (
+          {card === null ? (
             // The overview: a card per part, what it is set to in a few words. A card opens that part alone.
             <Box key="settings-cards" flexDirection="row" flexWrap="wrap" columnGap={1} rowGap={term ? 0 : 1}>
               <Box position="absolute" top={0} left={0} />
@@ -7227,36 +7036,32 @@ ${text}` : text
               {track}
             </Box>,
             <Text key="smart" dimColor>Smarter</Text>,
-            ...(bare
-              ? []
-              : [
-                  <Box key="gap" width={2} />,
-                  pick({ key: "settings-floor", label: "Min", value: shown.floor, options: opts(EFFORTS), onSelect: set('floor') }),
-                  pick({ key: "settings-ceiling", label: "Max", value: shown.ceiling, options: opts(EFFORTS), onSelect: set('ceiling') }),
-                  // Fable's own Max (Mythos is the same model): same follows the Max above; a level caps Auto on Fable and Mythos alone.
-                  pick({ key: "settings-fable-ceiling", label: "Fable/Mythos max", value: shown.fableCeiling, options: [{ value: 'same', label: 'same as Max' }, ...opts(EFFORTS)], onSelect: set('fableCeiling'), row: true }),
-                  // Effort for helpers on a row of its own: the dashboard's Auto switch exactly (switch, word, slide,
-                  // one blank button laid over both), then what it does now.
-                  <Box key="settings-helpers-row" width="100%" flexDirection="row" alignItems="center" gap={1}>
-                    {Svg && !term ? (
-                      <Box key="settings-helpers" position="relative" flexDirection="row" alignItems="center" gap={1} paddingX={1}>
-                        <Svg source={autoSwitchSvg(shown.helpers === 'on', helpersNow - helpersFlipAt)} alt={shown.helpers === 'on' ? 'Helpers on' : 'Helpers off'} width={26} height={15} />
-                        <Text color={shown.helpers === 'on' ? DASH_TEXT : DASH_DIM}>Helpers</Text>
-                        {/* The cards' cover: no-break spaces (plain ones collapse to a dot), wider than the switch and its
-                            word, clipped to them, so the click reaches both edges. */}
-                        <Box position="absolute" top={0} bottom={0} left={0} right={0} flexDirection="row" alignItems="center" justifyContent="center" overflow="hidden">
-                          <Box flexShrink={0}>
-                            <Button key="settings-helpers-switch" plain hover={{ backgroundColor: '#00000000' }} label={'\u00a0'.repeat(40)} onPress={() => set('helpers')(shown.helpers === 'on' ? 'off' : 'on')} />
-                          </Box>
-                        </Box>
-                      </Box>
-                    ) : (
-                      <Button key="settings-helpers-switch" plain label={`${shown.helpers === 'on' ? '◉' : '○'} Helpers`} onPress={() => set('helpers')(shown.helpers === 'on' ? 'off' : 'on')} />
-                    )}
-                    <Text dimColor wrap="truncate">{shown.helpers === 'on' ? "The judge picks each subagent's effort, medium or more" : "Subagents run at the chat's effort"}</Text>
-                  </Box>,
-                ]),
-] : card === 'judge' ? (bare ? [] : [
+            <Box key="gap" width={2} />,
+            pick({ key: "settings-floor", label: "Min", value: shown.floor, options: opts(EFFORTS), onSelect: set('floor') }),
+            pick({ key: "settings-ceiling", label: "Max", value: shown.ceiling, options: opts(EFFORTS), onSelect: set('ceiling') }),
+            // Fable's own Max (Mythos is the same model): same follows the Max above; a level caps Auto on Fable and Mythos alone.
+            pick({ key: "settings-fable-ceiling", label: "Fable/Mythos max", value: shown.fableCeiling, options: [{ value: 'same', label: 'same as Max' }, ...opts(EFFORTS)], onSelect: set('fableCeiling'), row: true }),
+            // Effort for helpers on a row of its own: the dashboard's Auto switch exactly (switch, word, slide,
+            // one blank button laid over both), then what it does now.
+            <Box key="settings-helpers-row" width="100%" flexDirection="row" alignItems="center" gap={1}>
+              {Svg && !term ? (
+                <Box key="settings-helpers" position="relative" flexDirection="row" alignItems="center" gap={1} paddingX={1}>
+                  <Svg source={autoSwitchSvg(shown.helpers === 'on', helpersNow - helpersFlipAt)} alt={shown.helpers === 'on' ? 'Helpers on' : 'Helpers off'} width={26} height={15} />
+                  <Text color={shown.helpers === 'on' ? DASH_TEXT : DASH_DIM}>Helpers</Text>
+                  {/* The cards' cover: no-break spaces (plain ones collapse to a dot), wider than the switch and its
+                      word, clipped to them, so the click reaches both edges. */}
+                  <Box position="absolute" top={0} bottom={0} left={0} right={0} flexDirection="row" alignItems="center" justifyContent="center" overflow="hidden">
+                    <Box flexShrink={0}>
+                      <Button key="settings-helpers-switch" plain hover={{ backgroundColor: '#00000000' }} label={'\u00a0'.repeat(40)} onPress={() => set('helpers')(shown.helpers === 'on' ? 'off' : 'on')} />
+                    </Box>
+                  </Box>
+                </Box>
+              ) : (
+                <Button key="settings-helpers-switch" plain label={`${shown.helpers === 'on' ? '◉' : '○'} Helpers`} onPress={() => set('helpers')(shown.helpers === 'on' ? 'off' : 'on')} />
+              )}
+              <Text dimColor wrap="truncate">{shown.helpers === 'on' ? "The judge picks each subagent's effort, medium or more" : "Subagents run at the chat's effort"}</Text>
+            </Box>,
+] : card === 'judge' ? [
             pick({ key: "settings-judge-pick", value: shown.judge, options: [{ value: 'auto', label: hasKey ? 'Haiku + Jev' : 'Haiku (Jev if added)' }, { value: 'haiku', label: 'Haiku only' }], onSelect: v => set('judge')(v === 'haiku' ? 'haiku' : 'auto') }),
             ...(shown.judge !== 'haiku'
               ? [field('key-field', <Input key="settings-key" placeholder={hasKey ? 'Key saved. Paste to replace' : 'Paste TypeSafe key'}
@@ -7276,7 +7081,7 @@ ${text}` : text
             ...(tested && tested.ok !== null
               ? [<Text key="settings-judge-result" color={tested.ok ? '#7fd49b' : '#ff8a80'}>{`${tested.ok ? '✓' : '✗'} ${tested.text}`}</Text>]
               : []),
-]) : card === 'model' ? (bare ? [] : MODEL_CHOICES.map(c => (
+] : card === 'model' ? MODEL_CHOICES.map(c => (
             <Box key={`model-${c.value}`} flexDirection="column" flexGrow={1} flexShrink={1} minWidth={26}>
               <Box flexDirection="row" gap={1} alignItems="center">
                 <Button key={`settings-model-${c.value}`} plain label={`${shown.modelAuto === c.value ? '◉' : '○'} ${c.label}`} onPress={() => set('modelAuto')(c.value)} />
@@ -7288,7 +7093,7 @@ ${text}` : text
           )).concat([
             // Which model writes a compaction's summary: a model choice, so it sits with the others.
             pick({ key: "settings-compact-with", label: "Compact with", value: shown.compactWith, options: [{ value: 'haiku', label: 'Haiku 5.5' }, { value: 'session', label: "Chat's model" }], onSelect: set('compactWith') }),
-          ])) : card === 'handoff' ? (bare ? [] : [
+          ]) : card === 'handoff' ? [
             pick({ key: "settings-skill", label: "Handoff skill", value: shown.handoffSkill || '-', options: [
                 { value: '-', label: 'effortless (built in)' },
                 ...[...new Set([...(shown.handoffSkill ? [shown.handoffSkill] : []), ...skillNames])].map(name => ({ value: name, label: `/${name}` })),
@@ -7297,16 +7102,12 @@ ${text}` : text
             pick({ key: "settings-handoff-button", label: "Handoff button", value: shown.handoffButton, options: [{ value: 'advised', label: 'When advised' }, { value: 'always', label: 'Always' }], onSelect: set('handoffButton') }),
             pick({ key: "settings-auto-handoff", label: "Auto handoff", value: shown.autoHandoff, options: AUTO_HANDOFF_STEPS.map(s => ({ value: s, label: s === 'off' ? 'Off' : `At ${s}%` })), onSelect: set('autoHandoff') }),
             ...alertToggles,
-]) : [
-            ...(bare
-              ? []
-              : [
-                  pick({ key: "settings-layout", label: "Look", value: shown.layout, options: [{ value: 'default', label: 'Dashboard' }, { value: 'minimal', label: 'Minimal' }], onSelect: set('layout') }),
-                  pick({ key: "settings-appearance", label: "Appearance", value: shown.appearance, options: [{ value: 'auto', label: 'Match Claude Code' }, { value: 'dark', label: 'Dark' }, { value: 'light', label: 'Light' }], onSelect: set('appearance') }),
-                  pick({ key: "settings-theme", label: "Theme", value: shown.theme, options: [{ value: 'violet', label: 'Violet' }, { value: 'orange', label: 'Claude orange' }, { value: 'rose', label: 'Cherry blossom' }], onSelect: set('theme') }),
-                ]),
+] : [
+            pick({ key: "settings-layout", label: "Look", value: shown.layout, options: [{ value: 'default', label: 'Dashboard' }, { value: 'minimal', label: 'Minimal' }], onSelect: set('layout') }),
+            pick({ key: "settings-appearance", label: "Appearance", value: shown.appearance, options: [{ value: 'auto', label: 'Match Claude Code' }, { value: 'dark', label: 'Dark' }, { value: 'light', label: 'Light' }], onSelect: set('appearance') }),
+            pick({ key: "settings-theme", label: "Theme", value: shown.theme, options: [{ value: 'violet', label: 'Violet' }, { value: 'orange', label: 'Claude orange' }, { value: 'rose', label: 'Cherry blossom' }], onSelect: set('theme') }),
             ...toggles,
-            ...(bare ? [] : [uninstallButton($, themedEls($.ui.resolve(e)))]),
+            uninstallButton($, themedEls($.ui.resolve(e))),
 ]}
               </Box>
             </Box>

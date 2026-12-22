@@ -72,68 +72,6 @@ export type SettingsDraft = {
   appearance?: string
 }
 
-/** One step of the task the progress bar follows: a todo or a task. */
-export type ProgressStep = {
-  id: string
-  /** What the step is ("Run the tests"). */
-  label: string
-  /** The step while it runs ("Running the tests"). */
-  doing: string
-  status: 'pending' | 'in_progress' | 'completed'
-}
-
-/** The progress bar's state: where the task is, and its steps. */
-export type Progress = {
-  phase: 'planning' | 'working' | 'asking' | 'paused' | 'done'
-  steps: ProgressStep[]
-}
-
-/** Where one subagent stands, as the agent panel shows it. */
-export type AgentState = 'picking' | 'running' | 'waiting' | 'done' | 'failed'
-
-/** One subagent of this chat, for the agent panel. */
-export type AgentRec = {
-  id: string
-  /** The agent type (Explore, general-purpose, a plugin's agent). */
-  type: string
-  /** The Agent call's short description of the task. */
-  task: string
-  state: AgentState
-  /** The id of the agent that spawned it; absent when the main chat did. */
-  parentId?: string
-  /** When it was spawned and when it ended (clock ms). */
-  startedAt: number
-  endedAt?: number
-  /** Its own task list, when it keeps one: the progress the card shows. */
-  steps?: ProgressStep[]
-  /** What it does now: a tool and its argument, short. */
-  now?: string
-  /** When its current tool call started (clock ms); absent between calls. */
-  toolSince?: number
-  /** Since when it waits on that tool (clock ms). */
-  waitingSince?: number
-  model?: string
-  effort?: string
-  /** Why effortless picked that, a few words. */
-  why?: string
-  /** Weighted tokens so far. */
-  cost?: number
-  /** The file its current tool call is in, relative to the project root; absent between calls. */
-  file?: string
-}
-
-/** A file this chat or its agents read or changed, for the agent panel's map. */
-export type FileTouch = {
-  /** Relative to the project root, with forward slashes. */
-  path: string
-  edited: boolean
-  /** Who touched it: agent ids, 'main' for the main chat. */
-  by: string[]
-  lastAt: number
-  /** The project files it imports, relative to the root, without extension. */
-  imports: string[]
-}
-
 declare module 'claude-code' {
   interface PluginState {
     effortless: {
@@ -213,20 +151,6 @@ declare module 'claude-code' {
       appEffort: string | null
       /** The model the session runs now, as the engine last reported it (start, a switch, a request). */
       model: ModelKey | null
-      /** The task the progress bar follows, or null when there is none. */
-      progress: Progress | null
-      /** The step list the progress bar was closed for; a new list shows it again. */
-      progressHidden: string | null
-      /** This chat's subagents, oldest first, for the agent panel. */
-      agents: AgentRec[]
-      /** The agent card opened in the panel, or 'done' for the finished ones, or null. */
-      agentsOpen: string | null
-      /** The files this chat and its agents touched, newest last, for the panel's map. */
-      agentFiles: FileTouch[]
-      /** The main chat's own task list, for the panel's total progress; null when it keeps none. */
-      agentSteps: ProgressStep[] | null
-      /** The module (folder) opened in the panel's list, or null. */
-      agentsModule: string | null
     }
   }
 }

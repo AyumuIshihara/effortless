@@ -291,7 +291,6 @@ Tested on Claude Code 2.1.285 (stable), 2.1.286 and 2.1.288 at 80 and 120 column
 | `/effortless handoff go` | clears the chat and sends a handoff waiting on its band (written as a turn, or by an auto handoff), as the band's button does |
 | `/effortless handoff off` | calls off a handoff that has not cleared the chat yet; with auto handoff on, also holds this chat off |
 | `/effortless stats` | what the prompts Auto steered cost this session, per effort, and what the judge took |
-| `/effortless cold`, `swamp`, `hot`, `down` | shows that bar now, to try it |
 | `/effortless bench` | scores each judge you have on the labelled prompts in [`bench/judge-cases.json`](bench/judge-cases.json) |
 | `/effortless debug` | what the mod sees, and on its last line the model and effort the last request ran on |
 | `/effortless update` | checks for a new version now |

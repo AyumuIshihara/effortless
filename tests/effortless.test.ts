@@ -4,8 +4,6 @@ import type { Engine } from 'claude-code/testing'
 import { contextShare, routeTo, asOffered, modelArg, MODEL_PRICE, MODEL_READ, longPromptFactor, helperFloor, namedEffort, hotVisible, looksLikeRedo, REDO_STAY_PROMPTS, routeWorth, syncPlan, sameFolder, ownEntry, chatEntryOf, asUpdatedEntries, updatedFor, withUpdated, mayCopyIntoRunning, skipsReload, scopeArgs, folderOf, tipped, bounded, ceilingFor, modelCapped, helperCapped, loosestCeiling, heldToModel, judgedWhy, handoffEvidence, parseHandoffAnswer, withJevKey, parseVerdict, capped, resetLabel, HANDOFF_PROMPT, HANDOFF_FULL_PROMPT, handoffMessage, handoffStart, ownCommand, withAttachments, withMidTurn, helperQuestion, clipped, endsOnQuestion, keepsEffort, benchGrade, benchReport, judgeFailure, failureMessage, failureKind, jevModelOf, jevTested, contextFrom, userText, readConfig, asSpent, cacheColor, cacheLabel, cacheClock, cacheSafe, cacheTtlOf, mostlyCached, isFollowUp, parseJevAnswer, parseJevKey, savedText, forkOutcome, setupNext, setupBack, setupCounter, dashboardLines, flashColor, handoffGlowStep, weighted, handoffLook, isNewer, latestRelease, updateSnoozed, updateFailure, claudeCandidates, noClaudeHint, compactTranscript, judgeGlowSvg, judgeGlowAt, judgeBrightnessAt, JUDGE_RISE_MS, JUDGE_FADE_MS, JUDGE_STEP_MS, JUDGE_PIECE_MS, marketplaceFromRoot, drawLine, drawLogged, updateLine, logDirOf, logFileOf, namedLines, renderLogName, timingLogName, newTimingBuffer, pushTiming } from '../hooks/register'
 import { ART_COLUMNS, artFrame, artPixel, MOVING } from '../hooks/art'
 import { isLight, lightHex, lightProps, setLight, setTheme, themedEls, themedSvg, tint, tintHex } from '../hooks/theme'
-import { importsOf, moduleLinks, moduleOf, relPath, withTouch } from '../hooks/agents'
-import { afterPrompt, currentStep, phaseAtTurnEnd, progressShare, progressShows, progressTitle, soundArgv, stepNumber, stepsFromTodos, withTaskCreated, withTaskUpdated } from '../hooks/progress'
 
 
 // Most tests below were written for the footer's buttons: they run in the minimal look unless they name another.
@@ -6345,7 +6343,7 @@ describe('settings panel', () => {
 
 describe('switching parts off', () => {
   test('readConfig keeps only parts that can be switched off; the judge-down alert is not among them', () => {
-    expect(readConfig({ hide: 'swamp, handoff,bogus,down,progress' }).hide).toEqual(['swamp', 'handoff', 'progress'])
+    expect(readConfig({ hide: 'swamp, handoff,bogus,down,progress' }).hide).toEqual(['swamp', 'handoff'])
   })
 
   test('a hidden handoff button is not in the footer; a switched-off context alert does not show', { options: { hide: 'handoff,swamp' } } as never, async ($, on) => {
@@ -6377,66 +6375,6 @@ describe('the command file', () => {
   })
 })
 
-
-// The progress bar is switched off for now (hooks/progress.tsx stays for later): its rules only.
-describe('progress bar rules', () => {
-  const todos = (statuses: ('pending' | 'in_progress' | 'completed')[]) =>
-    statuses.map((status, i) => ({ content: `Step ${i + 1}`, activeForm: `Doing step ${i + 1}`, status }))
-  test('the steps: share, number and the one named', () => {
-    const steps = stepsFromTodos(todos(['completed', 'in_progress', 'pending', 'pending']))
-    expect(progressShare(steps)).toBe(1.5 / 4)
-    expect(stepNumber(steps)).toBe(2)
-    expect(currentStep(steps)?.doing).toBe('Doing step 2')
-    expect(stepNumber(stepsFromTodos(todos(['completed', 'completed', 'completed'])))).toBe(3)
-    expect(progressShare([])).toBe(0)
-  })
-
-  test('tasks are added, updated and deleted by id', () => {
-    let steps = withTaskCreated([], '1', { subject: 'Read', activeForm: 'Reading' })
-    steps = withTaskCreated(steps, '2', { subject: 'Write' })
-    steps = withTaskUpdated(steps, { taskId: '1', status: 'in_progress' })
-    expect(steps.map(s => [s.id, s.status, s.doing])).toEqual([['1', 'in_progress', 'Reading'], ['2', 'pending', 'Write']])
-    expect(withTaskUpdated(steps, { taskId: '2', status: 'deleted' }).map(s => s.id)).toEqual(['1'])
-  })
-
-  test('a turn ends done, asking or paused; too short a list ends the bar', () => {
-    const q = endsOnQuestion
-    const p = (s: ('pending' | 'in_progress' | 'completed')[]) => ({ phase: 'working' as const, steps: stepsFromTodos(todos(s)) })
-    expect(phaseAtTurnEnd(p(['completed', 'completed', 'completed']), { reason: 'answer', answer: 'All done.' }, q)).toBe('done')
-    expect(phaseAtTurnEnd(p(['completed', 'pending', 'pending']), { reason: 'answer', answer: 'Should I go on?' }, q)).toBe('asking')
-    expect(phaseAtTurnEnd(p(['completed', 'pending', 'pending']), { reason: 'aborted', answer: '' }, q)).toBe('paused')
-    expect(phaseAtTurnEnd(p(['completed', 'pending']), { reason: 'answer', answer: '' }, q)).toBeNull()
-  })
-
-  test('a prompt carries an asking or paused task on and ends a finished one; slash commands change nothing', () => {
-    const steps = stepsFromTodos(todos(['completed', 'pending', 'pending']))
-    const said = { text: 'yes', origin: { kind: 'composer' } }
-    expect(afterPrompt({ phase: 'asking', steps }, said)?.phase).toBe('working')
-    expect(afterPrompt({ phase: 'paused', steps }, said)?.phase).toBe('working')
-    expect(afterPrompt({ phase: 'done', steps }, said)).toBeNull()
-    expect(afterPrompt({ phase: 'done', steps }, { text: '/effortless debug', origin: { kind: 'composer' } })?.phase).toBe('done')
-  })
-
-  test('where it shows, what it says, and when the judge calls a turn big', () => {
-    const steps = stepsFromTodos(todos(['completed', 'in_progress', 'pending']))
-    expect(progressShows({ phase: 'working', steps }, null, 'active')).toBe(true)
-    expect(progressShows({ phase: 'working', steps }, null, 'resting')).toBe(false)
-    expect(progressShows({ phase: 'done', steps }, null, 'active')).toBe(true)
-    expect(progressShows({ phase: 'paused', steps }, null, 'resting')).toBe(true)
-    expect(progressShows({ phase: 'working', steps }, 'Step 1\nStep 2\nStep 3', 'active')).toBe(false)
-    expect(progressShows({ phase: 'working', steps: steps.slice(0, 2) }, null, 'active')).toBe(false)
-    expect(progressTitle({ phase: 'asking', steps })).toBe('Waiting for your answer · step 2 of 3')
-    expect(progressTitle({ phase: 'done', steps })).toBe('Done · all 3 steps')
-  })
-
-  test('Windows plays the chime with PowerShell; elsewhere the app plays it', () => {
-    const argv = soundArgv('C:\\Users\\x\\plugins\\effortless', 'sounds/done.wav')
-    expect(argv?.[0]).toBe('powershell.exe')
-    expect(argv?.join(' ')).toContain("SoundPlayer 'C:\\Users\\x\\plugins\\effortless\\sounds\\done.wav'")
-    expect(soundArgv('/Users/x/.claude/plugins/effortless', 'sounds/done.wav')).toBeNull()
-  })
-
-})
 
 describe('terminal art', () => {
   test('a frame is 16 by 2 cells of ▀, faded in from the left', () => {
@@ -7758,11 +7696,10 @@ describe('updates', () => {
   })
 
   test('the update check says skipped while an update card other than the offer shows', DESK, async ($, on) => {
-    const w = world(on, { installed: '1.0.0', latest: '1.0.1', env: { USERPROFILE: 'C:/Users/x' } })
+    const w = world(on, { installed: '1.0.0', latest: '1.0.1', env: { USERPROFILE: 'C:/Users/x' }, stored: { updatedTo: { version: '1.0.0', note: '', at: 0 } } })
     const read = await renderLogAfter(w, on)
-    // The preview card in its Updated look before the load's own look (Check for updates and /effortless update clear
-    // such a card first, so only the load's look and the timed one skip).
-    await $.command.run({ command: 'effortless', args: 'card done' } as never)
+    // An update left word of itself, so this load puts its Updated card up before its own look (Check for updates and
+    // /effortless update clear such a card first, so only the load's look and the timed one skip).
     await start($)
     await settle()
     const lines = updateLines(await read())
@@ -8208,9 +8145,19 @@ describe('updates', () => {
 
   test('/effortless update starts over from an updating card no update runs behind (a reload mid-update)', DESK, async ($, on) => {
     const w = world(on, { installed: '1.0.0', latest: '1.0.1' })
+    // The card as the copy of the mod before the reload left it, until this one writes another.
+    let isLeft = false
+    on('state.set', ((_$: unknown, e: { key: string }, next: (e: unknown) => unknown) => {
+      if (e.key === 'updateCard') isLeft = false
+      return next(e)
+    }) as never)
+    on('state.get', (async (_$: unknown, e: { key: string }, next: (e: unknown) => Promise<{ value: object }>) => {
+      const held = await next(e)
+      return isLeft && e.key === 'updateCard' ? { value: { ...held.value, value: { stage: 'updating', version: '1.0.0', note: '', at: 0 } } } : held
+    }) as never)
     await start($)
     await settle()
-    await $.command.run({ command: 'effortless', args: 'card updating' } as never)
+    isLeft = true
     w.ran.length = 0
     const r = (await $.command.run({ command: 'effortless', args: 'update' } as never)) as { text?: string }
     await settle()
@@ -8571,107 +8518,16 @@ describe('updates', () => {
 
 })
 
-describe('agent panel', () => {
-  const PANE = {
-    plugin: 'effortless',
-    surface: 'desktop',
-    component: 'Pane',
-    requestId: 'effortless-agents',
-    props: { title: 'Agents', isFocused: false, bodyColumns: 46, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} },
-  } as never
+describe('subagents', () => {
   const start = async ($: Engine, on: On) => {
     engine(on)
     const mocked = mock.clock(on)
     on('session.start', (_$, e) => ({ cwd: e.cwd }) as never)
     on('command.register', () => ({ value: undefined }) as never)
     on('classic.SessionStart', () => ({}) as never)
-    on('ui.open', () => ({ value: { isPlaced: true } }) as never)
     await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
     return mocked
   }
-
-  test('the demo shows a card per agent still going and folds the finished ones into one', async ($, on) => {
-    await start($, on)
-    const reply = await $.command.run({ command: 'effortless', args: 'agents demo' })
-    expect(String(reply.text)).toContain('agent panel')
-    const pane = await $.ui.mount(PANE)
-    const text = await drawn(pane)
-    // A tree for tools/render-band (--tree), when asked for.
-    if (text && (globalThis as { AGENT_TREE?: boolean }).AGENT_TREE) console.log(`AGENT_TREE ${text}`)
-    for (const id of ['demo-1', 'demo-2', 'demo-3']) expect(await pane.find({ key: `agent-${id}` })).toBeDefined()
-    expect(await pane.find({ key: 'agent-demo-4' })).toBeUndefined()
-    expect(text).toContain('✓ 2 done')
-    expect(text).toContain('1 waiting')
-    expect(text).toContain('waiting on Bash npm test')
-    // Pressing a card opens it: the pick and why show.
-    await pane.press({ key: 'agent-demo-2-press' })
-    expect(await drawn(pane)).toContain('a review before merge')
-    await pane.unmount()
-  })
-
-  test('a spawned agent runs, waits on a long tool, and is done when its loop answers', async ($, on) => {
-    on('agent.spawn', () => ({ agentId: 'a1', model: 'claude-haiku-5-5' }) as never)
-    on('tool.call', () => ({ result: 'ok', isError: false }) as never)
-    on('turn.complete', () => ({ text: '' }))
-    await start($, on)
-    await $.agent.spawn({ prompt: 'look around', description: 'find the hooks', subagentType: 'Explore' } as never)
-    await $.command.run({ command: 'effortless', args: 'agents' })
-    const pane = await $.ui.mount(PANE)
-    expect(await drawn(pane)).toContain('1 working')
-    expect(await drawn(pane)).toContain('find the hooks')
-    await $.tool.call({ tool: 'Grep', pattern: 'agentId', agentId: 'a1' } as never)
-    expect(await drawn(pane)).toContain('Grep agentId')
-    await $.turn.complete({ turnId: 'x', agentId: 'a1', answer: 'found', durationMs: 1, isAborted: false, reason: 'answer' } as never)
-    const text = await drawn(pane)
-    expect(text).toContain('All done')
-    expect(text).toContain('✓ 1 done')
-    await pane.unmount()
-  })
-
-  test('a web tool or a served tool is named from its permission check, waits when long, and ends at the next request', async ($, on) => {
-    on('agent.spawn', () => ({ agentId: 'a1', model: 'claude-haiku-5-5' }) as never)
-    on('tool.call', () => ({ result: 'ok', isError: false }) as never)
-    on('tool.check', () => ({ decision: 'allow' }) as never)
-    recordSteps(on)
-    const mocked = await start($, on)
-    await $.agent.spawn({ prompt: 'look around', description: 'find the hooks', subagentType: 'Explore' } as never)
-    await $.command.run({ command: 'effortless', args: 'agents' })
-    const pane = await $.ui.mount(PANE)
-    await $.tool.call({ tool: 'Grep', pattern: 'agentId', agentId: 'a1' } as never)
-    for (const [tool, input, line] of [
-      ['WebFetch', { url: 'https://example.com' }, 'WebFetch example.com'],
-      ['WebSearch', { query: 'news' }, 'WebSearch news'],
-      ['mcp__lab__ping', {}, 'ping'],
-    ] as const) {
-      await $.tool.check({ tool, input, agentId: 'a1' } as never)
-      expect(await drawn(pane)).toContain(line)
-    }
-    await mocked.advance(10_000)
-    expect(await drawn(pane)).toContain('waiting on ping')
-    for await (const _ of $.turn.step({ turnId: 't1', index: 1, model: 'claude-haiku-5-5', messageCount: 1, agentId: 'a1' } as never)) {
-      // drain
-    }
-    expect(await drawn(pane)).not.toContain('waiting on')
-    // Their calls pass effortless by: it does not see one end (a hook on tool.call would, and would hold up the tool's
-    // move to the background), so the name it had from the check stays until the next request.
-    for (const [tool, input, line] of [
-      ['WebFetch', { url: 'https://call.example' }, 'waiting on WebFetch call.example'],
-      ['WebSearch', { query: 'only called' }, 'waiting on WebSearch only called'],
-      ['mcp__lab__called', {}, 'waiting on called'],
-    ] as const) {
-      await $.tool.call({ tool, ...input, agentId: 'a1' } as never)
-      await mocked.advance(10_000)
-      expect(await drawn(pane)).toContain(line)
-    }
-    for await (const _ of $.turn.step({ turnId: 't1', index: 2, model: 'claude-haiku-5-5', messageCount: 1, agentId: 'a1' } as never)) {
-      // drain
-    }
-    expect(await drawn(pane)).not.toContain('waiting on')
-    // The main chat's own web tools leave the panel alone.
-    await $.tool.check({ tool: 'WebFetch', input: { url: 'https://main.example' } } as never)
-    expect(await drawn(pane)).not.toContain('main.example')
-    await pane.unmount()
-  })
 
   test('with Helpers on, a helper on a model not cacheSafe (a Bedrock id) goes out at the app\'s effort', { options: { helpers: 'on' } } as never, async ($, on) => {
     judgeSays(on, '{"model":"opus","effort":"low","why":"quick search"}')
@@ -8686,13 +8542,6 @@ describe('agent panel', () => {
       }
     }
     expect(sent.map(s => s.effort)).toEqual(['high', 'high'])
-    // The panel does not show the judged level it never went out at.
-    await $.command.run({ command: 'effortless', args: 'agents' })
-    const pane = await $.ui.mount(PANE)
-    await pane.press({ key: 'agent-b1-press' }).catch(() => undefined)
-    expect(await drawn(pane)).toContain("the app's effort on this model")
-    expect(await drawn(pane)).not.toContain('quick search')
-    await pane.unmount()
   })
 
   test('with Helpers on, a Bedrock chat asks no judge at a spawn: the level would not be sent', { options: { helpers: 'on' } } as never, async ($, on) => {
@@ -8705,7 +8554,6 @@ describe('agent panel', () => {
     on('session.start', (_$, e) => ({ cwd: e.cwd }) as never)
     on('command.register', () => ({ value: undefined }) as never)
     on('classic.SessionStart', () => ({}) as never)
-    on('ui.open', () => ({ value: { isPlaced: true } }) as never)
     await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
     await $.agent.spawn({ prompt: 'list the files under hooks', description: 'find files', subagentType: 'Explore' } as never)
     expect(asked.some(p => p.includes('Explore subagent'))).toBe(false)
@@ -8726,12 +8574,6 @@ describe('agent panel', () => {
     }
     // Helpers start at medium: a low verdict comes up to it.
     expect(sent.map(s => s.effort)).toEqual(['medium', 'medium'])
-    await $.command.run({ command: 'effortless', args: 'agents' })
-    const pane = await $.ui.mount(PANE)
-    await pane.press({ key: 'agent-h1-press' }).catch(() => undefined)
-    expect(await drawn(pane)).toContain('Medium')
-    expect(await drawn(pane)).toContain('helpers start at medium')
-    await pane.unmount()
   })
 
   test('with Helpers on, a helper on Opus 5.6 and one on Sonnet 5.6 run at the judged effort', { options: { helpers: 'on' } } as never, async ($, on) => {
@@ -8767,7 +8609,7 @@ describe('agent panel', () => {
     expect(sent.map(s => s.effort)).toEqual(['xhigh', 'medium'])
   })
 
-  test('with Helpers on, a helper on Fable keeps to Fable max over a higher Min, and its reason says why', { options: { helpers: 'on', effortFloor: 'high', fableEffortCeiling: 'low' } } as never, async ($, on) => {
+  test('with Helpers on, a helper on Fable keeps to Fable max over a higher Min', { options: { helpers: 'on', effortFloor: 'high', fableEffortCeiling: 'low' } } as never, async ($, on) => {
     judgeSays(on, '{"model":"opus","effort":"high","why":"careful check"}')
     on('agent.spawn', () => ({ agentId: 'g1', model: 'claude-fable-5-2' }) as never)
     on('turn.complete', () => ({ text: '' }))
@@ -8778,12 +8620,6 @@ describe('agent panel', () => {
       // drain
     }
     expect(sent.map(s => s.effort)).toEqual(['low'])
-    await $.command.run({ command: 'effortless', args: 'agents' })
-    const pane = await $.ui.mount(PANE)
-    await pane.press({ key: 'agent-g1-press' }).catch(() => undefined)
-    expect(await drawn(pane)).toContain("this model")
-    expect(await drawn(pane)).not.toContain('helpers start at medium')
-    await pane.unmount()
   })
 
   test('with Helpers on, a helper keeps its judged level: each request is held to the Max of the model it goes to', { options: { helpers: 'on', fableEffortCeiling: 'low' } } as never, async ($, on) => {
@@ -8840,14 +8676,6 @@ describe('agent panel', () => {
       }
     }
     expect(sent.map(s => s.effort)).toEqual(['xhigh', 'xhigh', 'medium'])
-    // The panel shows the effort it keeps, not the judged one.
-    await $.command.run({ command: 'effortless', args: 'agents' })
-    const pane = await $.ui.mount(PANE)
-    await pane.press({ key: 'agent-r1-press' }).catch(() => undefined)
-    expect(await drawn(pane)).toContain('its own effort')
-    expect(await drawn(pane)).toContain('XHigh')
-    expect(await drawn(pane)).not.toContain('quick search')
-    await pane.unmount()
   })
 
   test('a subagent not listed yet is steered as before, and its effort of its own is asked for again', async ($, on) => {
@@ -8942,50 +8770,6 @@ describe('agent panel', () => {
     expect(sent.map(s => s.effort)).toEqual(['xhigh', 'medium'])
   })
 
-  test('the demo map shows the parts touched; a part opens to its files', async ($, on) => {
-    await start($, on)
-    await $.command.run({ command: 'effortless', args: 'agents demo' })
-    const pane = await $.ui.mount(PANE)
-    const text = await drawn(pane)
-    expect(text).toContain('Map')
-    expect(text).toContain('5 parts touched')
-    expect(text).toContain('map of 5 parts of the code')
-    // The main chat's own list is the total progress: 2 of 5 steps.
-    expect(text).toContain('2 of 5 steps')
-    expect(text).not.toContain('register.tsx')
-    await pane.press({ key: 'mod-hooks-press' })
-    const open = await drawn(pane)
-    expect(open).toContain('register.tsx')
-    expect(open).toContain('agents.tsx')
-    await pane.unmount()
-  })
-
-  test("a file the main chat reads lands on the map under its folder", async ($, on) => {
-    on('tool.call', () => ({ result: 'ok', isError: false }) as never)
-    on('fs.read', () => ({ value: "import { a } from '../types'" }) as never)
-    on('session.root', () => ({ value: '/proj' }) as never)
-    await start($, on)
-    await $.tool.call({ tool: 'Read', file_path: '/proj/hooks/x.ts' } as never)
-    await $.command.run({ command: 'effortless', args: 'agents' })
-    const pane = await $.ui.mount(PANE)
-    const text = await drawn(pane)
-    expect(text).toContain('1 part touched')
-    expect(text).toContain('hooks')
-    await pane.unmount()
-  })
-
-  test('imports, folders and links between parts', () => {
-    expect(relPath('C:\\proj\\hooks\\a.ts', 'C:/proj')).toBe('hooks/a.ts')
-    expect(relPath('/elsewhere/a.ts', '/proj')).toBeNull()
-    expect(importsOf('hooks/a.tsx', "import x from './b'\nimport type { T } from '../types'")).toEqual(['hooks/b', 'types'])
-    expect(importsOf('pkg/mod.py', 'from .util import x\nimport os')).toEqual(['pkg/util', 'os'])
-    expect(moduleOf('docs/agent-panel/mockups/x.mjs')).toBe('docs/agent-panel')
-    expect(moduleOf('README.md')).toBe('project')
-    let files = withTouch([], 'hooks/a.ts', false, 'main', 1, ['types'])
-    files = withTouch(files, 'types/index.d.ts', true, 'a1', 2, [])
-    expect(moduleLinks(files)).toEqual(['hooks>types'])
-    expect(files.find(f => f.path === 'types/index.d.ts')?.by).toEqual(['a1'])
-  })
 })
 
 describe('theme', () => {
@@ -9128,9 +8912,8 @@ describe('timing log', () => {
   const drawOn = async ($: Engine, surface: string, times = 1) => {
     for (let i = 0; i < times; i++) await (await $.ui.mount(bandOn(surface))).unmount()
   }
-  /** Update checks that end at once (the preview card is up): each leaves a line, so a few hundred make a few parts. */
+  /** Update checks one after another: each leaves a line, so a few hundred make a few parts. */
   const manyLines = async ($: Engine, times: number) => {
-    await $.command.run({ command: 'effortless', args: 'card done' } as never)
     for (let i = 0; i < times; i++) await $.command.run({ command: 'effortless', args: 'update' } as never)
   }
   const seconds = async (mocked: { advance: (ms: number) => Promise<unknown> }, n: number) => {
