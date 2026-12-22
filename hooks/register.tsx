@@ -514,6 +514,8 @@ export function isFollowUp(text: string): boolean {
 const LIST_LINE = /^(?:[-*•・|]|\d{1,2}[.)、:]|\(?[A-Za-z][.):、]|[①-⑳])/
 // How a Japanese question ends without its mark. "か" alone also ends "明らか" and "確か", so the word before it counts.
 const ASKS_IN_JAPANESE = /(?:です|ます|まし?た|した|せん|ょう|だろう|べき|の|い|る|す|要|(?<=[^か])どう|どれ|どちら|どっち)か$|どうしましょう$|(?:選んで|選択して|決めて|教えて|指定して|指示して)(?:ください|下さい)$/
+/** The end of a line that can only be a question, whatever stands around it. */
+const ASKS_PLAINLY = /[?？]$|(?:です|ます|せん|ょう)か。?$/
 /** Whether a sentence or a line asks something: by its mark, or by how it ends. Closing marks and a note in brackets at
  * its end are passed over. */
 function asks(sentence: string): boolean {
@@ -537,13 +539,15 @@ export function endsOnQuestion(context: string): boolean {
     .map(line => line.trim())
     .filter(Boolean)
   let last = lines.length - 1
-  for (; last >= 0 && LIST_LINE.test(lines[last].normalize('NFKC')); last--) if (/[?？]$|(?:です|ます|せん|ょう)か。?$/.test(lines[last])) return true
+  for (; last >= 0 && LIST_LINE.test(lines[last].normalize('NFKC')); last--) if (ASKS_PLAINLY.test(lines[last])) return true
   // A mark inside quotes ("「続けますか？」を削除しました。") ends no sentence.
-  // The line before the last counts too ("どちらにしますか？", then "推奨は A です。" on its own line), when it ends a sentence.
+  const split = (line: string) => line.split(/(?<=[。！？])(?![。！？」』”"')）])|(?<=[.!?]["')]?)\s+/).filter(one => one.trim())
+  // The end of the line before the last counts too: "どちらにしますか", then "推奨は A です。速いためです。" on its own line.
   const prose = lines.slice(0, last + 1).filter(line => !LIST_LINE.test(line.normalize('NFKC')))
-  const ended = prose.slice(-2).filter((line, i, both) => i === both.length - 1 || /[。.!?！？」』)）]$/.test(line))
-  const sentences = ended.flatMap(line => line.split(/(?<=[。！？])(?![。！？」』”"')）])|(?<=[.!?]["')]?)\s+/)).filter(one => one.trim())
-  return sentences.slice(-2).some(asks)
+  if (split(prose.at(-1) ?? '').slice(-2).some(asks)) return true
+  // Without an end mark it may be half a sentence ("直すか", then "どうか。").
+  const before = split(prose.at(-2) ?? '').at(-1) ?? ''
+  return /[。.!?！？」』)）]$/.test(before) ? asks(before) : ASKS_PLAINLY.test(before)
 }
 
 /** The person's own words: the <system-reminder> blocks the desktop app puts in front of the message taken out. */
@@ -700,7 +704,7 @@ export function failureKind(reason: string): string {
 const warned = new Set<string>()
 // Jev failures in a row. One slow or failed answer is often a passing network hiccup, so the band and the toast wait
 // for the second failure in a row; an answer the judge waited for starts the count over.
-// A reload (a saved setting, an update) starts the count over too; a band already up stays until Jev answers.
+// A reload (an update, /reload-plugins) starts the count over too; a band already up stays until Jev answers.
 let jevFailedInRow = 0
 const JUDGE_DOWN_AFTER = 2
 /**
@@ -920,7 +924,7 @@ async function askJev($: EngineInterface, key: string, prompt: string, current: 
       // the judge does not use (one pasted and not saved): the band and the count stay.
       if (!test || (test.isJudgeKey && ms <= JEV_TIMEOUT_MS)) {
         jevFailedInRow = 0
-        if (await read($, judgeDown)) await update($, judgeDown, () => null)
+        await update($, judgeDown, () => null)
       }
       return { verdict: { ...verdict, by: 'jev' }, tokens: used, ms, model: jevModelOf(res.text) }
     }
@@ -947,7 +951,7 @@ export function jevTested(said: string, j: { ms?: number; model?: string }): { o
 /** The prompt a judge test sends: small and plain, so any working judge answers it. */
 const JUDGE_TEST_PROMPT = 'rename one variable in a single file'
 
-/** Asks the judge picked in the panel (its unsaved key, URL and model included) one sample prompt, and says in a line
+/** Asks the judge picked in the panel (its unsaved key included) one sample prompt, and says in a line
  * whether it answered, with what and how fast, or why not. Never falls back to Haiku: the point is the judge itself. */
 async function testJudge($: EngineInterface, judgeKind: string, draftKey: string): Promise<{ ok: boolean; text: string }> {
   const start = await $.clock.now()
@@ -1558,8 +1562,10 @@ async function checkHot($: EngineInterface, limits: readonly { kind: string; per
     await update($, hot, () => next)
     $.ui.invalidate('ui.render')
   }
-  const until = await read($, saveUntil)
-  if (until !== null && (await $.clock.now()) >= until) await update($, saveUntil, () => null)
+  if ((await read($, saveUntil)) === null) return
+  const now = await $.clock.now()
+  // One begun again meanwhile runs on.
+  await update($, saveUntil, until => (until !== null && now >= until ? null : until))
 }
 
 /** "14:20" for a reset time today, "Mon 14:20" further out. */
@@ -1680,10 +1686,12 @@ let agentsAsked = 0
 let agentsTaken = 0
 // The newest read that has come back, read or not: whether the list is unread is said by it alone.
 let agentsBack = 0
+const AGENTS_READ_MS = 3000
 async function checkAgentsLive($: EngineInterface): Promise<number> {
   const asked = ++agentsAsked
-  // A list that cannot be read keeps the count last read: subagents seen at work are not taken as done.
-  const agents = await $.agent.list().catch(() => undefined)
+  // A list that cannot be read keeps the count last read: subagents seen at work are not taken as done. One that does not
+  // come back in time is not read either: whoever asks holds Compact or the handoff meanwhile.
+  const agents = await Promise.race([$.agent.list(), $.clock.sleep(AGENTS_READ_MS).then(() => undefined)]).catch(() => undefined)
   if (asked >= agentsBack) {
     agentsBack = asked
     agentsUnread = !Array.isArray(agents)
@@ -1700,15 +1708,12 @@ async function checkAgentsLive($: EngineInterface): Promise<number> {
 /** Why the chat may not be cleared or compacted now for its subagents, as the start of a sentence, or '' when none is at
  * work. A list that cannot be read counts: the chat they report to would be taken from under them. */
 async function agentsHold($: EngineInterface): Promise<string> {
-  // A read that never answers is not waited for: whoever asks holds Compact or the handoff meanwhile.
-  const look = () => Promise.race([checkAgentsLive($), $.clock.sleep(AGENTS_READ_MS).then(() => undefined)])
-  let live = await look()
+  let live = await checkAgentsLive($)
   // One that failed may be a passing fault: once more.
-  if (live === 0 && agentsUnread) live = await look()
-  if (live === undefined || (live === 0 && agentsUnread)) return 'サブエージェントの状況を確認できない'
-  return live > 0 ? `サブエージェント ${live} 件が作業中の` : ''
+  if (live === 0 && agentsUnread) live = await checkAgentsLive($)
+  if (live > 0) return `サブエージェント ${live} 件が作業中の`
+  return agentsUnread ? 'サブエージェントの状況を確認できない' : ''
 }
-const AGENTS_READ_MS = 3000
 /** The main turn or a subagent is still at work. */
 const chatBusy = () => turnBusy() || agentsLive > 0
 
@@ -1855,7 +1860,7 @@ async function showCache($: EngineInterface) {
     return
   }
   const minutes = await cacheMinutes($)
-  const was = await read($, cacheLeft)
+  const was = await update($, cacheLeft, asIs)
   if (minutes === was) return
   await update($, cacheLeft, () => minutes)
   // Going cold or warm adds or removes the band above the prompt; the desktop app redraws that site only when asked.
@@ -1894,7 +1899,7 @@ async function cacheTouched($: EngineInterface, usage: unknown) {
   cacheFromResponse = true
   cacheGen++
   await rememberCache($)
-  if (await read($, isColdHidden)) await update($, isColdHidden, () => false)
+  await update($, isColdHidden, () => false)
   await showCache($)
 }
 
@@ -2237,7 +2242,7 @@ function goPillSvg(): string {
 /** Whether a compaction is held for the subagents (agentsHold), said in a toast. */
 async function compactHeld($: EngineInterface): Promise<boolean> {
   const held = await agentsHold($)
-  if (held) $.ui.toast(`effortless: ${held}ため、圧縮していません。少し待ってからもう一度押してください。`)
+  if (held) $.ui.toast(`effortless: ${held}ため、圧縮していません。${agentsLive > 0 ? '少し待ってからもう一度押してください。' : '確認せずに圧縮するには、/compact と入力してください。'}`)
   return held !== ''
 }
 /** Compact pressed: on desktop a bar asks for an optional note first; the terminal compacts at once. */
@@ -2536,12 +2541,12 @@ export async function finishHandoff($: EngineInterface) {
   try {
     // An auto handoff never waits: anything begun since its band calls it off.
     if (handoffAuto !== undefined) {
-      const live = await checkAgentsLive($)
+      const agents = await agentsHold($)
       if (gen !== handoffGen) return
-      const held = live > 0 || agentsUnread || turnRunsOrWaits() || chatMoves !== handoffAutoMoves || !(await sameChat($)) || (await barsOpen($)) || (await dialogOpen($)) || (await boxHolds($))
+      const held = agents !== '' || turnRunsOrWaits() || chatMoves !== handoffAutoMoves || !(await sameChat($)) || (await barsOpen($)) || (await dialogOpen($)) || (await boxHolds($))
       if (gen !== handoffGen) return
       if (held) {
-        await callOffHandoff($, '取り消しました: 自動の引き継ぎの表示後に別の作業が始まりました')
+        await callOffHandoff($, agents ? `取り消しました: ${agents}ため、自動の引き継ぎを取りやめました` : '取り消しました: 自動の引き継ぎの表示後に別の作業が始まりました')
         return
       }
     }
@@ -2763,6 +2768,8 @@ export async function checkAutoHandoff($: EngineInterface) {
     // more: the context does not grow while nothing runs.
     autoIdle.since = now
     const moves = chatMoves
+    // Another chat may have switched it off since.
+    if (!(await syncSettings($)) || (config.autoHandoff as string) === 'off') return
     const percent = await autoShare($)
     if (percent === undefined || percent < Number(config.autoHandoff) || percent < (autoHold.get(chat)?.quietBelow ?? 0)) return
     if (chatMoves !== moves || (await autoHeld($)) || (await $.session.id().catch(() => '')) !== chat) return
@@ -2859,12 +2866,13 @@ async function clearForHandoff($: EngineInterface, moves: number): Promise<{ why
   if (chatSurface !== 'terminal') return asCommand()
   /** Why the clear may no longer go on: another chat is open, something began, or a subagent is at work. */
   const isOver = async (why: string): Promise<{ why: string; isRefused: true } | undefined> => {
+    // Read first, as it may take seconds: the chat is looked at last, or one opened meanwhile would be cleared.
+    const held = await agentsHold($)
     // Nothing was cleared, so whatever chat this is now is not the handoff's to go into.
     if (!(await sameChat($)) || handoffChatLeft) {
       handoffChatLeft = true
       return { why, isRefused: true }
     }
-    const held = await agentsHold($)
     if (chatMoves !== moves || turnRunsOrWaits()) return { why: '先に別の作業が始まりました', isRefused: true }
     return held ? { why: `${held}ため`, isRefused: true } : undefined
   }
@@ -3106,12 +3114,12 @@ function showSavedCard($: EngineInterface) {
   $.ui.invalidate('ui.render')
 }
 
-/** The settings rows the panel changes, by field: saved as the plugin's own setting and used at once. */
 // Small purple marks beside the settings rows' titles: text glyphs, which draw wherever text does (an Svg there did not).
 const ICON_EFFORT = '◔'
 const ICON_JUDGE = '⚖︎'
 const ICON_HANDOFF = '⇥'
 const ICON_SHOW = '◉'
+/** The settings the panel changes, by field: the name each is kept under (see SAVED_SETTINGS). */
 const SETTING_FIELDS = {
   judge: 'judge',
   bias: 'effortBias',
@@ -3160,12 +3168,14 @@ export const savedOnly = (raw: unknown): Record<string, string> => {
   return Object.fromEntries(Object.values(SETTING_FIELDS).flatMap(name => (typeof kept[name] === 'string' ? [[name, kept[name] as string]] : [])))
 }
 
-// Counts the settings put in force here: a read that began before a save does not bring the older ones back.
+// The reads asked for and the newest settings in force, by when they were asked for: a read that began before a save, or
+// before the read in force, does not bring older ones back.
+let settingsAsked = 0
 let settingsTaken = 0
 // Whether this load has read the kept settings.
 let settingsRead = false
-function takeSettings($: EngineInterface, kept: Record<string, string>) {
-  settingsTaken += 1
+function takeSettings($: EngineInterface, kept: Record<string, string>, asked = ++settingsAsked) {
+  settingsTaken = asked
   settingsRead = true
   const before = JSON.stringify(config)
   const judgeBefore = config.judge
@@ -3184,32 +3194,26 @@ function takeSettings($: EngineInterface, kept: Record<string, string>) {
 const SETTINGS_READ_MS = 1000
 /** Reads the kept settings and puts them in force, another chat's newer ones too. False when they could not be read. */
 async function syncSettings($: EngineInterface): Promise<boolean> {
-  const taken = settingsTaken
-  try {
-    const [raw, isFromFile] = await Promise.race([
-      Promise.all([$.store.get(SAVED_SETTINGS), $.store.get('keyFromFile')]),
-      $.clock.sleep(SETTINGS_READ_MS).then(() => {
-        throw new Error('時間切れ')
-      }),
-    ])
-    if (taken === settingsTaken) {
+  const asked = ++settingsAsked
+  // One that comes back too late for whoever waits is put in force all the same.
+  const taken = Promise.all([$.store.get(SAVED_SETTINGS), $.store.get('keyFromFile')]).then(([raw, isFromFile]) => {
+    if (asked > settingsTaken) {
       keyFromFile = isFromFile === true
-      takeSettings($, savedOnly(raw))
+      takeSettings($, savedOnly(raw), asked)
     }
     return true
-  } catch {
-    return false
-  }
+  })
+  return Promise.race([taken, $.clock.sleep(SETTINGS_READ_MS).then(() => false)]).catch(() => false)
 }
 
 /** Keeps the changes, all of them or none, and puts them in force. False, with a toast, when they could not be kept. */
-async function saveSettings($: EngineInterface, changes: Partial<Record<SettingField, string>>): Promise<boolean> {
+async function saveSettings($: EngineInterface, changes: Partial<Record<SettingField, string>>, failed = '設定を保存できませんでした'): Promise<boolean> {
   const named = Object.fromEntries(Object.entries(changes).map(([field, value]) => [SETTING_FIELDS[field as SettingField], value]))
   if (Object.keys(named).length === 0) return true
   try {
     takeSettings($, savedOnly(await changeStored($, SAVED_SETTINGS, held => ({ ...asRecord(held), ...named }))))
   } catch (error) {
-    $.ui.toast(`effortless: 設定を保存できませんでした: ${(error instanceof Error ? error.message : String(error)).slice(0, 120)}`)
+    $.ui.toast(`effortless: ${failed}: ${(error instanceof Error ? error.message : String(error)).slice(0, 120)}`)
     return false
   }
   return true
@@ -3268,10 +3272,11 @@ async function closeSettings($: EngineInterface) {
  * panel open. Nothing changed applies before this. */
 async function saveDraft($: EngineInterface) {
   const draft = await read($, settingsDraft)
+  // A key pasted and then Haiku alone picked: the key is not used, so it is not kept. By the judge the panel showed, taken
+  // before the read below, which may bring in another chat's.
+  const key = (draft.judge ?? config.judge) === 'haiku' ? '' : (draft.key ?? '').trim()
   // Compared with what is kept now, not with what this chat last read: another one may have saved since.
   const changes = changesIn(draft, await syncSettings($))
-  // A key pasted and then Haiku alone picked: the key is not used, so it is not kept.
-  const key = (draft.judge ?? config.judge) === 'haiku' ? '' : (draft.key ?? '').trim()
   // With a key, Jev and not Auto: that one reads the file the key goes to.
   if (!(await (key ? saveJevKey($, key, { ...changes, judge: 'jev' }) : saveSettings($, changes)))) return
   await update($, settingsDraft, d => draftAfter(d, draft))
@@ -3307,13 +3312,13 @@ async function saveJevKey($: EngineInterface, key: string, changes: Partial<Reco
     // One that is there and cannot be read is left alone: written over, its other lines would be lost.
     const before = (await $.fs.exists(path)) ? String(await $.fs.read(path)) : ''
     await $.fs.write(path, withJevKey(before, clean))
-    failed = 'キーはファイルに書き込みましたが、設定を保存できませんでした'
+    failed = 'キーは保存しましたが、設定を保存できませんでした'
     await $.store.set('keyFromFile', true)
   } catch (error) {
     $.ui.toast(`effortless: ${failed}: ${(error instanceof Error ? error.message : String(error)).slice(0, 120)}`)
     return false
   }
-  if (!(await saveSettings($, changes))) return false
+  if (!(await saveSettings($, changes, failed))) return false
   keyFromFile = true
   // TYPESAFE_API_KEY comes before the file: then the judge goes on with that key, and its failure band stays.
   const env = await envJevKey($).catch(() => undefined)
@@ -3341,7 +3346,7 @@ export const LEAN_STOPS = [
   ['品質（強）', '高めを選ぶ場面を増やす'],
 ] as const
 
-/** The guide's step after this one: the judge (with its key or URL), the lean, the handoff, then done. */
+/** The guide's step after this one: the judge (with its key), the lean, the handoff, then done. */
 export function setupNext(step: SetupStep): SetupStep | null {
   if (step === 'pick' || step === 'jev') return 'lean'
   if (step === 'lean') return 'handoff'
@@ -3350,7 +3355,7 @@ export function setupNext(step: SetupStep): SetupStep | null {
   return null
 }
 
-/** The step Back goes to: the judge's key or URL goes back to the pick, as does the lean. */
+/** The step Back goes to: the judge's key goes back to the pick, as does the lean. */
 export function setupBack(step: SetupStep): SetupStep | null {
   if (step === 'jev' || step === 'lean') return 'pick'
   if (step === 'handoff') return 'lean'
@@ -3368,12 +3373,16 @@ export function setupCounter(step: SetupStep): string {
 /** Shows a step of the guide; the handoff step needs the installed skills to pick from. */
 async function goSetup($: EngineInterface, step: SetupStep | null) {
   if (step === 'handoff') await loadInstalledSkills($)
+  // A key typed and not saved does not stay behind.
+  if (step !== 'jev') await update($, setupKey, () => '')
   await update($, setupStep, () => step)
 }
 
 /** The judge is settled (picked or skipped): the guide does not open by itself again, and the footer shows ⚙. */
 async function markSetupDone($: EngineInterface) {
-  await Promise.all([update($, setupPending, () => false), $.store.set('setupDone', true)])
+  await update($, setupPending, () => false)
+  // Not kept, the guide goes on all the same.
+  await $.store.set('setupDone', true).catch(() => $.ui.toast('effortless: 初期設定を済ませたことを保存できませんでした。次に開く会話でも、初期設定が開きます。'))
 }
 
 /** Closes the guide at its last step. */
@@ -3466,7 +3475,7 @@ async function toggleAutoEffort($: EngineInterface) {
 
 async function choose($: EngineInterface, next: Pick | null) {
   pickCarried = false
-  const before = await read($, pick)
+  const before = await update($, pick, asIs)
   await Promise.all([update($, pick, () => next), $.store.set('pick', next)])
   // A change Auto made is shown as "Low → High" for a moment, so the switch is seen.
   if (next && next.by !== 'manual' && before && before.model !== 'haiku' && before.effort !== next.effort) {
@@ -4329,9 +4338,9 @@ async function afterLoad($: EngineInterface) {
   // an update. Kept in the timing log, which each load writes to files of its own.
   timingAdd(`${new Date().toISOString()} ${loadedSession} loaded with plugin.json v${ownVersion || '?'} in folder ${$.plugin.root.replace(/[\\/]+$/, '').split(/[\\/]/).pop()}`)
   startTimers($, 'draw')
-  // No compaction outlives the load that began it. (A load begun by a draw may not write the state: Compact does not
+  // As session.start does, for a reload without one. (A load begun by a draw may not write the state: Compact does not
   // wait on this one, see compactCold.)
-  void update($, isCompacting, () => false).catch(() => undefined)
+  if (!compactStarted) void update($, isCompacting, () => false).catch(() => undefined)
   const updatedTo = (await $.store.get('updatedTo').catch(() => null)) as { version: string; note: string; at: number; copy?: string; session?: string } | null
   // A "Loading it…" left by the copy before this load is over either way.
   await update($, updateCard, notLoaded)
@@ -5694,6 +5703,11 @@ export const register: Register = (on, options) => {
       await update($, handoffStage, () => null)
       await update($, handoffCard, card => (card?.kind === 'writing' ? null : card))
     }
+    // Nor does a compaction outlive the load that began it.
+    if (!compactStarted) {
+      await update($, isCompacting, () => false)
+      await update($, handoffCard, card => (card?.kind === 'compacting' ? null : card))
+    }
     // A start may come for each command before a chat's first message: the request it left is read at the next draw.
     settingsAskPending = true
     // Everything the first draw needs, asked for at once: one after the other they held the start (and with it the
@@ -5833,9 +5847,12 @@ export const register: Register = (on, options) => {
     }
     // A lower effort for a message typed during the turn takes over now, if Auto is still on; save mode may have begun since.
     if (!e.agentId && heldPick) {
+      const stillAuto = await update($, isAuto, asIs)
+      const saving = (await update($, saveUntil, asIs)) !== null
+      // Taken last: a newer message's own may have come into force meanwhile.
       const held = heldPick
       heldPick = null
-      if (await update($, isAuto, asIs)) await choose($, staysAt(held, (await update($, saveUntil, asIs)) !== null, true))
+      if (held && stillAuto) await choose($, staysAt(held, saving, true))
     }
     // The newest reply's text: its last block carries the warning card (see AssistantMessage).
     if (!e.agentId && e.reason === 'answer') await update($, lastAnswer, () => e.answer.trim())
@@ -5878,7 +5895,7 @@ export const register: Register = (on, options) => {
         return 'unknown'
       })
       await showHeldBack($, found)
-      const card = await read($, updateCard)
+      const card = await update($, updateCard, asIs)
       if (!card || card.stage === 'done')
         return { text: found === 'newest' ? `effortless ${lastLook.installed ?? (await installedVersion($)) ?? ''} が最新の版です（${lastUpdateCheck}）。` : `新しい版があるか確認できませんでした（${lastUpdateCheck}）。` }
       void runUpdate($, card)
@@ -6075,10 +6092,10 @@ ${text}` : text
     const shown = midTurn ? withMidTurn(withAttachments(said, e.attachments), goesOut(before, modelId)) : withAttachments(said, e.attachments)
     /** Puts the pick in force. Mid-turn, a lower one would cut the running task's effort for its remaining steps: it waits
      * for the turn to end (the queued message may run as a turn of its own). A higher one helps the task, so it applies. So
-     * does a lower one when that turn ended while the judge was asked: the message's own comes next. */
+     * does a lower one when that turn ended while the judge was asked and no other runs: the message's own comes next. */
     const putInForce = async (applied: Pick) => {
       const running = await update($, pick, asIs)
-      if (midTurn && turnsEnded === endsBefore && running && EFFORTS.indexOf(goesOut(applied, modelId)) < EFFORTS.indexOf(goesOut(running, modelId))) {
+      if (midTurn && (turnsEnded === endsBefore || openTurnsLive() > 0) && running && EFFORTS.indexOf(goesOut(applied, modelId)) < EFFORTS.indexOf(goesOut(running, modelId))) {
         heldPick = applied
         void proof($, `typed mid-turn: ${applied.effort} waits, the running turn keeps ${goesOut(running, modelId)}`)
       } else {
@@ -6145,9 +6162,10 @@ ${text}` : text
         applied = { model: inUse, effort: capped(leaned, saving), why: judgedWhy(verdict, leaned, saving, modelId), by: verdict.by, ...(verdict.sure === undefined ? {} : { sure: verdict.sure }) }
       } else if (stillAuto) {
         // No verdict: the effort in force stays, or the one that waits for the turn to end. A level named for the message
-        // before was for that one: mid-turn too, as putInForce leaves the running turn its own.
+        // before was for that one: mid-turn too, as putInForce leaves the running turn its own. One still waiting for its
+        // message's turn is left as it is.
         const running = heldPick ?? (await update($, pick, asIs))
-        applied = running && staysAt(running, saving, false)
+        applied = running && (running === heldPick && running.by === 'named' ? running : staysAt(running, saving, false))
         isNew = applied !== running
       }
       if (applied && isNew) await putInForce(applied)
@@ -7134,7 +7152,6 @@ ${text}` : text
               onSubmit={async (v: string) => {
                 if (!v.trim()) return
                 if (!(await saveJevKey($, v, { judge: 'jev' }))) return
-                await update($, setupKey, () => '')
                 await goSetup($, 'lean')
               }} />
           </Box>,
