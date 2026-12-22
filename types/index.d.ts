@@ -131,8 +131,8 @@ declare module 'claude-code' {
       startRoot: string | null
       /** The setup guide's step, or null when it is closed. */
       setupStep: 'pick' | 'jev' | 'lean' | 'handoff' | 'look' | 'done' | null
-      /** Choices made in the setup guide, saved together at Done or the cross. */
-      setupDraft: SettingsDraft
+      /** The TypeSafe key being typed in the setup guide. */
+      setupKey: string
       pick: Pick | null
       isJudging: boolean
       /** The effort the person last set outside the mod (the app's control, their /effort): what the app shows. */

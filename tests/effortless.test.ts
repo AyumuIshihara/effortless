@@ -689,7 +689,8 @@ describe('helpers', () => {
     expect(parseJevAnswer(jevReply('low', 0.9), current)?.effort).toBe('low')
     expect(parseJevAnswer(jevReply('low', 0.4), current)).toMatchObject({ effort: 'high', unsure: true })
     expect(parseJevAnswer(jevReply('low', 0.9), current)?.unsure).toBeUndefined()
-    expect(parseJevAnswer(jevReply('low', 0.4), null)?.effort).toBe('low')
+    // With no effort to keep (a subagent's), unsure all the same: Haiku is asked, as for a message.
+    expect(parseJevAnswer(jevReply('low', 0.4), null)).toMatchObject({ effort: 'low', unsure: true })
     expect(parseJevAnswer(jevReply('turbo'), current)).toBeUndefined()
     expect(parseJevAnswer('nope', current)).toBeUndefined()
   })
@@ -1103,6 +1104,101 @@ describe('a command that returns without having run', () => {
       expect(toasts.join(' ')).toContain(why)
       await band.unmount()
     })
+
+  test('/compact that waited behind an answer that started a subagent does not compact under it', async ($, on) => {
+    let turnedDown: unknown
+    const { toasts, says } = await pressCompact($, on, async app => {
+      listsAgents(on, 'a1')
+      const got = (await app.session.compact({ trigger: 'manual', messages: [{ role: 'user', text: 'The chat.', toolUses: [] }] } as never)) as { skip?: string }
+      turnedDown = got.skip
+      return { text: `Not compacted · ${got.skip}` }
+    })
+    expect(turnedDown).toBe('サブエージェント 1 件が作業中のため')
+    expect(toasts).toContain('圧縮できませんでした')
+    expect(says).not.toContain('圧縮完了')
+    // The person's own /compact is theirs to run.
+    const own = (await $.session.compact({ trigger: 'manual', messages: [{ role: 'user', text: 'The chat.', toolUses: [] }] } as never)) as { skip?: string }
+    expect(own.skip).toBeUndefined()
+  })
+
+  /** The cold band with Compact on it, and the /compact commands run. */
+  async function coldCompact($: Engine, on: On) {
+    engine(on)
+    on('session.usage', () => ({ value: { context: { tokens: 500_000, window: 1_000_000 } } }) as never)
+    const mocked = mock.clock(on)
+    const toasts: string[] = []
+    on('ui.toast', (_$, e) => {
+      toasts.push(String((e as { text?: string }).text ?? e))
+      return { value: undefined } as never
+    })
+    await start($, on)
+    await $.command.run({ command: 'effortless', args: 'cold' })
+    const guide = await $.ui.mount(DESK_BAND)
+    if (await guide.find({ key: 'setup-close' })) await guide.press({ key: 'setup-close' })
+    await guide.unmount()
+    return { mocked, toasts, band: await $.ui.mount(DESK_BAND) }
+  }
+
+  test('Compact with a subagent at work is not run', async ($, on) => {
+    const ran = recordCommands(on)
+    const { toasts, band } = await coldCompact($, on)
+    listsAgents(on, 'a1', 'a2')
+    await band.press({ key: 'cold-compact' })
+    expect(toasts.join(' ')).toContain('サブエージェント 2 件が作業中のため、圧縮していません')
+    expect(ran.filter(one => one.startsWith('/compact'))).toEqual([])
+    await band.unmount()
+  })
+
+  test('a list of subagents that fails once is read again: Compact goes on', async ($, on) => {
+    const { toasts, band } = await coldCompact($, on)
+    let failing = true
+    answers(on, 'agent.list', () => {
+      if (!failing) return { value: [] }
+      failing = false
+      throw new Error('busy')
+    })
+    await band.press({ key: 'cold-compact' })
+    expect(await band.find({ key: 'compact-go' })).toBeDefined()
+    expect(toasts.join(' ')).not.toContain('圧縮していません')
+    await band.unmount()
+  })
+
+  test('a list of subagents that never comes back holds Compact for seconds, not for good', async ($, on) => {
+    const ran = recordCommands(on)
+    const { mocked, toasts, band } = await coldCompact($, on)
+    await band.press({ key: 'cold-compact' })
+    answers(on, 'agent.list', () => new Promise(() => undefined))
+    const pressed = band.press({ key: 'compact-go' })
+    await mocked.advance(4_000)
+    await pressed
+    expect(toasts.join(' ')).toContain('サブエージェントの状況を確認できないため、圧縮していません')
+    answers(on, 'agent.list', () => ({ value: [] }))
+    await band.press({ key: 'compact-go' })
+    expect(ran.filter(one => one.startsWith('/compact')).length).toBe(1)
+    await band.unmount()
+  })
+
+  test('Compact pressed twice runs one /compact', async ($, on) => {
+    let runs = 0
+    let finish = () => {}
+    let begin = () => {}
+    const hasBegun = new Promise<void>(go => (begin = go))
+    on('command.run', async (_$, e) => {
+      if (e.command !== 'compact') return { text: 'ok' } as never
+      runs++
+      begin()
+      await new Promise<void>(done => (finish = done))
+      return { text: 'Not compacted' } as never
+    })
+    const { band } = await coldCompact($, on)
+    await band.press({ key: 'cold-compact' })
+    const both = [band.press({ key: 'compact-go' }), band.press({ key: 'compact-go' }).catch(() => undefined)]
+    await hasBegun
+    finish()
+    await Promise.all(both)
+    expect(runs).toBe(1)
+    await band.unmount()
+  })
 
   test('/compact that waited its turn while another chat was opened does not compact that chat', async ($, on) => {
     let chat = 'chat-a'
@@ -1720,7 +1816,59 @@ describe('a Haiku that does not answer', () => {
     answer()
     await submitted
     await step($, 'low')
+    // On again: the answer that came while it was off was not kept either.
+    await $.command.run({ command: 'effortless', args: 'auto' } as never)
+    await step($, 'low')
+    expect(sent.map(one => one.effort)).toEqual(['low', 'low'])
+  })
+  test('an effort picked by hand while the judge is asked stands', { options: { judge: 'haiku' } } as never, async ($, on) => {
+    engine(on, {}, 'claude-opus-5-5', [], { setupDone: true }, true)
+    mock.clock(on)
+    on('prompt.read', () => ({ value: { text: '', cursor: 0 } }) as never)
+    on('prompt.fill', () => ({ isFilled: true }) as never)
+    let answer = () => {}
+    const asked = new Promise<void>(go => {
+      on('model.complete', async () => {
+        go()
+        await new Promise<void>(done => (answer = done))
+        return { value: { isAnswered: true as const, text: '{"effort":"max","why":"x"}', usage: { input_tokens: 1, output_tokens: 1 } } } as never
+      })
+    })
+    const sent = recordSteps(on)
+    on('session.start', (_$, e) => ({ cwd: e.cwd }) as never)
+    on('command.register', () => ({ value: undefined }) as never)
+    await $.session.start({ cwd: '.', surface: 'terminal', isInteractive: true } as never)
+    const submitted = $.prompt.submit({ text: 'refactor the sync engine end to end', wait: false, origin: { kind: 'composer' } })
+    await asked
+    const rows = await $.ui.mount({ plugin: 'effortless', surface: 'terminal', ...BAND })
+    await rows.press({ key: 'e-low' })
+    await rows.unmount()
+    answer()
+    await submitted
+    // Auto on again: what is in force is the pick made by hand, not the answer that came after it.
+    await $.command.run({ command: 'effortless', args: 'auto' } as never)
+    await step($, 'medium')
     expect(sent.map(one => one.effort)).toEqual(['low'])
+  })
+  test('save mode begun while the judge is asked holds its answer', { options: { judge: 'haiku' } } as never, async ($, on) => {
+    engine(on)
+    mock.clock(on)
+    let answer = () => {}
+    const asked = new Promise<void>(go => {
+      on('model.complete', async () => {
+        go()
+        await new Promise<void>(done => (answer = done))
+        return { value: { isAnswered: true as const, text: '{"effort":"max","why":"x"}', usage: { input_tokens: 1, output_tokens: 1 } } } as never
+      })
+    })
+    const sent = recordSteps(on)
+    const submitted = $.prompt.submit({ text: 'refactor the sync engine end to end', wait: false, origin: { kind: 'composer' } })
+    await asked
+    await $.command.run({ command: 'effortless', args: 'save' } as never)
+    answer()
+    await submitted
+    await step($, 'low')
+    expect(sent.map(one => one.effort)).toEqual(['medium'])
   })
   test('the stats count a message at the level it ran at, beside what it cost', { options: { judge: 'haiku', effortCeiling: 'medium' } } as never, async ($, on) => {
     engine(on)
@@ -1817,6 +1965,26 @@ describe('settings kept in the store', () => {
     expect(fetched.length).toBe(1)
   })
 
+  test('a key saved in the panel of another chat is the one used from the next message', { options: { judge: 'jev', typesafeKey: 'old' } } as never, async ($, on) => {
+    const stored: Record<string, unknown> = { setupDone: true }
+    engine(on, { USERPROFILE: 'C:/Users/x' }, 'claude-opus-5-5', [], stored, true)
+    mock.clock(on)
+    let file = 'TYPESAFE_API_KEY=first\n'
+    on('fs.read', (_$, e) => ({ value: /[\\/]jev[\\/]/.test(e.path) ? file : '' }) as never)
+    const keys: string[] = []
+    on('http.fetch', (_$, e) => {
+      if (String(e.url).includes('typesafe')) keys.push(String((e.init?.headers as Record<string, string>).authorization))
+      return { value: { status: 200, ok: true, headers: {}, text: jevReply('high') } } as never
+    })
+    await start($, on)
+    await send($)
+    stored.keyFromFile = true
+    await send($, 'now split the relay into two modules')
+    file = 'TYPESAFE_API_KEY=second\n'
+    await send($, 'and then the parser into three')
+    expect(keys).toEqual(['Bearer old', 'Bearer first', 'Bearer second'])
+  })
+
   test('nothing goes to Jev while the kept settings cannot be read', { options: { judge: 'jev' } } as never, async ($, on) => {
     const stored: Record<string, unknown> = { setupDone: true }
     Object.defineProperty(stored, 'savedSettings', { enumerable: true, get: () => { throw new Error('store unreadable') } })
@@ -1828,6 +1996,72 @@ describe('settings kept in the store', () => {
     await send($)
     expect(fetched).toEqual([])
     expect(asked.length).toBe(1)
+  })
+
+  test('a store that never answers holds a message for a second, and nothing goes to Jev', { options: { judge: 'jev' } } as never, async ($, on) => {
+    mock.env(on, { TYPESAFE_API_KEY: 'k' })
+    on('store.get', (() => new Promise(() => undefined)) as never)
+    on('store.set', (() => ({ value: undefined })) as never)
+    asTheApp(on)
+    on('prompt.submit', (_$, e) => ({ text: e.text }))
+    on('session.messages', () => ({ value: [] }) as never)
+    on('session.model', () => ({ value: 'claude-opus-5-5' }))
+    on('command.list', () => ({ value: [] as never }))
+    const mocked = mock.clock(on)
+    const fetched = jevAsked(on)
+    const asked = judgeSays(on, '{"effort":"low","why":"x"}')
+    const submitted = send($)
+    await mocked.advance(1_500)
+    await submitted
+    expect(fetched).toEqual([])
+    expect(asked.length).toBe(1)
+  })
+
+  test('settings that could not be read at the start are read again, and hold without a message', { options: { layout: 'default' } } as never, async ($, on) => {
+    let broken = true
+    const stored: Record<string, unknown> = { setupDone: true }
+    Object.defineProperty(stored, 'savedSettings', { enumerable: true, get: () => { if (broken) throw new Error('store unreadable'); return { layout: 'minimal' } } })
+    engine(on, {}, 'claude-opus-5-5', [], stored, true)
+    const mocked = mock.clock(on)
+    await start($, on)
+    const looks = async () => {
+      const band = await $.ui.mount(DESK_BAND)
+      const text = await drawn(band)
+      await band.unmount()
+      return text.includes('dash-settings')
+    }
+    expect(await looks()).toBe(true)
+    broken = false
+    await mocked.advance(2_000)
+    expect(await looks()).toBe(false)
+  })
+
+  test('Haiku alone picked over an older view is saved, though another chat has picked Jev since', { options: { judge: 'haiku' } } as never, async ($, on) => {
+    const stored: Record<string, unknown> = { setupDone: true }
+    engine(on, {}, 'claude-opus-5-5', [], stored, true)
+    mock.clock(on)
+    await start($, on)
+    await $.command.run({ command: 'effortless', args: '' })
+    const panel = await $.ui.mount(DESK_BAND)
+    await panel.press({ key: 'settings-card-judge' })
+    await panel.select({ key: 'settings-judge-pick', value: 'auto' })
+    stored.savedSettings = { judge: 'jev' }
+    await panel.select({ key: 'settings-judge-pick', value: 'haiku' })
+    await panel.press({ key: 'settings-back' })
+    await panel.press({ key: 'settings-card-handoff' })
+    await panel.select({ key: 'settings-compact-with', value: 'session' })
+    await panel.press({ key: 'settings-save' })
+    expect(stored.savedSettings).toEqual({ judge: 'haiku', compactWith: 'session' })
+    await panel.unmount()
+  })
+
+  test('the panel opens on what another chat has saved since', async ($, on) => {
+    const stored: Record<string, unknown> = { setupDone: true }
+    engine(on, {}, 'claude-opus-5-5', [], stored, true)
+    mock.clock(on)
+    await start($, on)
+    stored.savedSettings = { swampAt: '40' }
+    expect(await inForce($)).toContain('40% で通知')
   })
 
   test('records that are not ones are passed over, and only the panel\'s own settings are used', () => {
@@ -1926,7 +2160,7 @@ describe('setup guide', () => {
   }
 
   test('Haiku picked in the guide is Haiku alone, at the next session too', async ($, on) => {
-    engine(on)
+    const stored = kept(on)
     const mocked = mock.clock(on)
     const said = toasts(on)
     await start($, on)
@@ -1944,9 +2178,48 @@ describe('setup guide', () => {
     const panel = await $.ui.mount(DESK)
     expect(await drawn(panel)).toContain('Haiku')
     await panel.press({ key: 'settings-card-judge' })
-    expect(await drawn(panel)).toContain('Haiku のみ')
     expect(await drawn(panel)).not.toContain('custom')
     await panel.unmount()
+    expect(stored.savedSettings).toEqual({ judge: 'haiku' })
+  })
+
+  for (const [what, then] of [['before Done', false], ['after the cross', true]] as [string, boolean][])
+    test(`Haiku picked in the guide with a TypeSafe key there: a message sent ${what} does not go to Jev`, async ($, on) => {
+      kept(on, { TYPESAFE_API_KEY: 'k' })
+      mock.clock(on)
+      toasts(on)
+      const fetched: string[] = []
+      on('http.fetch', (_$, e) => {
+        if (String(e.url).includes('typesafe')) fetched.push(String(e.url))
+        return { value: { status: 200, ok: true, headers: {}, text: jevReply('high') } } as never
+      })
+      const asked = judgeSays(on, '{"effort":"low","why":"x"}')
+      await start($, on)
+      const band = await $.ui.mount(DESK)
+      await band.press({ key: 'setup-haiku' })
+      if (then) await band.press({ key: 'setup-close' })
+      await $.prompt.submit({ text: 'refactor the sync engine end to end', wait: false, origin: { kind: 'composer' } })
+      expect(asked.length).toBe(1)
+      expect(fetched).toEqual([])
+      await band.unmount()
+    })
+
+  test('a judge picked in the guide that cannot be kept: it is said, and the guide stays at the pick', async ($, on) => {
+    const stored: Record<string, unknown> = {}
+    engine(on, {}, 'claude-opus-5-5', [], stored, (e, set) => {
+      if (e.key === 'savedSettings') throw new Error('store unwritable')
+      return set(e)
+    })
+    mock.clock(on)
+    const said = toasts(on)
+    await start($, on)
+    const band = await $.ui.mount(DESK)
+    await band.press({ key: 'setup-haiku' })
+    expect(said.join(' ')).toContain('設定を保存できませんでした')
+    expect(said.join(' ')).not.toContain('Haiku 5.5 が判定します')
+    expect(await band.find({ key: 'setup-haiku' })).toBeDefined()
+    expect(stored.setupDone).toBeUndefined()
+    await band.unmount()
   })
 
   test('the steps run judge, lean, handoff, done; Back goes one step back', () => {
@@ -1967,7 +2240,7 @@ describe('setup guide', () => {
     expect(setupCounter('done')).toBe('')
   })
 
-  test('opens by itself the first time; the choices are saved together at Done, which closes it for good', async ($, on) => {
+  test('opens by itself the first time; each choice is saved at its press, and Done closes it for good', async ($, on) => {
     const stored = kept(on)
     mock.clock(on)
     const said = toasts(on)
@@ -1987,8 +2260,8 @@ describe('setup guide', () => {
     expect(first).not.toContain('"isInteractive":true')
     expect(first).toContain('linearGradient')
     await band.press({ key: 'setup-haiku' })
-    // Nothing is saved yet: the choices are kept together.
-    expect(stored.savedSettings).toBeUndefined()
+    // In force from the press on: a message sent before Done goes to the judge picked.
+    expect(stored.savedSettings).toEqual({ judge: 'haiku' })
     expect(said.join(' ')).toContain('Haiku 5.5 が判定します')
 
     // 2/4 the lean: each stop is named and says what it does; the track lights toward the marker.
@@ -2019,7 +2292,6 @@ describe('setup guide', () => {
     await band.press({ key: 'setup-back' })
     expect(await drawn(band)).toContain('4/4')
     await band.press({ key: 'setup-next' })
-    expect(stored.savedSettings).toBeUndefined()
     await band.press({ key: 'setup-done' })
     expect(stored.savedSettings).toEqual({ judge: 'haiku', effortBias: '2', handoffSkill: 'session-handoff', appearance: 'light' })
     await band.unmount()
@@ -2040,7 +2312,7 @@ describe('setup guide', () => {
     await start($, on)
     const band = await $.ui.mount(DESK)
     await band.press({ key: 'setup-jev' })
-    expect(stored.savedSettings).toBeUndefined()
+    expect(stored.savedSettings).toEqual({ judge: 'jev' })
     expect(await drawn(band)).toContain('typesafe.ai')
     expect(await drawn(band)).toContain('typesafe.ai')
     expect(await band.find({ key: 'setup-key' })).toBeDefined()
@@ -2384,6 +2656,7 @@ describe('short answers to a question', () => {
     const after = (reply: string) => endsOnQuestion(`user: 整理して\nassistant: ${reply}`)
     for (const r of ['古い方を消しますか？', '古い方を消しますか。', 'どちらですか', '先に試験を流しましょうか？', 'これでよいでしょうか。', 'まだ直っていませんか。', '先に試験を流しましょうか。', '再現しましたか。', '「消しますか」', '次の案でよいですか。\n- A\n- B',
       '**続けますか**', '続けますか（対象 50 件）', '消しますか？（はい／いいえ）', '消しますか？古い方です。', 'どれにしますか？\n\n1. A\n2. B\n', 'Should I archive it? I would.', 'Which one?\nA) keep\nB) drop', '直しました。どうしましょう。', '次から選んでください:\n- A\n- B', '決めること:\n- 古い方を消しますか？',
+      'どちらで進めますか？\n推奨は A です。', 'どちらで進めますか。\n- A\n- B\n推奨は A です。', '古い版は残すべきか。', '残すか、消すか。', '確認は必要か。', '次に進みます。\n- 続けますか',
     ]) expect([r, after(r)]).toEqual([r, true])
     for (const r of ['消しました。', '確かめてから進めます。', '試験が通ったので次に進みます。', '時間がかかりますから、先に進めます。',
       '結果は明らか。', '原因は確か', '進めるかどうか。', '「続けますか？」を削除しました。', '消しますか？と出る画面を直しました。次に進みます。', '直すか\nどうか。', '確かめた点:\n- 変更が正しいか\n- 漏れが無いか',
@@ -5630,7 +5903,8 @@ describe('running hot and judge down', () => {
   })
 
   test('a key file that is there and cannot be read is not written over, and the key stays in the panel', { options: { layout: 'default' } } as never, async ($, on) => {
-    engine(on, { USERPROFILE: 'C:/Users/x' }, 'claude-opus-5-5', [], { setupDone: true })
+    const stored: Record<string, unknown> = { setupDone: true }
+    engine(on, { USERPROFILE: 'C:/Users/x' }, 'claude-opus-5-5', [], stored, true)
     mock.clock(on)
     let locked = true
     const written: string[] = []
@@ -5657,9 +5931,12 @@ describe('running hot and judge down', () => {
     expect(written).toEqual([])
     expect(said.join(' ')).toContain('キーを保存できませんでした')
     expect(await drawn(panel)).not.toContain('設定を保存しました')
+    // The judge stays as it was, without the key it was to use.
+    expect(stored.savedSettings).toBeUndefined()
     locked = false
     await panel.press({ key: 'settings-save' })
     expect(written).toEqual(['OTHER=1\nTYPESAFE_API_KEY=tk-new\n'])
+    expect(stored.savedSettings).toEqual({ judge: 'jev' })
     await panel.unmount()
   })
 
@@ -6019,6 +6296,8 @@ describe('settings panel', () => {
     expect(bounded('max', 'low', 'high')).toBe('high')
     expect(withJevKey('A=1\nTYPESAFE_API_KEY=old\n', 'new')).toBe('A=1\nTYPESAFE_API_KEY=new\n')
     expect(withJevKey('A=1', 'new')).toBe('A=1\nTYPESAFE_API_KEY=new\n')
+    // A key is text, not a replacement pattern.
+    expect(withJevKey('TYPESAFE_API_KEY=old', "a$&b$'c")).toBe("TYPESAFE_API_KEY=a$&b$'c")
     expect(parseVerdict('{"model":"opus","effort":"high","sure":0.7,"why":"x"}')?.sure).toBe(0.7)
   })
 
@@ -6859,6 +7138,69 @@ describe('a message typed while a turn runs', () => {
     expect(sent.map(s => s.effort)).toEqual(['high', 'high', 'low'])
   })
 
+  const done = ($: Engine, turnId: string) => $.turn.complete({ turnId, answer: '', durationMs: 1, isAborted: false, reason: 'completed' } as never)
+
+  test('a level named for the message before does not hold for one typed mid-turn that no judge answered', { options: { judge: 'haiku', effortCeiling: 'high' } } as never, async ($, on) => {
+    engine(on)
+    on('model.complete', () => ({ value: { isAnswered: false, reason: 'error' } }) as never)
+    on('ui.toast', () => ({ value: undefined }) as never)
+    const sent = recordSteps(on)
+    mock.clock(on)
+    on('turn.complete', () => ({ text: '' }) as never)
+    await $.prompt.submit({ text: 'max effort: refactor the auth module', wait: false, origin: { kind: 'composer' } })
+    await stepOf($, 't1', 0)
+    await $.prompt.submit({ text: 'also rename the helper you made', wait: false, turnId: 't1', origin: { kind: 'composer' } } as never)
+    await stepOf($, 't1', 1)
+    await done($, 't1')
+    await stepOf($, 't2', 0)
+    expect(sent.map(s => s.effort)).toEqual(['max', 'max', 'high'])
+  })
+
+  test('save mode begun while a verdict waits for the turn to end holds it too', { options: { judge: 'haiku' } } as never, async ($, on) => {
+    engine(on)
+    const says = { effort: 'max' }
+    judgeSaysNow(on, says)
+    const sent = recordSteps(on)
+    mock.clock(on)
+    on('turn.complete', () => ({ text: '' }) as never)
+    await $.prompt.submit({ text: 'refactor the whole auth module across the app', wait: false, origin: { kind: 'composer' } })
+    await stepOf($, 't1', 0)
+    says.effort = 'high'
+    await $.prompt.submit({ text: 'also rename the helper you made', wait: false, turnId: 't1', origin: { kind: 'composer' } } as never)
+    await $.command.run({ command: 'effortless', args: 'save' } as never)
+    await done($, 't1')
+    await stepOf($, 't2', 0)
+    expect(sent.map(s => s.effort)).toEqual(['max', 'medium'])
+  })
+
+  test('a lower verdict that comes once the turn has ended holds for the message it was judged for', { options: { judge: 'haiku' } } as never, async ($, on) => {
+    engine(on)
+    let answer = () => {}
+    let effort = 'high'
+    let asked = () => {}
+    const isAsked = new Promise<void>(go => (asked = go))
+    on('model.complete', async () => {
+      if (effort === 'low') {
+        asked()
+        await new Promise<void>(go => (answer = go))
+      }
+      return { value: { isAnswered: true as const, text: `{"effort":"${effort}","why":"x"}`, usage: USAGE } } as never
+    })
+    const sent = recordSteps(on)
+    mock.clock(on)
+    on('turn.complete', () => ({ text: '' }) as never)
+    await $.prompt.submit({ text: 'refactor the whole auth module across the app', wait: false, origin: { kind: 'composer' } })
+    await stepOf($, 't1', 0)
+    effort = 'low'
+    const submitted = $.prompt.submit({ text: 'also rename the helper you made', wait: false, turnId: 't1', origin: { kind: 'composer' } } as never)
+    await isAsked
+    await done($, 't1')
+    answer()
+    await submitted
+    await stepOf($, 't2', 0)
+    expect(sent.map(s => s.effort)).toEqual(['high', 'low'])
+  })
+
   test('a verdict held until the turn ends keeps to Fable max once the chat has switched to Fable', { options: { fableEffortCeiling: 'medium' } } as never, async ($, on) => {
     let model = 'claude-opus-5-5'
     mock.store(on)
@@ -7256,6 +7598,18 @@ describe('updates', () => {
     await start($)
     await settle()
     expect(held.updatedTo).toEqual(updatedTo)
+  })
+
+  test('word of an update left long ago is dropped, not said', DESK, async ($, on) => {
+    const held: Record<string, unknown> = { updatedTo: { version: '1.0.1', note: '', at: -3_600_000 } }
+    world(on, { installed: '1.0.1', latest: '1.0.1', env: { USERPROFILE: 'C:/Users/x' }, stored: held })
+    await start($)
+    await settle()
+    expect(held.updatedTo).toBeNull()
+    const ui = await $.ui.mount({ plugin: 'effortless', surface: 'desktop', ...BAND })
+    await pastSetup(ui)
+    expect(await drawn(ui)).not.toContain('更新しました')
+    await ui.unmount()
   })
 
   test('the update check says web when git fails and the web answers', DESK, async ($, on) => {
@@ -8251,6 +8605,37 @@ describe('subagents', () => {
     await start($, on)
     await $.agent.spawn({ prompt: 'list the files under hooks', description: 'find files', subagentType: 'Explore' } as never)
     expect(sent.map(s => s.effort)).toEqual(['medium'])
+  })
+
+  test('two subagents of one name started side by side: neither runs lower than it was judged', { options: { helpers: 'on' } } as never, async ($, on) => {
+    on('model.complete', (_$, e) => ({ value: { isAnswered: true as const, text: `{"effort":"${e.prompt.includes('scheduler') ? 'xhigh' : 'low'}","why":"x"}`, usage: USAGE } }) as never)
+    answers(on, 'agent.list', () => ({ value: ['p1', 'p2'].map(id => ({ id, description: 'check', type: 'Explore', status: 'running' })) }) as never)
+    const sent = { p1: [] as string[], p2: [] as string[] }
+    on('turn.step', async function* (_$, e) {
+      sent[e.agentId as 'p1' | 'p2'].push(String(e.effort))
+      return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'end_turn', usage: USAGE } as never
+    })
+    const ask = async (agentId: string) => {
+      for await (const _ of $.turn.step({ turnId: 't1', index: 0, model: 'claude-opus-5-5', effort: 'high', messageCount: 1, agentId } as never)) {
+        // drain
+      }
+    }
+    // Both first requests go out before either spawn says which id is whose, the second one's first.
+    let secondAsked = () => {}
+    const afterSecond = new Promise<void>(go => (secondAsked = go))
+    on('agent.spawn', async (_$, e) => {
+      const agentId = e.prompt.includes('scheduler') ? 'p1' : 'p2'
+      if (agentId === 'p1') await afterSecond
+      await ask(agentId)
+      secondAsked()
+      return { agentId, model: 'claude-opus-5-5' } as never
+    })
+    await start($, on)
+    await Promise.all(['prove the scheduler never starves', 'list the files under hooks'].map(prompt => $.agent.spawn({ prompt, description: 'check', subagentType: 'Explore' } as never)))
+    await ask('p1')
+    await ask('p2')
+    expect(sent.p1).toEqual(['xhigh', 'xhigh'])
+    expect(sent.p2.slice(1)).toEqual(['medium'])
   })
 
   test('with Helpers on, a subagent given its own effort keeps it; one without is judged', { options: { helpers: 'on' } } as never, async ($, on) => {

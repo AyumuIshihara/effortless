@@ -41,11 +41,12 @@ describe('render rig', () => {
     let rigRenders = 0
     // mock.store's own store, with that one key counted instead of kept.
     const kept = new Map<string, unknown>()
-    on('store.get', ((_$: unknown, e: { key: string }) => ({ value: kept.get(e.key) })) as never)
-    on('store.set', ((_$: unknown, e: { key: string; value: unknown }) => {
+    // One writer: every conditional write lands.
+    on('store.get', ((_$: unknown, e: { key: string }) => ({ value: kept.get(e.key), version: 1 })) as never)
+    on('store.set', ((_$: unknown, e: { key: string; value: unknown; ifVersion?: number }) => {
       if (e.key === '__rigRenders') rigRenders++
       else kept.set(e.key, e.value)
-      return { value: undefined }
+      return { value: e.ifVersion === undefined ? undefined : { isSet: true, version: 1 } }
     }) as never)
     on('store.delete', ((_$: unknown, e: { key: string }) => (kept.delete(e.key), { value: undefined })) as never)
     on('store.keys', (() => ({ value: [...kept.keys()] })) as never)
@@ -56,6 +57,8 @@ describe('render rig', () => {
     on('session.model', () => ({ value: 'claude-opus-5-5' }))
     on('command.list', () => ({ value: [{ name: 'model' }, { name: 'effort' }] as never }))
     on('command.run', () => ({ text: 'ok' }))
+    on('agent.list', () => ({ value: [] }) as never)
+    on('session.id', () => ({ value: 'rig' }) as never)
     const usage = { input_tokens: 1, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }
     const verdict = JSON.stringify({ effort: P.effort, why: P.reason, ...(P.handoff ? { handoff: P.handoff } : {}) })
     let hold = false

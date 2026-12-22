@@ -116,6 +116,14 @@ const SLATE_BG = '#12141b'
 const SLATE_EDGE = '#39415a'
 const YELLOW = '#e0a33a'
 const RED = '#e5534b'
+/**
+ * `update($, source, asIs)` answers a value as it stands now. Every read() of one hook call answers the moment that call
+ * began, whatever another call (a press, a command) has written since (Claude Code's types say so; seen on 2.1.355), so
+ * a look after a long wait goes this way: it takes the newest value to write it back. (Spelled out at each place: the
+ * app loads no module whose update() names its value through a parameter.)
+ */
+const asIs = <T,>(value: T): T => value
+
 const pick = atom({ plugin: 'effortless', key: 'pick' } as const, null)
 const isJudging = atom({ plugin: 'effortless', key: 'isJudging' } as const, false)
 const appEffort = atom({ plugin: 'effortless', key: 'appEffort' } as const, null)
@@ -143,7 +151,6 @@ function compactFadeSvg(elapsedMs: number): string {
   return inPhase(`<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="240" viewBox="0 0 1600 240" preserveAspectRatio="none"><style>.f{animation:f ${COMPACT_FADE_MS / 1000}s ease-out forwards}@keyframes f{from{opacity:1}to{opacity:0}}</style><rect class="f" width="1600" height="240" fill="${BOG_BG}"/></svg>`, elapsedMs)
 }
 // The person closed the cold band; it comes back the next time the cache goes cold.
-// The test pane of /effortless try pane.
 // Where a handoff is: null idle, writing (the handoff turn runs), clearing (clear and resend).
 const handoffStage = atom({ plugin: 'effortless', key: 'handoffStage' } as const, null)
 // The handoff bar above the prompt, open with the choice shown in it, or null.
@@ -230,9 +237,8 @@ const saveUntil = atom({ plugin: 'effortless', key: 'saveUntil' } as const, null
 const isColdHidden = atom({ plugin: 'effortless', key: 'isColdHidden' } as const, false)
 // The setup guide above the prompt: which step it shows, or null when it is closed.
 const setupStep = atom({ plugin: 'effortless', key: 'setupStep' } as const, null)
-// What was picked in the setup guide and not saved yet: it is saved in one go at Done or ✕. Each saved setting reloads
-// the plugin, and the app says so in the chat, so a save per click filled the chat with notices.
-const setupDraft = atom({ plugin: 'effortless', key: 'setupDraft' } as const, {})
+// The TypeSafe key being typed in the setup guide. The guide's other choices are saved at each press.
+const setupKey = atom({ plugin: 'effortless', key: 'setupKey' } as const, '')
 
 // The band above the prompt when the cache has gone cold: an icy gradient with snowflakes drifting down.
 const FROST_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="440" height="64" viewBox="0 0 360 30" preserveAspectRatio="xMaxYMid slice"><style>:root{color-scheme:light dark}html,body{margin:0}svg{background:transparent;display:block}.f path{stroke:#eaf6ff;stroke-width:.5;stroke-linecap:round;fill:none}.f{transform-box:fill-box;transform-origin:center;animation:spin linear infinite;opacity:.75}@keyframes spin{to{transform:rotate(360deg)}}.fr{stroke:#dff1ff;stroke-width:.4;fill:none;stroke-linecap:round;opacity:.5}.gl{fill:#fff;opacity:0;animation:tw 3.6s ease-in-out infinite}@keyframes tw{0%,70%,100%{opacity:0}80%{opacity:.9}}.br{animation:br 6s ease-in-out infinite}@keyframes br{0%,100%{opacity:.85}50%{opacity:1}}</style><defs><linearGradient id="ice" x1="0" x2="1"><stop offset=".43" stop-color="#5aa9e6" stop-opacity="0"/><stop offset=".62" stop-color="#5aa9e6" stop-opacity=".12"/><stop offset=".85" stop-color="#8fd0ff" stop-opacity=".28"/><stop offset="1" stop-color="#cdeaff" stop-opacity=".42"/></linearGradient><radialGradient id="cold" cx="330" cy="15" r="60" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#e9f6ff" stop-opacity=".22"/><stop offset="1" stop-color="#e9f6ff" stop-opacity="0"/></radialGradient><linearGradient id="rime" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".18"/><stop offset=".22" stop-color="#fff" stop-opacity="0"/><stop offset=".78" stop-color="#fff" stop-opacity="0"/><stop offset="1" stop-color="#fff" stop-opacity=".15"/></linearGradient><linearGradient id="fade" x1="0" x2="1"><stop offset=".43" stop-color="#fff" stop-opacity="0"/><stop offset=".7" stop-color="#fff" stop-opacity="1"/></linearGradient><mask id="m"><rect width="360" height="30" fill="url(#fade)"/></mask><pattern id="grain" width="2" height="2" patternUnits="userSpaceOnUse"><rect width=".6" height=".6" fill="#fff" fill-opacity=".07"/></pattern></defs><g mask="url(#m)"><rect class="br" width="360" height="30" fill="url(#ice)"/><rect width="360" height="30" fill="url(#cold)"/><rect width="360" height="30" fill="url(#rime)"/><rect width="360" height="30" fill="url(#grain)"/><path class="fr" d="M360.0 3.0L354.1 2.1M354.1 2.1L349.8 1.8M349.8 1.8L346.7 2.1M346.7 2.1L344.4 2.2M348.2 1.9L347.5 3.2M351.9 1.9L350.3 3.1M350.3 3.1L349.2 3.8M357.0 2.5L355.1 0.6M355.1 0.6L353.5 -0.5M353.5 -0.5L352.4 -1.4M356.1 1.6L354.9 1.4M360.0 27.0L354.1 27.9M354.1 27.9L349.8 28.5M349.8 28.5L346.9 29.6M346.9 29.6L345.0 30.8M348.3 29.0L347.1 28.4M351.9 28.2L350.9 29.9M350.9 29.9L350.3 31.1M357.0 27.5L355.2 29.4M355.2 29.4L353.9 30.9M353.9 30.9L352.8 31.8M356.1 28.4L354.9 28.5M350.0 30.0L348.8 26.2M348.8 26.2L347.9 23.4M347.9 23.4L347.6 21.4M347.6 21.4L347.7 19.9M348.4 24.8L348.9 23.6M349.4 28.1L350.2 26.5M350.2 26.5L350.8 25.3M352.0 0.0L351.0 3.9M351.0 3.9L350.4 6.7M350.4 6.7L349.6 8.6M349.6 8.6L349.0 10.0M350.7 5.3L349.6 5.9M351.5 1.9L352.2 3.6M352.2 3.6L352.9 4.7"/><circle class="gl" cx="228" cy="26" r="0.5" style="animation-delay:0s"/><circle class="gl" cx="205" cy="4" r="0.45" style="animation-delay:1.3s"/><circle class="gl" cx="186" cy="26" r="0.4" style="animation-delay:2.4s"/><circle class="gl" cx="262" cy="6" r="0.5" style="animation-delay:0.7s"/><circle class="gl" cx="300" cy="25" r="0.45" style="animation-delay:3.1s"/><circle class="gl" cx="330" cy="6" r="0.5" style="animation-delay:1.9s"/><g class="f" style="animation-duration:10s;animation-delay:0s"><path d="M236.0 9.0L236.0 13.2M236.0 10.9L237.0 11.8M236.0 10.9L235.0 11.8M236.0 11.9L236.7 12.6M236.0 11.9L235.3 12.6M236.0 9.0L232.4 11.1M234.4 9.9L234.0 11.2M234.4 9.9L233.1 9.6M233.5 10.5L233.2 11.4M233.5 10.5L232.6 10.2M236.0 9.0L232.4 6.9M234.4 8.1L233.1 8.4M234.4 8.1L234.0 6.8M233.5 7.5L232.6 7.8M233.5 7.5L233.2 6.6M236.0 9.0L236.0 4.8M236.0 7.1L235.0 6.2M236.0 7.1L237.0 6.2M236.0 6.1L235.3 5.4M236.0 6.1L236.7 5.4M236.0 9.0L239.6 6.9M237.6 8.1L238.0 6.8M237.6 8.1L238.9 8.4M238.5 7.5L238.8 6.6M238.5 7.5L239.4 7.8M236.0 9.0L239.6 11.1M237.6 9.9L238.9 9.6M237.6 9.9L238.0 11.2M238.5 10.5L239.4 10.2M238.5 10.5L238.8 11.4"/></g><g class="f" style="animation-duration:12s;animation-delay:-4s"><path d="M214.0 21.0L214.0 24.2M214.0 22.4L214.7 23.2M214.0 22.4L213.3 23.2M214.0 23.2L214.5 23.7M214.0 23.2L213.5 23.7M214.0 21.0L211.2 22.6M212.8 21.7L212.5 22.7M212.8 21.7L211.8 21.5M212.1 22.1L211.9 22.8M212.1 22.1L211.4 21.9M214.0 21.0L211.2 19.4M212.8 20.3L211.8 20.5M212.8 20.3L212.5 19.3M212.1 19.9L211.4 20.1M212.1 19.9L211.9 19.2M214.0 21.0L214.0 17.8M214.0 19.6L213.3 18.8M214.0 19.6L214.7 18.8M214.0 18.8L213.5 18.3M214.0 18.8L214.5 18.3M214.0 21.0L216.8 19.4M215.2 20.3L215.5 19.3M215.2 20.3L216.2 20.5M215.9 19.9L216.1 19.2M215.9 19.9L216.6 20.1M214.0 21.0L216.8 22.6M215.2 21.7L216.2 21.5M215.2 21.7L215.5 22.7M215.9 22.1L216.6 21.9M215.9 22.1L216.1 22.8"/></g><g class="f" style="animation-duration:11s;animation-delay:-7s"><path d="M194.0 8.0L194.0 10.6M194.0 9.2L194.6 9.8M194.0 9.2L193.4 9.8M194.0 9.8L194.4 10.2M194.0 9.8L193.6 10.2M194.0 8.0L191.7 9.3M193.0 8.6L192.8 9.4M193.0 8.6L192.2 8.4M192.4 8.9L192.3 9.5M192.4 8.9L191.9 8.8M194.0 8.0L191.7 6.7M193.0 7.4L192.2 7.6M193.0 7.4L192.8 6.6M192.4 7.1L191.9 7.2M192.4 7.1L192.3 6.5M194.0 8.0L194.0 5.4M194.0 6.8L193.4 6.2M194.0 6.8L194.6 6.2M194.0 6.2L193.6 5.8M194.0 6.2L194.4 5.8M194.0 8.0L196.3 6.7M195.0 7.4L195.2 6.6M195.0 7.4L195.8 7.6M195.6 7.1L195.7 6.5M195.6 7.1L196.1 7.2M194.0 8.0L196.3 9.3M195.0 8.6L195.8 8.4M195.0 8.6L195.2 9.4M195.6 8.9L196.1 8.8M195.6 8.9L195.7 9.5"/></g><g class="f" style="animation-duration:13s;animation-delay:-2s"><path d="M176.0 19.0L176.0 21.2M176.0 20.0L176.5 20.5M176.0 20.0L175.5 20.5M176.0 20.5L176.3 20.9M176.0 20.5L175.7 20.9M176.0 19.0L174.1 20.1M175.1 19.5L175.0 20.2M175.1 19.5L174.5 19.3M174.7 19.8L174.5 20.2M174.7 19.8L174.2 19.6M176.0 19.0L174.1 17.9M175.1 18.5L174.5 18.7M175.1 18.5L175.0 17.8M174.7 18.2L174.2 18.4M174.7 18.2L174.5 17.8M176.0 19.0L176.0 16.8M176.0 18.0L175.5 17.5M176.0 18.0L176.5 17.5M176.0 17.5L175.7 17.1M176.0 17.5L176.3 17.1M176.0 19.0L177.9 17.9M176.9 18.5L177.0 17.8M176.9 18.5L177.5 18.7M177.3 18.2L177.5 17.8M177.3 18.2L177.8 18.4M176.0 19.0L177.9 20.1M176.9 19.5L177.5 19.3M176.9 19.5L177.0 20.2M177.3 19.8L177.8 19.6M177.3 19.8L177.5 20.2"/></g><g class="f" style="animation-duration:14s;animation-delay:-9s"><path d="M252.0 22.0L252.0 24.4M252.0 23.1L252.5 23.6M252.0 23.1L251.5 23.6M252.0 23.7L252.4 24.1M252.0 23.7L251.6 24.1M252.0 22.0L249.9 23.2M251.1 22.5L250.9 23.3M251.1 22.5L250.3 22.3M250.5 22.8L250.4 23.4M250.5 22.8L250.0 22.7M252.0 22.0L249.9 20.8M251.1 21.5L250.3 21.7M251.1 21.5L250.9 20.7M250.5 21.2L250.0 21.3M250.5 21.2L250.4 20.6M252.0 22.0L252.0 19.6M252.0 20.9L251.5 20.4M252.0 20.9L252.5 20.4M252.0 20.3L251.6 19.9M252.0 20.3L252.4 19.9M252.0 22.0L254.1 20.8M252.9 21.5L253.1 20.7M252.9 21.5L253.7 21.7M253.5 21.2L253.6 20.6M253.5 21.2L254.0 21.3M252.0 22.0L254.1 23.2M252.9 22.5L253.7 22.3M252.9 22.5L253.1 23.3M253.5 22.8L254.0 22.7M253.5 22.8L253.6 23.4"/></g></g></svg>`
@@ -507,7 +513,7 @@ export function isFollowUp(text: string): boolean {
 /** A line of a list: "- A", "1. A", "B) ...", "| a | b |". */
 const LIST_LINE = /^(?:[-*•・|]|\d{1,2}[.)、:]|\(?[A-Za-z][.):、]|[①-⑳])/
 // How a Japanese question ends without its mark. "か" alone also ends "明らか" and "確か", so the word before it counts.
-const ASKS_IN_JAPANESE = /(?:です|ます|まし?た|した|せん|ょう|だろう|の|い|る|(?<=[^か])どう|どれ|どちら|どっち)か$|どうしましょう$|(?:選んで|選択して|決めて|教えて|指定して|指示して)(?:ください|下さい)$/
+const ASKS_IN_JAPANESE = /(?:です|ます|まし?た|した|せん|ょう|だろう|べき|の|い|る|す|要|(?<=[^か])どう|どれ|どちら|どっち)か$|どうしましょう$|(?:選んで|選択して|決めて|教えて|指定して|指示して)(?:ください|下さい)$/
 /** Whether a sentence or a line asks something: by its mark, or by how it ends. Closing marks and a note in brackets at
  * its end are passed over. */
 function asks(sentence: string): boolean {
@@ -531,9 +537,12 @@ export function endsOnQuestion(context: string): boolean {
     .map(line => line.trim())
     .filter(Boolean)
   let last = lines.length - 1
-  for (; last >= 0 && LIST_LINE.test(lines[last].normalize('NFKC')); last--) if (/[?？]$/.test(lines[last])) return true
+  for (; last >= 0 && LIST_LINE.test(lines[last].normalize('NFKC')); last--) if (/[?？]$|(?:です|ます|せん|ょう)か。?$/.test(lines[last])) return true
   // A mark inside quotes ("「続けますか？」を削除しました。") ends no sentence.
-  const sentences = (lines[last] ?? '').split(/(?<=[。！？])(?![。！？」』”"')）])|(?<=[.!?]["')]?)\s+/).filter(one => one.trim())
+  // The line before the last counts too ("どちらにしますか？", then "推奨は A です。" on its own line), when it ends a sentence.
+  const prose = lines.slice(0, last + 1).filter(line => !LIST_LINE.test(line.normalize('NFKC')))
+  const ended = prose.slice(-2).filter((line, i, both) => i === both.length - 1 || /[。.!?！？」』)）]$/.test(line))
+  const sentences = ended.flatMap(line => line.split(/(?<=[。！？])(?![。！？」』”"')）])|(?<=[.!?]["')]?)\s+/)).filter(one => one.trim())
   return sentences.slice(-2).some(asks)
 }
 
@@ -592,8 +601,8 @@ export function parseJevKey(text: string): string | undefined {
 }
 
 /**
- * Jev's answer as a verdict. Below even odds on the effort it is unsure, and an unsure call keeps the
- * current effort: that is what a "go" between two steps of work should do.
+ * Jev's answer as a verdict. Below even odds on the effort it is unsure: Haiku is asked then, and an unsure call keeps
+ * the current effort, when there is one (a subagent has none).
  */
 export function parseJevAnswer(text: string, current: Pick | null): Verdict | undefined {
   let json: Record<string, unknown>
@@ -608,13 +617,14 @@ export function parseJevAnswer(text: string, current: Pick | null): Verdict | un
   const effort = answers?.effort?.choice as Effort | undefined
   if (!effort || !EFFORTS.includes(effort)) return undefined
   const sure = answers?.effort?.confidence ?? answers?.effort?.probabilities?.[effort]
-  if (current && typeof sure === 'number' && sure < 0.5) return { effort: current.effort, why: '確信が低いため前の水準のまま', sure, unsure: true }
+  if (typeof sure === 'number' && sure < 0.5)
+    return { effort: current?.effort ?? effort, why: current ? '確信が低いため前の水準のまま' : `確信度 ${Math.round(sure * 100)}%`, sure, unsure: true }
   if (typeof sure !== 'number') return { effort, why: '' }
   return { effort, why: `確信度 ${Math.round(sure * 100)}%`, sure }
 }
 
-let askJevFile: EnvAsk | undefined
 // A key was saved from the settings panel into ~/.config/jev/.env: that file wins over an older key in the settings.
+// Kept in the store and read with the settings (syncSettings), as another chat may have saved it.
 let keyFromFile = false
 /**
  * The TypeSafe key: from the settings, else TYPESAFE_API_KEY. Only when the person picked the jev judge outright is
@@ -625,15 +635,11 @@ async function jevKey($: EngineInterface, judge = config.judge): Promise<string 
   const fromEnv = await envJevKey($)
   if (fromEnv) return fromEnv
   if (judge !== 'jev' && !keyFromFile) return undefined
-  askJevFile =
-    askJevFile ??
-    (async () => {
-      const home = (await envUserProfile($)) ?? (await envHome($))
-      if (!home) return undefined
-      const text = await $.fs.read(`${home}/.config/jev/.env`).catch(() => '')
-      return parseJevKey(typeof text === 'string' ? text : '')
-    })()
-  return askJevFile
+  // Read at each use: the file is small, and another chat (or the person) may have changed it since.
+  const home = (await envUserProfile($)) ?? (await envHome($))
+  if (!home) return undefined
+  const text = await $.fs.read(`${home}/.config/jev/.env`).catch(() => '')
+  return parseJevKey(typeof text === 'string' ? text : '')
 }
 
 /** A judge's answer. For Jev also how long it took (ms) and the model id the reply named, e.g. jev-1.14.0. */
@@ -1007,14 +1013,14 @@ Reply with JSON only: {"handoff":"reason of at most 8 words, in the person's lan
 /** What the handoff check reads: the chat's purpose, a trail of the person's messages, the last reply's end. */
 export function handoffEvidence(messages: readonly { role: string; text: string }[], next: string, percent: number, cold: boolean): string {
   const asked = messages.filter(m => m.role === 'user').map(m => userText(m.text)).filter(Boolean)
-  const first = asked[0]?.slice(0, 500) ?? ''
-  const trail = asked.slice(-8, -1).map(t => `- ${t.slice(0, 160).replace(/\s+/g, ' ')}`)
-  const reply = lastAssistantText(messages).slice(-700)
+  const first = cutAt(asked[0] ?? '', 500)
+  const trail = asked.slice(-8, -1).map(t => `- ${cutAt(t, 160).replace(/\s+/g, ' ')}`)
+  const reply = lastChars(lastAssistantText(messages), 700)
   return [
     first ? `What the chat was for (first message):\n${first}` : '',
     trail.length ? `Trail of earlier messages:\n${trail.join('\n')}` : '',
     reply ? `The assistant's last reply (its end):\n${reply}` : '',
-    `Next message:\n${next.slice(0, 600)}`,
+    `Next message:\n${cutAt(next, 600)}`,
     `Context used: ${Math.round(percent)}% of the window; ${asked.length} messages so far; the cache is ${cold ? 'cold' : 'warm'}.`,
   ]
     .filter(Boolean)
@@ -1058,7 +1064,7 @@ async function checkHandoff($: EngineInterface, next: string) {
     if (!r.isAnswered) return
     const reason = parseHandoffAnswer(r.text)
     void proof($, `handoff check at ${Math.round(percent)}%: ${reason ?? 'no'}`)
-    if (reason !== (await read($, handoffAdvice))) {
+    if (reason !== (await update($, handoffAdvice, asIs))) {
       await update($, handoffAdvice, () => reason)
       $.ui.invalidate('ui.render')
     }
@@ -1158,7 +1164,7 @@ export function benchReport(cases: BenchCase[], answers: BenchAnswer[]): string 
 
 /** Runs every case through each available judge, a few at a time, and returns the answers. */
 async function runBench($: EngineInterface, cases: BenchCase[]): Promise<BenchAnswer[]> {
-  const key = await typesafeKeyAnywhere($).catch(() => undefined)
+  const key = await jevKey($, 'jev').catch(() => undefined)
   const judges: [string, (c: BenchCase) => Promise<Judged | undefined>][] = [
     ['haiku', c => askHaiku($, c.message, c.current, c.context ?? '')],
   ]
@@ -1694,9 +1700,15 @@ async function checkAgentsLive($: EngineInterface): Promise<number> {
 /** Why the chat may not be cleared or compacted now for its subagents, as the start of a sentence, or '' when none is at
  * work. A list that cannot be read counts: the chat they report to would be taken from under them. */
 async function agentsHold($: EngineInterface): Promise<string> {
-  const live = await checkAgentsLive($)
-  return live > 0 ? `サブエージェント ${live} 件が作業中の` : agentsUnread ? 'サブエージェントの状況を確認できない' : ''
+  // A read that never answers is not waited for: whoever asks holds Compact or the handoff meanwhile.
+  const look = () => Promise.race([checkAgentsLive($), $.clock.sleep(AGENTS_READ_MS).then(() => undefined)])
+  let live = await look()
+  // One that failed may be a passing fault: once more.
+  if (live === 0 && agentsUnread) live = await look()
+  if (live === undefined || (live === 0 && agentsUnread)) return 'サブエージェントの状況を確認できない'
+  return live > 0 ? `サブエージェント ${live} 件が作業中の` : ''
 }
+const AGENTS_READ_MS = 3000
 /** The main turn or a subagent is still at work. */
 const chatBusy = () => turnBusy() || agentsLive > 0
 
@@ -1916,7 +1928,6 @@ async function compactCold($: EngineInterface, note = '') {
 let compactStarted = false
 
 async function runCompact($: EngineInterface, note: string) {
-  if (await read($, isCompacting)) return
   // The note bar's Go comes here too, and a subagent may have begun since the bar opened.
   if (await compactHeld($)) return
   // The session.compact hook compacts this chat alone, so it has to be known.
@@ -2315,10 +2326,11 @@ async function checkHandoffTurnBegan($: EngineInterface) {
     await callOffHandoff($, '取り消しました: 作成が始まらなかったため、何も書かず、消去もしていません')
 }
 
-/** Whether something began since `moves` was read: a turn, a message sent, or (for a handoff that clears) a subagent. */
-async function chatMoved($: EngineInterface, moves: number): Promise<boolean> {
-  if (chatMoves !== moves || turnRunsOrWaits()) return true
-  return handoffThen !== 'copy' && (await agentsHold($)) !== ''
+/** What stands in the way of the clear since `moves` was read, as the start of a sentence, or '': a turn or a message sent
+ * meanwhile, or the subagents (agentsHold). */
+async function chatMoved($: EngineInterface, moves: number): Promise<string> {
+  const held = await agentsHold($)
+  return chatMoves !== moves || turnRunsOrWaits() ? '作成中に別の作業が始まった' : held
 }
 
 /** Writes the handoff: quick by a fork with the built-in prompt (Haiku on a cold cache), full by the person's own skill
@@ -2327,10 +2339,10 @@ async function chatMoved($: EngineInterface, moves: number): Promise<boolean> {
 async function writeHandoff($: EngineInterface, gen: number) {
   handoffPhase = 'writing'
   const moves = handoffAuto !== undefined ? handoffAutoMoves : chatMoves
-  const calledOff =
+  const calledOff = (why: string) =>
     handoffAuto !== undefined
-      ? '取り消しました: 自動の引き継ぎの作成中に別の作業が始まりました'
-      : '取り消しました: 作成中に別の作業が始まったため、会話は消去していません。作り直すには「引き継ぎ」を押してください'
+      ? `取り消しました: ${why}ため、自動の引き継ぎを取りやめました`
+      : `取り消しました: ${why}ため、会話は消去していません。作り直すには「引き継ぎ」を押してください`
   try {
     if (handoffFull) {
       await sendHandoffTurn($, gen, handoffSkillUsed ? undefined : HANDOFF_FULL_PROMPT)
@@ -2350,12 +2362,12 @@ async function writeHandoff($: EngineInterface, gen: number) {
       if ('text' in got) text = got.text
       else haikuFail = got.fail
       // Called off, or to be called off below since something began, while Haiku wrote: no fork is paid for.
-      const moved = gen === handoffGen && text === undefined && handoffThen !== 'copy' && (await chatMoved($, moves))
+      const moved = gen === handoffGen && text === undefined && handoffThen !== 'copy' ? await chatMoved($, moves) : ''
       const did = gen !== handoffGen || moved ? 'Haiku の作成中に取り消し' : haikuFail === undefined ? 'Haiku が作成' : `Haiku が失敗（${haikuFail}）、${handoffAuto !== undefined ? '自動の引き継ぎを取り消し' : '会話のモデルで作成'}`
       await $.store.set('lastFork', { at: Date.now(), outcome: `キャッシュ切れ: ${did}` }).catch(() => undefined)
       if (gen !== handoffGen) return
       if (moved) {
-        await callOffHandoff($, calledOff)
+        await callOffHandoff($, calledOff(moved))
         return
       }
     }
@@ -2376,13 +2388,14 @@ async function writeHandoff($: EngineInterface, gen: number) {
     }
     if (gen !== handoffGen) return
     // A copy clears nothing: what began meanwhile cuts nothing off.
-    if (handoffThen !== 'copy' && (await chatMoved($, moves))) {
+    const moved = handoffThen !== 'copy' ? await chatMoved($, moves) : ''
+    if (moved) {
       if (gen === handoffGen) {
         // Written already: kept on the clipboard rather than thrown away. Not an auto handoff's: nobody asked for it,
         // and the clipboard may hold what the person copied.
         const kept = text !== undefined && handoffAuto === undefined ? keptWhere(await copyHandoff($, handoffMessage(text, handoffThen))) : undefined
         if (gen !== handoffGen) return
-        await callOffHandoff($, kept ? '作成中に別の作業が始まったため、会話は消去していません' : calledOff, kept)
+        await callOffHandoff($, kept ? `${moved}ため、会話は消去していません` : calledOff(moved), kept)
       }
       return
     }
@@ -2399,7 +2412,7 @@ async function writeHandoff($: EngineInterface, gen: number) {
       }
       // A message sent while the chat's id was read: the handoff no longer covers all of the work.
       if (chatMoves !== moves || turnRunsOrWaits()) {
-        await callOffHandoff($, calledOff)
+        await callOffHandoff($, calledOff('作成中に別の作業が始まった'))
         return
       }
       const percent = handoffAuto
@@ -2693,6 +2706,8 @@ async function callOffAutoHandoff($: EngineInterface): Promise<boolean> {
  * the countdown ends with the chat as it was. */
 export async function checkAutoHandoff($: EngineInterface) {
   if (config.autoHandoff === 'off' && !autoAsk) return
+  // Switched off in the panel, perhaps, and that not read yet.
+  if (!settingsRead) return
   if (autoChecking) return
   autoChecking = true
   try {
@@ -2912,12 +2927,14 @@ async function deliverHandoff($: EngineInterface, gen: number, moves: number) {
     }
     await update($, handoffStage, () => 'clearing')
     // The last look before the clear: the same handoff, the same chat, and nothing begun meanwhile.
+    const held = await agentsHold($)
     const here = (await sameChat($)) && !handoffClearHeard && !handoffChatLeft
-    if (gen !== handoffGen || !here || chatMoves !== moves || turnRunsOrWaits()) {
+    const began = chatMoves !== moves || turnRunsOrWaits()
+    if (gen !== handoffGen || !here || began || held) {
       if (gen === handoffGen) {
         // Written already (a turn's, read by the person, or a fork's): kept on the clipboard rather than thrown away.
         const kept = keptWhere(await copyHandoff($, message))
-        $.ui.toast(`effortless: ${kept}（${here ? '直前に別の作業が始まったため' : '引き継ぎを作成した会話ではないため'}、会話は消去していません）`, WHERE_TOAST)
+        $.ui.toast(`effortless: ${kept}（${!here ? '引き継ぎを作成した会話ではない' : began ? '直前に別の作業が始まった' : held}ため、会話は消去していません）`, WHERE_TOAST)
       }
       await update($, handoffCard, () => null)
       return
@@ -2995,11 +3012,11 @@ async function loadInstalledSkills($: EngineInterface) {
 /** Opens the panel in this load: the panel first, as the list of skills may take seconds; its write to the state draws
  *  the panel again once it is in. */
 async function openPluginSettingsHere($: EngineInterface) {
-  // The key's file may have been filled in since it was read.
-  askJevFile = undefined
   await update($, settingsOpen, () => true)
   $.ui.invalidate('ui.render')
   void loadInstalledSkills($).catch(() => undefined)
+  // Another chat may have saved since: the panel shows what is kept.
+  await syncSettings($)
 }
 
 /** Opens the effortless settings panel above the prompt: the app does not let a plugin open its /plugin dialog. */
@@ -3169,13 +3186,16 @@ const SETTINGS_READ_MS = 1000
 async function syncSettings($: EngineInterface): Promise<boolean> {
   const taken = settingsTaken
   try {
-    const raw = await Promise.race([
-      $.store.get(SAVED_SETTINGS),
+    const [raw, isFromFile] = await Promise.race([
+      Promise.all([$.store.get(SAVED_SETTINGS), $.store.get('keyFromFile')]),
       $.clock.sleep(SETTINGS_READ_MS).then(() => {
         throw new Error('時間切れ')
       }),
     ])
-    if (taken === settingsTaken) takeSettings($, savedOnly(raw))
+    if (taken === settingsTaken) {
+      keyFromFile = isFromFile === true
+      takeSettings($, savedOnly(raw))
+    }
     return true
   } catch {
     return false
@@ -3201,14 +3221,14 @@ const settingText = (field: SettingField): string => (field === 'hide' ? config.
 const sameSetting = (field: SettingField, a: string, b: string): boolean =>
   field === 'hide' ? a.split(',').filter(Boolean).sort().join() === b.split(',').filter(Boolean).sort().join() : a.trim() === b.trim()
 /**
- * The draft's settings that differ from the ones in force: one set back to what it was is no change, and saving it would
- * undo another chat's. While the kept ones are not read, every one touched counts: what they are compared with may be wrong.
+ * The draft's settings that differ from the ones in force: one set back to what it was is no change. While the kept ones
+ * are not read (`isRead`), every one touched counts: what they are compared with may be wrong.
  */
-function changesIn(draft: SettingsDraft): Partial<Record<SettingField, string>> {
+function changesIn(draft: SettingsDraft, isRead = settingsRead): Partial<Record<SettingField, string>> {
   const changes: Partial<Record<SettingField, string>> = {}
   for (const field of Object.keys(SETTING_FIELDS) as SettingField[]) {
     const value = draft[field]
-    if (value !== undefined && !(settingsRead && sameSetting(field, value, settingText(field)))) changes[field] = value.trim()
+    if (value !== undefined && !(isRead && sameSetting(field, value, settingText(field)))) changes[field] = value.trim()
   }
   return changes
 }
@@ -3229,21 +3249,33 @@ function savedCardTree($: EngineInterface, e: RenderInput<'AbovePrompt'>) {
   )
 }
 
+/** What the Test said was about the judge and key picked then, and is not shown for others. */
+async function endJudgeTest($: EngineInterface) {
+  judgeTestRun++
+  await update($, judgeTest, () => null)
+}
+
+/** Closes the panel without saving. */
+async function closeSettings($: EngineInterface) {
+  await update($, settingsDraft, () => ({}))
+  await endJudgeTest($)
+  await update($, settingsCard, () => null)
+  await update($, settingsOpen, () => false)
+  $.ui.invalidate('ui.render')
+}
+
 /** Saves every change in the panel's draft, then closes the panel. What could not be saved stays in the draft, and the
  * panel open. Nothing changed applies before this. */
 async function saveDraft($: EngineInterface) {
   const draft = await read($, settingsDraft)
-  const changes = changesIn(draft)
+  // Compared with what is kept now, not with what this chat last read: another one may have saved since.
+  const changes = changesIn(draft, await syncSettings($))
   // A key pasted and then Haiku alone picked: the key is not used, so it is not kept.
   const key = (draft.judge ?? config.judge) === 'haiku' ? '' : (draft.key ?? '').trim()
-  // Jev, not Auto: that one reads the file the key goes to after any reload.
-  if (key) changes.judge = 'jev'
-  if (!(await saveSettings($, changes))) return
-  if (key && !(await saveJevKey($, key))) {
-    await update($, settingsDraft, d => ({ ...draftAfter(d, draft), key: d.key }))
-    return
-  }
+  // With a key, Jev and not Auto: that one reads the file the key goes to.
+  if (!(await (key ? saveJevKey($, key, { ...changes, judge: 'jev' }) : saveSettings($, changes)))) return
   await update($, settingsDraft, d => draftAfter(d, draft))
+  await endJudgeTest($)
   await update($, settingsOpen, () => false)
   showSavedCard($)
 }
@@ -3251,36 +3283,38 @@ async function saveDraft($: EngineInterface) {
 /** A TYPESAFE_API_KEY line set in an .env file's text: replaced where it is, added where it is not. */
 export function withJevKey(text: string, key: string): string {
   const line = `TYPESAFE_API_KEY=${key}`
-  if (/^\s*TYPESAFE_API_KEY\s*=.*$/m.test(text)) return text.replace(/^\s*TYPESAFE_API_KEY\s*=.*$/m, line)
+  if (/^\s*TYPESAFE_API_KEY\s*=.*$/m.test(text)) return text.replace(/^\s*TYPESAFE_API_KEY\s*=.*$/m, () => line)
   return `${text}${text && !text.endsWith('\n') ? '\n' : ''}${line}\n`
 }
 
 /**
  * A key pasted in the panel goes to ~/.config/jev/.env, the file the jev skills read: a plugin cannot write the
- * app's secret settings. From then on that file wins over an older key in the settings. False, with a toast, when the key
- * is not kept.
+ * app's secret settings. From then on that file wins over an older key in the settings. The settings saved with it
+ * (`changes`, the judge among them) go after it: a key that is not kept leaves the judge as it was. False, with a toast,
+ * when either is not kept.
  */
-async function saveJevKey($: EngineInterface, key: string): Promise<boolean> {
+async function saveJevKey($: EngineInterface, key: string, changes: Partial<Record<SettingField, string>>): Promise<boolean> {
   // A pasted .env line is read the way the Test reads it, so what is saved is what was tested.
   const clean = parseJevKey(key) ?? key.trim()
-  if (!clean) return true
   const home = (await envUserProfile($)) ?? (await envHome($))
   if (!home) {
     $.ui.toast('effortless: ホームフォルダが見つからず、キーを保存できませんでした。')
     return false
   }
   const path = `${home}/.config/jev/.env`
+  let failed = 'キーを保存できませんでした'
   try {
     // One that is there and cannot be read is left alone: written over, its other lines would be lost.
     const before = (await $.fs.exists(path)) ? String(await $.fs.read(path)) : ''
     await $.fs.write(path, withJevKey(before, clean))
+    failed = 'キーはファイルに書き込みましたが、設定を保存できませんでした'
     await $.store.set('keyFromFile', true)
   } catch (error) {
-    $.ui.toast(`effortless: キーを保存できませんでした: ${(error instanceof Error ? error.message : String(error)).slice(0, 120)}`)
+    $.ui.toast(`effortless: ${failed}: ${(error instanceof Error ? error.message : String(error)).slice(0, 120)}`)
     return false
   }
+  if (!(await saveSettings($, changes))) return false
   keyFromFile = true
-  askJevFile = undefined
   // TYPESAFE_API_KEY comes before the file: then the judge goes on with that key, and its failure band stays.
   const env = await envJevKey($).catch(() => undefined)
   if (env && env !== clean) {
@@ -3294,13 +3328,6 @@ async function saveJevKey($: EngineInterface, key: string): Promise<boolean> {
   $.ui.toast('effortless: キーを保存しました。次のメッセージから Jev が判定します。')
   $.ui.invalidate('ui.render')
   return true
-}
-
-/** The TypeSafe key the jev judge would use, for a step the person asked for: the file is read afresh, since it may have
- * been filled in meanwhile. */
-async function typesafeKeyAnywhere($: EngineInterface): Promise<string | undefined> {
-  askJevFile = undefined
-  return jevKey($, 'jev')
 }
 
 export type SetupStep = 'pick' | 'jev' | 'lean' | 'handoff' | 'look' | 'done'
@@ -3344,52 +3371,27 @@ async function goSetup($: EngineInterface, step: SetupStep | null) {
   await update($, setupStep, () => step)
 }
 
-/** The guide's choices over the saved settings: what each step shows. */
-export function setupShown(draft: SettingsDraft, saved: JudgeConfig) {
-  return {
-    judge: (draft.judge ?? saved.judge) as JudgeConfig['judge'],
-    bias: draft.bias !== undefined ? Number(draft.bias) : saved.bias,
-    handoffSkill: draft.handoffSkill ?? saved.handoffSkill,
-    hide: (draft.hide ?? saved.hide.join(',')).split(',').filter(Boolean) as Hideable[],
-    appearance: (draft.appearance ?? saved.appearance) as JudgeConfig['appearance'],
-  }
-}
-
-/** Saves what the guide changed, then empties its draft of it. False when it could not be saved: the draft stays. */
-async function flushSetup($: EngineInterface): Promise<boolean> {
-  const draft = await read($, setupDraft)
-  if (!(await saveSettings($, changesIn(draft)))) return false
-  await update($, setupDraft, d => draftAfter(d, draft))
-  return true
-}
-
 /** The judge is settled (picked or skipped): the guide does not open by itself again, and the footer shows ⚙. */
 async function markSetupDone($: EngineInterface) {
   await Promise.all([update($, setupPending, () => false), $.store.set('setupDone', true)])
 }
 
-/** Closes the guide at its last step, saving what was picked; it stays open when that failed. */
+/** Closes the guide at its last step. */
 async function finishSetup($: EngineInterface) {
-  if (!(await flushSetup($))) return
   await markSetupDone($)
   await goSetup($, null)
 }
 
-/** The ✕: closes the guide; what was picked so far is kept. */
-async function closeSetup($: EngineInterface) {
-  await flushSetup($)
-  await goSetup($, null)
-}
-
-/** The person picked a judge in the guide: then the judge's key or URL, or the next step. Saved at the end. */
+/** The person picked a judge in the guide: then the judge's key, or the next step. In force from the press on, so a
+ * message sent before the guide ends goes to the judge that was picked; not kept, the guide stays where it is. */
 async function pickJudge($: EngineInterface, choice: 'haiku' | 'jev') {
-  await update($, setupDraft, d => ({ ...d, judge: choice }))
+  if (!(await saveSettings($, { judge: choice }))) return
   await markSetupDone($)
   if (choice === 'haiku') {
     $.ui.toast('effortless: Haiku 5.5 が判定します。キーは要りません。Jev のキーは後から設定で追加できます。')
     return goSetup($, 'lean')
   }
-  if (choice === 'jev' && (await typesafeKeyAnywhere($).catch(() => undefined))) {
+  if (await jevKey($).catch(() => undefined)) {
     $.ui.toast('effortless: 見つかった TypeSafe のキーを使い、Jev が判定します。')
     return goSetup($, 'lean')
   }
@@ -4277,6 +4279,8 @@ function startTimers($: EngineInterface, from: 'start' | 'draw') {
   handoffTimer?.cancel()
   handoffTimer = $.clock.every(HANDOFF_POLL_MS, () => {
     void checkAgentsLive($).catch(() => undefined)
+    // Not read at the start: until they are, the app's own values are in force, not what was picked here.
+    if (!settingsRead) void syncSettings($)
     if (redrawsOwed > 0) {
       // Drawn since the ask: the band is up to date, so a redraw would only restart its animations.
       if (lastRenderAt > redrawAskedAt + REDRAW_SETTLE_MS) redrawsOwed = 0
@@ -4310,6 +4314,7 @@ function startTimers($: EngineInterface, from: 'start' | 'draw') {
 
 // /reload-plugins loads the module again, on an older Claude Code without a session start, so the band's first draw runs afterLoad too.
 let loadChecked = false
+const UPDATED_SAID_MS = 10 * 60_000
 /** Once per load: "Updated" when this load is the version the card installed, then a look for a newer one. */
 async function afterLoad($: EngineInterface) {
   if (loadChecked) return
@@ -4318,27 +4323,22 @@ async function afterLoad($: EngineInterface) {
   if (!settingsRead) await syncSettings($)
   // The judge is Haiku alone (set here or in /config): a judge-down band left from before is no longer news.
   if (config.judge === 'haiku') void update($, judgeDown, () => null).catch(() => undefined)
-  // A key saved in the panel goes on winning after a reload, which may have no session start to read this back.
-  void $.store
-    .get('keyFromFile')
-    .then(v => {
-      if (v === true && !keyFromFile) {
-        keyFromFile = true
-        askJevFile = undefined
-      }
-    })
-    .catch(() => undefined)
   // A reload may have no session start, so this load reads its own version here too.
   ownVersion = (await installedVersion($)) ?? ownVersion
   // The version plugin.json names in the folder this load runs from: a chat can run from an older version's folder after
   // an update. Kept in the timing log, which each load writes to files of its own.
   timingAdd(`${new Date().toISOString()} ${loadedSession} loaded with plugin.json v${ownVersion || '?'} in folder ${$.plugin.root.replace(/[\\/]+$/, '').split(/[\\/]/).pop()}`)
   startTimers($, 'draw')
+  // No compaction outlives the load that began it. (A load begun by a draw may not write the state: Compact does not
+  // wait on this one, see compactCold.)
+  void update($, isCompacting, () => false).catch(() => undefined)
   const updatedTo = (await $.store.get('updatedTo').catch(() => null)) as { version: string; note: string; at: number; copy?: string; session?: string } | null
   // A "Loading it…" left by the copy before this load is over either way.
   await update($, updateCard, notLoaded)
+  // Not said long after: its chat may have been left meanwhile and be opened days later.
+  if (updatedTo && (await $.clock.now()) - updatedTo.at > UPDATED_SAID_MS) await $.store.set('updatedTo', null)
   // Another chat's update is that chat's to say.
-  if (updatedTo && (updatedTo.session === undefined || updatedTo.session === (await $.session.id().catch(() => '')))) {
+  else if (updatedTo && (updatedTo.session === undefined || updatedTo.session === (await $.session.id().catch(() => '')))) {
     if (typeof updatedTo.copy === 'string') timingAdd(updatedTo.copy)
     await $.store.set('updatedTo', null)
     // The reload brought back older code (the chat's folder was not refreshed): the old code's timer died with the
@@ -4430,7 +4430,7 @@ async function checkUpdateNow($: EngineInterface) {
     return 'unknown'
   })
   await showHeldBack($, found)
-  const card = await read($, updateCard)
+  const card = await update($, updateCard, asIs)
   // An update on its way, or one that ended while this looked (a done card, cleared before the look): the card above the
   // prompt says so, and the button goes back to itself.
   const said = card && card.stage === 'offer' ? `found ${card.version}` : updateRunning || card?.stage === 'done' ? 'idle' : found === 'newest' ? 'newest' : 'failed'
@@ -5135,17 +5135,13 @@ async function dashboardBand($: EngineInterface, e: RenderInput<'AbovePrompt'>) 
     cacheNow: drawn ? null : cacheShown,
     // Desktop draws the context as a ring and a figure (as the swamp band does); the terminal says it in words.
     contextPercent: e.surface === 'terminal' && lastContext && lastContext.window ? lastContext.percent : null,
-    // A prompt on a cheaper model names it in the judge's line ("On Sonnet · Haiku: a small fix"), not beside the effort word.
     reason: adviceNow ? `引き継ぎをおすすめ: ${adviceNow}` : config.hide.includes('reason') ? '' : reason,
     // The last reply's cost is left out of the bar: it was noise there. lastTurn still records it.
     last: null,
   })
   const toggleSettings = async () => {
-    if (await read($, settingsOpen)) {
-      await update($, settingsDraft, () => ({}))
-      await update($, settingsOpen, () => false)
-      $.ui.invalidate('ui.render')
-    } else await openPluginSettings($)
+    if (await read($, settingsOpen)) await closeSettings($)
+    else await openPluginSettings($)
   }
   const buttons = [
     // Auto sits in the bar on both: in the terminal the effort row under the band drops its own (autoInBar), since
@@ -5301,7 +5297,7 @@ async function dashboardBand($: EngineInterface, e: RenderInput<'AbovePrompt'>) 
             {cacheShown !== null ? (
               <Box key="dash-cache-time" width={15} flexShrink={0} hover={{ scope: 'dash-cache', backgroundColor: HOVER_BOX }}>
                 <Svg source={cacheClockSvg(cacheExpires - (await $.clock.now()), cacheShown === 0 ? ICE : (cacheColor(cacheShown) ?? DASH_DIM))}
-                  alt={`キャッシュ ${cacheClock(cacheExpires - (await $.clock.now()))}`} width={108} height={17} />
+                  alt={`キャッシュ ${cacheClock(cacheExpires - (await $.clock.now()))}`} width={116} height={17} />
               </Box>
             ) : null}
             {detail ? (
@@ -5431,7 +5427,7 @@ export function helperFloor(floor: Effort, ceiling: Effort): Effort {
 async function helperEffort($: EngineInterface, prompt: string, type: string): Promise<{ effort: Effort; why: string } | null> {
   const { verdict } = await judge($, helperQuestion(prompt, type), null)
   if (!verdict || verdict.unsure) return null
-  const saving = (await read($, saveUntil)) !== null
+  const saving = (await update($, saveUntil, asIs)) !== null
   const leaned = tipped(verdict.effort, verdict.sure, config.bias)
   // The helper's model is not known yet: judged within the loosest Max, then held to its own model's at its spawn and requests.
   const loose = loosestCeiling()
@@ -5633,7 +5629,14 @@ export const register: Register = (on, options) => {
         compactTurnedDown = true
         return { skip: now === '' ? '圧縮する会話を確認できません' : '別の会話で圧縮が押されました' }
       }
+      // It may have waited behind an answer that started a subagent.
+      const held = await agentsHold($)
+      if (held) {
+        compactTurnedDown = true
+        return { skip: `${held}ため` }
+      }
     }
+    if (!settingsRead) await syncSettings($)
     // The chat is compacted (typed, automatic, or the mod's own): the app's reading of the cache is not taken again till
     // the next response.
     if (e.agentId === undefined && e.trigger !== 'precompute') {
@@ -5695,17 +5698,15 @@ export const register: Register = (on, options) => {
     settingsAskPending = true
     // Everything the first draw needs, asked for at once: one after the other they held the start (and with it the
     // band) for a second or more. What the draw does not need runs after, unawaited.
-    const [sid, , kff, storedAuto, storedPick, setupDone] = await Promise.all([
+    const [sid, , storedAuto, storedPick, setupDone] = await Promise.all([
       $.session.id().catch(() => '?'),
       syncSettings($),
-      $.store.get('keyFromFile').catch(() => null),
       $.store.get('isAuto').catch(() => null),
       $.store.get('pick').catch(() => null) as Promise<Pick | null>,
       $.store.get('setupDone').catch(() => null),
     ])
     // Which chat this load serves, and when it started: each chat has its own render log.
     loadedSession = String(sid).slice(0, 8)
-    keyFromFile = kff === true
     await Promise.all([
       typeof storedAuto === 'boolean' ? update($, isAuto, () => storedAuto) : null,
       // Auto off means the effort you chose should still be the one in force.
@@ -5830,11 +5831,11 @@ export const register: Register = (on, options) => {
         await setTurnBusy($, false)
       }
     }
-    // A lower effort for a message typed during the turn takes over now, if Auto is still on.
+    // A lower effort for a message typed during the turn takes over now, if Auto is still on; save mode may have begun since.
     if (!e.agentId && heldPick) {
       const held = heldPick
       heldPick = null
-      if (await read($, isAuto)) await choose($, held)
+      if (await update($, isAuto, asIs)) await choose($, staysAt(held, (await update($, saveUntil, asIs)) !== null, true))
     }
     // The newest reply's text: its last block carries the warning card (see AssistantMessage).
     if (!e.agentId && e.reason === 'answer') await update($, lastAnswer, () => e.answer.trim())
@@ -5981,6 +5982,8 @@ export const register: Register = (on, options) => {
       return { text: '入力欄の上に設定の画面を開きました。' }
     }
     if (arg === 'setup') {
+      // Another chat may have saved since: the guide starts from what is kept.
+      await syncSettings($)
       await update($, setupStep, () => 'pick')
       $.ui.invalidate('ui.render')
       return { text: '入力欄の上に初期設定を開きました。' }
@@ -6065,15 +6068,17 @@ ${out}.md と .json に保存しました` }
     // A message with an image is never a bare follow-up: "fix this" plus a screenshot is new work.
     // Typed while a turn ran (e.turnId), it often steers that task: the judge is told, so it can keep the effort.
     const midTurn = e.turnId !== undefined && before !== null
+    const endsBefore = turnsEnded
     const said = skill ? `[This is a slash command that runs a skill: ${cutAt(skill.description || skill.name, 300)}. Judge the work the skill will do.]
 
 ${text}` : text
     const shown = midTurn ? withMidTurn(withAttachments(said, e.attachments), goesOut(before, modelId)) : withAttachments(said, e.attachments)
     /** Puts the pick in force. Mid-turn, a lower one would cut the running task's effort for its remaining steps: it waits
-     * for the turn to end (the queued message may run as a turn of its own). A higher one helps the task, so it applies. */
+     * for the turn to end (the queued message may run as a turn of its own). A higher one helps the task, so it applies. So
+     * does a lower one when that turn ended while the judge was asked: the message's own comes next. */
     const putInForce = async (applied: Pick) => {
-      const running = await read($, pick)
-      if (midTurn && running && EFFORTS.indexOf(goesOut(applied, modelId)) < EFFORTS.indexOf(goesOut(running, modelId))) {
+      const running = await update($, pick, asIs)
+      if (midTurn && turnsEnded === endsBefore && running && EFFORTS.indexOf(goesOut(applied, modelId)) < EFFORTS.indexOf(goesOut(running, modelId))) {
         heldPick = applied
         void proof($, `typed mid-turn: ${applied.effort} waits, the running turn keeps ${goesOut(running, modelId)}`)
       } else {
@@ -6128,9 +6133,10 @@ ${text}` : text
       )
       $.ui.invalidate('ui.render')
       // Auto may have been switched off, or an effort picked by hand, while the judge was asked: that stands.
-      const stillAuto = await read($, isAuto)
-      const saving = (await read($, saveUntil)) !== null
+      const stillAuto = await update($, isAuto, asIs)
+      const saving = (await update($, saveUntil, asIs)) !== null
       let applied: Pick | null = null
+      let isNew = true
       if (stillAuto && verdict) {
         // Within Min and the loosest Max: the pick keeps the judged level, and each request (and the band) holds it to the
         // Max of the model it runs on, so a request handed to a model with a higher Max still gets it. The slider tips
@@ -6138,12 +6144,14 @@ ${text}` : text
         const leaned = bounded(verdict.unsure ? verdict.effort : tipped(verdict.effort, verdict.sure, config.bias), config.floor, loosestCeiling())
         applied = { model: inUse, effort: capped(leaned, saving), why: judgedWhy(verdict, leaned, saving, modelId), by: verdict.by, ...(verdict.sure === undefined ? {} : { sure: verdict.sure }) }
       } else if (stillAuto) {
-        // No verdict: the effort in force stays.
-        const running = await read($, pick)
-        applied = running && staysAt(running, saving, midTurn)
+        // No verdict: the effort in force stays, or the one that waits for the turn to end. A level named for the message
+        // before was for that one: mid-turn too, as putInForce leaves the running turn its own.
+        const running = heldPick ?? (await update($, pick, asIs))
+        applied = running && staysAt(running, saving, false)
+        isNew = applied !== running
       }
-      if (applied && (verdict || applied !== (await read($, pick)))) await putInForce(applied)
-      // Under the effort the message runs at, where its requests are counted too (see turn.step).
+      if (applied && isNew) await putInForce(applied)
+      // Under the pick, as its requests are counted (see turn.step): count and cost stay in one row of the stats.
       await countPrompt($, inUse !== 'haiku' && applied && applied.by !== 'manual' ? applied.effort : undefined, verdict?.by, ms, judgeTokens)
     } finally {
       // A judge that failed or threw ends the glow here.
@@ -6315,11 +6323,8 @@ ${text}` : text
             label=" ⚙︎ "
             hover={{ scope: 'settings', backgroundColor: HOVER_BOX }}
             onPress={async () => {
-              if (await read($, settingsOpen)) {
-                await update($, settingsDraft, () => ({}))
-                await update($, settingsOpen, () => false)
-                $.ui.invalidate('ui.render')
-              } else await openPluginSettings($)
+              if (await read($, settingsOpen)) await closeSettings($)
+              else await openPluginSettings($)
             }}
           />
         )}
@@ -6499,14 +6504,7 @@ ${text}` : text
       const skillNames = await read($, installedSkills)
       // A plain button with its own handler: a dismiss-role button may be taken by the app before onPress runs.
       const checking = await read($, updateCheck)
-      const close = async () => {
-        await update($, settingsDraft, () => ({}))
-        judgeTestRun++
-        await update($, judgeTest, () => null)
-        await update($, settingsCard, () => null)
-        await update($, settingsOpen, () => false)
-        $.ui.invalidate('ui.render')
-      }
+      const close = () => closeSettings($)
       // The panel shows the draft over the saved settings; every control writes to the draft only.
       const draft = await read($, settingsDraft)
       const tested = await read($, judgeTest)
@@ -6519,11 +6517,7 @@ ${text}` : text
       }
       const set = (field: keyof SettingsDraft) => async (value: string) => {
         await update($, settingsDraft, d => ({ ...d, [field]: value }))
-        // What the Test said was about the judge and key picked then.
-        if (field === 'judge' || field === 'key') {
-          judgeTestRun++
-          await update($, judgeTest, () => null)
-        }
+        if (field === 'judge' || field === 'key') await endJudgeTest($)
         $.ui.invalidate('ui.render')
       }
       const shown = {
@@ -7074,13 +7068,11 @@ ${text}` : text
       )
     }
     // The setup guide, one step at a time: the judge (and only what that judge needs), the lean, the handoff, the
-    // footer, then a word on what else is there. The choices are saved together at Done or ✕ (see setupDraft).
+    // footer, then a word on what else is there. Each choice is saved, and in force, at its press.
     const step = await at.setupStep
     if (step) {
       const { Input, Select } = themedEls($.ui.resolve(e))
-      const draft = await read($, setupDraft)
-      const shown = setupShown(draft, config)
-      const pick = (field: keyof SettingsDraft, value: string) => update($, setupDraft, d => ({ ...d, [field]: value }))
+      const pick = (field: SettingField, value: string) => saveSettings($, { [field]: value })
       const go = (to: SetupStep | null) => () => goSetup($, to)
       const back = setupBack(step)
       const counter = setupCounter(step)
@@ -7088,7 +7080,7 @@ ${text}` : text
       const nav = (forward: unknown) => [
         ...(back ? [<Button key="setup-back" plain dimColor label="戻る" onPress={go(back)} />] : []),
         forward,
-        <Button key="setup-close" plain role="dismiss" label="✕" onPress={() => closeSetup($)} />,
+        <Button key="setup-close" plain role="dismiss" label="✕" onPress={go(null)} />,
       ]
       const nextButton = <Button key="setup-next" variant="primary" label="次へ" onPress={go(setupNext(step))} />
       // The title over one line of words on the left, the controls on the right. The controls are their own absolute
@@ -7137,12 +7129,12 @@ ${text}` : text
       if (step === 'jev')
         return band('typesafe.ai のキー:', 56, [
           <Box key="key-field" width={30} flexShrink={1}>
-            <Input key="setup-key" placeholder="TypeSafe のキー" value={draft.key ?? ''} submitLabel="保存"
-              onInput={(v: string) => pick('key', v)}
+            <Input key="setup-key" placeholder="TypeSafe のキー" value={await read($, setupKey)} submitLabel="保存"
+              onInput={(v: string) => update($, setupKey, () => v)}
               onSubmit={async (v: string) => {
                 if (!v.trim()) return
-                await update($, setupDraft, d => ({ ...d, key: undefined }))
-                if (!(await saveJevKey($, v))) return
+                if (!(await saveJevKey($, v, { judge: 'jev' }))) return
+                await update($, setupKey, () => '')
                 await goSetup($, 'lean')
               }} />
           </Box>,
@@ -7151,7 +7143,7 @@ ${text}` : text
       if (step === 'lean') {
         // Five stops, the marker on the one picked. The track is lit in purple from the middle out to the marker, so it
         // shows which way it leans, and the words name the stop and say what it does.
-        const lean = shown.bias
+        const lean = config.bias
         const track: unknown[] = []
         for (const n of [-2, -1, 0, 1, 2]) {
           if (n > -2) {
@@ -7182,10 +7174,10 @@ ${text}` : text
       if (step === 'handoff') {
         const skillNames = await read($, installedSkills)
         return band('詳細な引き継ぎは何で作りますか？', 48, [
-          <Select key="setup-skill" value={shown.handoffSkill || '-'}
+          <Select key="setup-skill" value={config.handoffSkill || '-'}
             options={[
               { value: '-', label: '標準（effortless）' },
-              ...[...new Set([...(shown.handoffSkill ? [shown.handoffSkill] : []), ...skillNames])].map(name => ({ value: name, label: `/${name}` })),
+              ...[...new Set([...(config.handoffSkill ? [config.handoffSkill] : []), ...skillNames])].map(name => ({ value: name, label: `/${name}` })),
             ]}
             onSelect={(v: string) => pick('handoffSkill', v === '-' ? '' : v)} />,
           ...nav(nextButton),
@@ -7193,7 +7185,7 @@ ${text}` : text
       }
       if (step === 'look') {
         // Match Claude Code is the default; the other two fix it. The choice shows at once.
-        const mode = shown.appearance
+        const mode = config.appearance
         return band('画面の明るさを選んでください', 64, [
           ...(['auto', 'dark', 'light'] as const).map(value => (
             <Button key={`setup-look-${value}`} plain label={`${mode === value ? '◉' : '○'} ${{ auto: 'Claude Code に合わせる', dark: 'ダーク', light: 'ライト' }[value]}`} onPress={() => pick('appearance', value)} />

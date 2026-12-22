@@ -7,7 +7,7 @@
     "judge": {
       "type": "string",
       "title": "判定",
-      "description": "Haiku（自分の Claude のログインで動き、キーは不要）が引き継ぎの時機を判定し、Jev が答えないときはエフォートも判定する。auto: TypeSafe のキーがあれば Jev も使う。haiku: Haiku だけ。jev: Jev も使い、キーを ~/.config/jev/.env からも読む。",
+      "description": "Haiku（自分の Claude のログインで動き、キーは不要）が引き継ぎの時機を判定し、Jev が答えないときはエフォートも判定する。auto: TypeSafe のキーがあれば Jev も使う。haiku: Haiku だけ。jev: Jev も使い、キーを ~/.config/jev/.env からも読む。設定の画面で保存した値があれば、そちらを優先する。",
       "default": "auto",
       "options": [
         "auto",
