@@ -135,15 +135,16 @@ git and saves `HANDOFF.md` (or runs your own skill). Then clear and carry on, cl
 A handoff asked for while Claude is still answering, or that would clear the chat while a subagent works in the
 background, waits for them before it is written. In a terminal it also waits for an open dialog, such as the `/resume`
 list. Press Handoff again (or run `/effortless handoff off`) to call it off. A Quick handoff that clears the chat is
-called off, with nothing cleared, if anything begins while it is written, and so is any handoff whose chat you leave
+called off, with nothing cleared, if anything begins while it is written (text typed meanwhile only holds it), and so is any handoff whose chat you leave
 (`/clear`, `/resume`) before it goes on. Once a handoff is written, the rest follows by itself, with nothing to press.
-One written as a turn (Full, or Quick when the fork writes nothing), or by auto handoff, shows its start on a band for 5
-seconds first, with ✕ to stop it. It waits while Claude, a subagent or a compaction is at work, a dialog, the app's survey
-or the settings panel is open, or the prompt box holds text (in the desktop app a draft cannot be seen). The band waits
-for its button instead (or `/effortless handoff go`) when the answer may not be the handoff (it asks you something at its
-end, or is very short; a skill that only says it saved a file is one), when a turn that wrote it was sent something else
-or left work in the background, and when you run a command or compact the chat while it is up. A turn begun meanwhile
-calls it off. A chat of greetings and answered
+One written as a turn (Full, or Quick when the fork writes nothing), or by auto handoff, is on a band for 5 seconds first,
+counting down, with ✕ to stop it. It waits, and says for what, while Claude or a compaction is at work, a dialog, the app's
+survey or the settings panel is open, the prompt box holds text (in the desktop app a draft cannot be seen) or, if it clears
+the chat, a subagent is at work. The band waits for its button instead (or `/effortless handoff go`) when the text may
+not be a handoff (a refusal, a question, a reply cut short: it lacks the end line effortless asks for, your own skill too, or is
+very short), when a turn that wrote it was sent
+something else or left work in the background, and when you run a command, compact or rewind the chat while it is up. A turn
+begun meanwhile calls it off. A chat of greetings and answered
 general questions only gets no Quick or auto handoff, and is not cleared. The bars, Compact and the handoff
 advice wait for subagents too.
 
@@ -156,9 +157,12 @@ at work, nothing typed in the prompt box and no bar open (a collapsed band holds
 handoff bar instead); then a Quick handoff is written (by Haiku if the cache has gone cold), the chat is cleared and the
 work carries on in the fresh one, without you. Text in the prompt box holds it (in the desktop app a draft cannot be
 seen). The chat before it can be opened again with `/resume`. It also waits while something Claude started
-runs in the background (a long test, a dev server) or a `/loop` is set, and after an answer you stopped or that failed,
-until the next one is done; a handoff you ask for does not. **Not now**, ⇥, a handoff written, nothing found to carry over and `/effortless handoff off` keep
-that chat quiet until its context grows 10 points; so do three that could not be written, and the fresh chat starts out
+runs in the background (a long test, a dev server) or a `/loop` is set, and after an answer you stopped, that was refused or that failed,
+until the next one is done; a handoff you ask for does not. A chat you only opened again is left alone until Claude answers in
+it, and so is one whose last answer asks you something. One already handed off is not handed off again until it has grown 10
+points more. After 3 in a row with no message from you it waits for one. It
+always clears and carries on, whatever you picked to follow a handoff. **Not now**, ⇥, a handoff written, nothing found to carry over and `/effortless handoff off` keep
+that chat quiet until its context grows 10 points or it is compacted; so do three that could not be written, and the fresh chat starts out
 quiet the same way. The automatic compaction still runs if the chat reaches it first.
 
 <p align="center"><img src="docs/readme/handoff.png" alt="The Handoff bar with Quick and Full" width="100%"></p>

@@ -546,6 +546,17 @@ export function endsOnQuestion(context: string): boolean {
   return proseAsks(lines.slice(0, last + 1).filter(line => !LIST_LINE.test(line.normalize('NFKC'))))
 }
 
+/** A sentence that asks for a reply with no question ("番号でお知らせください"), but one that only offers it ("何かあれば…"). */
+const WANTS_REPLY = /(?:知らせ|選び|答え|回答|返信|返事|指示|確認|判断|承認|許可)[^。]{0,20}(?:ください|下さい|お願い(?:いた)?します)|\blet me know (?!if\b)|\bplease (?:choose|pick|select|confirm|reply|answer|tell|specify|approve)\b/i
+const ONLY_OFFERS = /(?:場合|あれば|なら|ければ|[たまし]たら|際)|\bif\b/i
+/** Whether an answer leaves the person something to say before the work goes on: read for auto handoffs only, where taking
+ * one too many costs a wait. Not every way to ask is told. */
+export function awaitsPerson(answer: string): boolean {
+  if (endsOnQuestion(`\nassistant: ${answer}`)) return true
+  const last = answer.slice(-2000).replace(/\*\*|__|`/g, '').split('\n').filter(line => line.trim()).slice(-3)
+  return last.flatMap(sentencesOf).some(one => WANTS_REPLY.test(one) && !ONLY_OFFERS.test(one))
+}
+
 /** The person's own words: the <system-reminder> blocks the desktop app puts in front of the message taken out. */
 export function userText(text: string): string {
   // Only the blocks at the head: one the person pasted further on (a log, a prompt to review) is their words.
@@ -2002,6 +2013,20 @@ const HANDOFF_NONE =
   'messages or general questions that were answered, with no work done, nothing read or looked up (files, web pages, ' +
   'screens, command output), nothing changed, no decision, preference or limit stated, no request left undone, and nothing ' +
   'waiting or left open. If in doubt, write the handoff.'
+/** The line a written handoff ends on. It tells one from a refusal, a question or a reply cut short, none of which may take
+ * the chat's place with nobody looking; told by their words alone, a refusal went through as a handoff (seen 2026-12-22). */
+export const HANDOFF_END = 'END OF HANDOFF'
+const HANDOFF_ENDS = ` Once it is complete, end with a line that says only ${HANDOFF_END}, whatever is not done or waits for the user in it. Leave that line out only if this is not a handoff: you could not write one, or cannot write it before the user answers you.`
+/** Given to the person's own skill as its arguments. */
+export const HANDOFF_SKILL_NOTE = `Once the handoff is written and saved, end your reply with a line that says only ${HANDOFF_END}, whatever is not done or waits for the user in it. Leave that line out only if it could not be written, or cannot be before the user answers you.`
+/** A reply without its end line, and whether it had one. */
+export function takeHandoff(reply: string): { text: string; isWhole: boolean } {
+  const text = reply.replace(/(?:^|\n)[^\p{L}\p{N}\n]*END OF HANDOFF[^\p{L}\p{N}]*$/u, '').trim()
+  return { text, isWhole: text !== reply.trim() }
+}
+/** Whether a written handoff may take the chat's place with nobody looking: it has its end line, and is as long as one. A
+ * skill may only say where it saved its own, but not ask something. */
+const isSure = (text: string, isWhole: boolean, skill: string) => isWhole && (isHandoff(text) || (skill !== '' && !awaitsPerson(text)))
 export const HANDOFF_PROMPT = [
   'Write a handoff so this work can continue in a fresh chat that has no other context.',
   '',
@@ -2018,7 +2043,7 @@ export const HANDOFF_PROMPT = [
   'Give only the final state of anything that changed during the chat. Point to specs, plans and files instead of ' +
     'copying them. Leave out what is finished and no longer matters. Never include secrets, environment values or raw ' +
     'logs. Write in the language the user writes in. Short bullets, at most about 40 lines. Do not use tools. Reply ' +
-    'with the handoff only, no preamble or farewell.' + HANDOFF_NONE,
+    'with the handoff only, no preamble or farewell.' + HANDOFF_ENDS + HANDOFF_NONE,
 ].join('\n')
 
 /** The full handoff when no skill of the person's is picked: a turn that may check git and save the handoff, then
@@ -2055,14 +2080,13 @@ export function ownCommand(name: string | undefined, typed: string): boolean {
 }
 
 /** The first message of the fresh chat: the handoff, then what to do with it. `auto`: the context share at which the
- * handoff was written by itself, when nobody asked for it or read it, so what waited on the person waits. */
+ * handoff was written by itself. Nobody may have read it before it was sent, so what waited on the person waits. */
 export function handoffMessage(handoff: string, after: HandoffAfter, skill?: string, auto?: number): string {
   const ask =
     (after === 'confirm'
       ? 'これを読み、今の状況と次にする事を 2 行で書いてから、私の指示を待ってください。'
-      : '次の手順から続けてください。「needs user」と付いた手順は、要る物を書いて待ってください。') +
-    '日付の付いた事実と Git の状態は、使う前に実物で確かめ直してください。' +
-    (auto === undefined ? '' : '前の会話で人の承認や回答を待っていた事は、実行せずに待ってください。')
+      : '次の手順から続けてください。「needs user」と付いた手順は、要る物を書いて待ってください。前の会話で人の承認や回答を待っていて、まだ得ていない事は、実行せずに待ってください。') +
+    '日付の付いた事実と Git の状態は、使う前に実物で確かめ直してください。'
   if (auto !== undefined) return `前の会話のコンテキストが ${Math.round(auto)}% になり、離れている間に effortless が自動で書いた引き継ぎです。\n\n${handoff.trim()}\n\n${ask}`
   // A full handoff is the person's own skill: it saves the handoff (a file, memories), and its last words in the chat
   // are often only a note that it did. The new chat is told to read what the skill saved before anything else.
@@ -2087,8 +2111,8 @@ let handoffText: string | undefined
 let handoffFull = false
 // What follows this handoff once it is written (HandoffAfter).
 let handoffThen: HandoffAfter = 'continue'
-// What the handoff was last said to wait for (the answer, an open dialog, or subagents): each said once per wait.
-let handoffWaitSaid: '' | 'turn' | 'dialog' | 'agents' | 'unread' = ''
+// What the handoff was last said to wait for (the answer, a compaction, an open dialog, or subagents): each said once per wait.
+let handoffWaitSaid: '' | 'turn' | 'compact' | 'dialog' | 'agents' | 'unread' = ''
 // Which handoff this is: a start or a call-off moves it on. Whatever was begun for one handoff checks it after each
 // wait, and drops its result once it has moved on, so a call-off never waits on a step that does not return.
 let handoffGen = 0
@@ -2107,7 +2131,7 @@ let handoffChatLeft = false
 let handoffOtherCleared = false
 // The surface this session began on. Only a terminal's own session can swap its chat at once ($.session.load).
 let chatSurface: string | null | undefined
-// How long a clear in the terminal waits for an open dialog (the /resume list) to be closed.
+// How long a clear waits to begin: for an open dialog (the /resume list) to be closed in a terminal, for its turn elsewhere.
 const HANDOFF_CLEAR_WAIT_MS = 60_000
 // The person's skill that writes a Full handoff, as set when it was asked for: the fresh chat is told to read what
 // that skill saved, even if the setting changes while the handoff waits.
@@ -2123,6 +2147,18 @@ let handoffAuto: number | undefined
 // The moves when a written handoff came to the ready band, if it may go on by itself (goOnByItself); undefined when it
 // waits for the person's press. Anything begun since leaves it to the press.
 let handoffOwnMoves: number | undefined
+// Shown on the band, each as the start of a sentence: why it waits for the press, and what holds one that goes on by itself.
+let handoffAskWhy = ''
+let handoffHeldWhy = ''
+// Why the last handoff that was to clear a chat did not, for /effortless debug: the toast that said it may have gone unseen.
+let lastStay: { at: number; why: string } | undefined
+/** Leaves the written handoff to the person's press. */
+function askPress(why: string) {
+  handoffOwnMoves = undefined
+  handoffAskWhy = why
+}
+// Without its end line, or too short (isSure).
+const NOT_SURE = '引き継ぎの文か確かめられない'
 // Since when nothing has held it there: from then it stays up HANDOFF_GRACE_MS, so its ✕ can be pressed, by someone typing
 // too where the prompt box cannot be read. Undefined while something holds it, such as a panel over the band.
 let handoffReadyAt: number | undefined
@@ -2130,14 +2166,14 @@ let handoffReadyAt: number | undefined
 let handoffLookedAt: number | undefined
 // The handoff such a look runs for. Apart from handoffRunGen, so a read that never comes back does not hold up a press.
 let handoffLookGen: number | undefined
-// The handoff called off too late (while the last look ran): should that look put it back on the band, it goes.
+// The handoff called off while it goes on to its clear: looked at up to the clear itself, and again before the send.
 let handoffOffAsked: number | undefined
 // What was at work in the background when the handoff's own turn was sent. Work that turn began itself may be what it
 // waits for, so its answer may be a word on the way rather than the handoff.
 let handoffBackground: ReadonlySet<string> | undefined
 const HANDOFF_GRACE_MS = 5_000
-// The moves when the handoff's own turn was sent, and the first line of the prompt sent ('' for a skill, told by its name): they tell
-// whether the turn that answers is its own.
+// The moves when the handoff's own turn was sent, and the first line of the prompt sent ('' for a skill, told by its
+// name): they tell whether the turn that answers is its own.
 let handoffSentMoves = 0
 let handoffSentLine = ''
 let handoffTurnIsOwn = false
@@ -2173,7 +2209,8 @@ function resetHandoff() {
   if (handoffAuto !== undefined) noteAutoMiss(handoffChat, handoffAuto)
   handoffAuto = undefined
   handoffAutoWritten = undefined
-  handoffOwnMoves = undefined
+  askPress('')
+  handoffHeldWhy = ''
   handoffReadyAt = undefined
   handoffLookedAt = undefined
   handoffTurnIsOwn = false
@@ -2235,12 +2272,13 @@ async function lastHandoffChoice($: EngineInterface): Promise<HandoffChoice> {
   return { kind, after }
 }
 
-// From its last look on, the handoff goes on: nothing here calls off a queued /clear (only other work does, where it runs),
-// nor a copy made.
-const CLEARING_SAID = '引き継ぎを実行中のため、取り消せません。Claude の作業が終わり、ダイアログが閉じた時点で会話を消去します。待つ間に別の作業が始まったときと、コピーを選んだときは、消去しません。'
+const CLEARING_SAID = '引き継ぎを実行中です。'
+/** What a call-off says once the handoff goes on. A copy clears nothing. */
+const offSaid = () => (handoffThen === 'copy' ? CLEARING_SAID : `${CLEARING_SAID}会話の消去を始める前なら取り消します。始めた後は取り消せませんが、元の会話は /resume で開けます。`)
 
 /** Calls off a handoff not being cleared yet: waiting, being written, or written. A turn of its own still running
- * answers on, and its answer is not taken. `kept`: where what was written went (keptWhere). */
+ * answers on, and its answer is not taken. One going on to its clear is only marked: deliverHandoff ends it where it still
+ * can. `kept`: where what was written went (keptWhere). */
 async function callOffHandoff($: EngineInterface, why = '取り消しました', kept?: string): Promise<boolean> {
   if (handoffPhase === 'clearing') handoffOffAsked = handoffGen
   if (handoffPhase === 'idle' || handoffPhase === 'clearing') return false
@@ -2261,7 +2299,7 @@ async function nothingToHandOff($: EngineInterface, moves?: number) {
     await callOffHandoff($, '取り消しました: 作成中に別の作業が始まりました。会話は消去していません')
     return
   }
-  if (handoffAuto !== undefined) autoHold.set(handoffChat, { quietBelow: Math.max(autoHold.get(handoffChat)?.quietBelow ?? 0, handoffAuto + AUTO_REGROW), misses: 0 })
+  if (handoffAuto !== undefined) holdAuto(handoffChat, handoffAuto)
   handoffAuto = undefined
   await callOffHandoff($, 'やめました: この会話に引き継ぐ内容がありません。会話は消去していません')
 }
@@ -2271,7 +2309,7 @@ async function nothingToHandOff($: EngineInterface, moves?: number) {
 async function openHandoffBar($: EngineInterface) {
   if (handoffPhase === 'clearing') {
     handoffOffAsked = handoffGen
-    $.ui.toast(`effortless: ${CLEARING_SAID}`)
+    $.ui.toast(`effortless: ${offSaid()}`)
     return
   }
   // An auto handoff's band gives way to the bar; one already being written is called off, as Not now would.
@@ -2320,6 +2358,7 @@ async function closeHandoffBar($: EngineInterface) {
 
 /** Go in the handoff bar: keeps the choice for next time and starts the handoff. */
 async function goHandoff($: EngineInterface, choice: HandoffChoice) {
+  autoRuns = 0
   if (!(await keep($, 'handoffChoice', choice))) $.ui.toast('effortless: 引き継ぎの選択を保存できませんでした。次は前の選択のままです。')
   await closeHandoffBar($)
   if (handoffPhase !== 'idle') {
@@ -2368,7 +2407,7 @@ async function sendHandoffTurn($: EngineInterface, gen: number, text: string | u
   handoffBackground = backgroundWork
   handoffSentLine = text?.split('\n')[0] ?? ''
   handoffTurnIsOwn = false
-  if (text === undefined) await $.command.run({ command: handoffSkillUsed, args: '' })
+  if (text === undefined) await $.command.run({ command: handoffSkillUsed, args: HANDOFF_SKILL_NOTE })
   else {
     const sent = await $.prompt.submit({ text })
     if (gen === handoffGen && 'drop' in sent && sent.drop !== undefined) {
@@ -2405,7 +2444,8 @@ async function chatMoved($: EngineInterface, moves: number): Promise<string> {
 const FORK_REPLY_CHARS = 8_000
 /** Writes the handoff: quick by a fork with the built-in prompt (Haiku on a cold cache), full by the person's own skill
  * or the built-in full prompt as a turn. A fork's or Haiku's text goes on at once, unless anything began while it was
- * written: then the handoff is called off. A turn's answer goes on from the ready band. */
+ * written: then the handoff is called off. A turn's answer goes on from the ready band, and so does a text that may not be
+ * a handoff (isSure), once pressed for. */
 async function writeHandoff($: EngineInterface, gen: number) {
   handoffPhase = 'writing'
   const moves = handoffAuto !== undefined ? handoffAutoMoves : chatMoves
@@ -2472,6 +2512,10 @@ async function writeHandoff($: EngineInterface, gen: number) {
       else if (answered?.isAnswered) outcome = `応答が短すぎます: ${outcome}`
     }
     if (gen !== handoffGen) return
+    const { text: said, isWhole } = takeHandoff(text ?? '')
+    if (text !== undefined) text = said
+    // A copy clears nothing, so it is made of whatever was written.
+    const goesOn = handoffThen === 'copy' || isSure(said, isWhole, '')
     // A copy clears nothing: what began meanwhile cuts nothing off.
     const moved = handoffThen !== 'copy' ? await chatMoved($, moves) : ''
     if (moved) {
@@ -2501,19 +2545,30 @@ async function writeHandoff($: EngineInterface, gen: number) {
         return
       }
       const percent = handoffAuto
-      autoHold.set(handoffChat, { quietBelow: Math.max(autoHold.get(handoffChat)?.quietBelow ?? 0, percent + AUTO_REGROW), misses: 0 })
+      holdAuto(handoffChat, percent)
       handoffAuto = undefined
       handoffAutoWritten = percent
       handoffText = text
       handoffPhase = 'ready'
-      handoffOwnMoves = answersHandoff(text) ? moves : undefined
+      if (goesOn) handoffOwnMoves = moves
+      else askPress(NOT_SURE)
       await update($, handoffCard, () => null)
       $.ui.invalidate('ui.render')
       return
     }
     if (text !== undefined) {
       handoffText = text
-      await deliverHandoff($, gen, moves)
+      if (goesOn) {
+        // Held at the last look (someone typing by now, a subagent begun): it goes on from the band once nothing does.
+        handoffOwnMoves = moves
+        if (!(await deliverHandoff($, gen, moves, true))) return
+      } else {
+        // It may be a refusal or a question: the person looks at it first.
+        handoffPhase = 'ready'
+        askPress(NOT_SURE)
+      }
+      await update($, handoffCard, () => null)
+      $.ui.invalidate('ui.render')
       return
     }
     // An auto handoff never becomes a turn: it would run in the chat while the person is away.
@@ -2567,6 +2622,14 @@ async function handoffMustWait($: EngineInterface): Promise<boolean> {
     if (handoffWaitSaid !== 'turn') {
       handoffWaitSaid = 'turn'
       $.ui.toast(`effortless: 応答が終わってから引き継ぎます。${callOff}`)
+    }
+    return true
+  }
+  // What a compaction leaves is another chat: written before it, the handoff would be of the one it replaces.
+  if (compactsLive > 0 || (await read($, isCompacting))) {
+    if (handoffWaitSaid !== 'compact') {
+      handoffWaitSaid = 'compact'
+      $.ui.toast(`effortless: 圧縮が終わってから引き継ぎます。${callOff}`)
     }
     return true
   }
@@ -2692,6 +2755,16 @@ async function unaskedHold($: EngineInterface, isAfresh = true): Promise<string>
   return (await boxHolds($)) ? '入力欄に文字がある' : ''
 }
 
+/** What holds a handoff the person asked for once it goes on with no press, as the start of a sentence, or '': someone at
+ * the prompt box, or the band out of sight. Unlike for an auto one, a box that cannot be read and a band left collapsed
+ * hold nothing, nor do the bars the ready band hides, which nobody could close. */
+async function personHold($: EngineInterface): Promise<string> {
+  if (surveyUp) return 'アプリのアンケートを表示中の'
+  if (compactsLive > 0 || (await read($, isCompacting))) return '会話を圧縮中の'
+  if (await read($, settingsOpen)) return '設定の画面を表示中の'
+  return (await $.prompt.read().catch(() => undefined))?.text?.trim() ? '入力欄に文字がある' : ''
+}
+
 /** A written handoff on the ready band goes on with no press, once nothing holds it: looked at each second. Anything
  * begun since it was written (a command typed, too: the person is there) leaves it to the press. An auto handoff, which
  * nobody asked for, also waits while someone may be at the prompt box or a bar. */
@@ -2704,19 +2777,23 @@ async function goOnByItself($: EngineInterface) {
   try {
     const beganWork = !isAuto && [...(backgroundWork ?? [])].some(id => !handoffBackground?.has(id))
     if (chatMoves !== moves || beganWork || (isAuto && config.autoHandoff === 'off')) {
-      handoffOwnMoves = undefined
+      askPress(chatMoves !== moves ? '作成の後に別の操作があった' : beganWork ? '背景の処理が残っている' : '自動の引き継ぎがオフになった')
       $.ui.invalidate('ui.render')
       return
     }
-    // One the person asked for waits only for a text seen in the box, not for a box that cannot be read, and not for a
-    // band left collapsed. The kept settings are read again right before the clear only (deliverHandoff).
+    // The kept settings are read again right before the clear only (deliverHandoff).
     const began = await $.clock.now().catch(() => Date.now())
-    const isHeld =
-      turnRunsOrWaits() || surveyUp || compactsLive > 0 || (await dialogOpen($)) || (await read($, isCompacting)) || (await read($, settingsOpen)) ||
-      (handoffThen !== 'copy' && (await agentsHold($))) ||
-      (isAuto ? await unaskedHold($, false) : (await $.prompt.read().catch(() => undefined))?.text?.trim())
+    const held = turnRunsOrWaits()
+      ? 'Claude が応答中の'
+      : (await dialogOpen($))
+        ? 'ダイアログを表示中の'
+        : (handoffThen !== 'copy' && (await agentsHold($))) || (await (isAuto ? unaskedHold($, false) : personHold($)))
     if (gen !== handoffGen) return
-    if (isHeld) {
+    if (held !== handoffHeldWhy) {
+      handoffHeldWhy = held
+      $.ui.invalidate('ui.render')
+    }
+    if (held) {
       handoffReadyAt = undefined
       return
     }
@@ -2726,11 +2803,15 @@ async function goOnByItself($: EngineInterface) {
     if (now - began > AUTO_GAP_MS || (handoffLookedAt !== undefined && began - handoffLookedAt > AUTO_GAP_MS)) handoffReadyAt = undefined
     handoffLookedAt = now
     handoffReadyAt ??= now
-    if (now - handoffReadyAt < HANDOFF_GRACE_MS) return
+    if (now - handoffReadyAt < HANDOFF_GRACE_MS) {
+      // The band's seconds count down.
+      $.ui.invalidate('ui.render')
+      return
+    }
     // Another chat is open: an auto handoff is set aside there, any other is left to the press.
     const chat = await $.session.id().catch(() => '')
     if (gen === handoffGen && chat !== '' && chat !== handoffChat) {
-      handoffOwnMoves = undefined
+      askPress('別の会話が開いている')
       $.ui.invalidate('ui.render')
     }
     if (chat !== handoffChat) return
@@ -2738,7 +2819,7 @@ async function goOnByItself($: EngineInterface) {
     if (gen !== handoffGen || handoffRunGen === gen || handoffPhase !== 'ready' || handoffGoAsked === gen || handoffOwnMoves !== moves || chatMoves !== moves || turnRunsOrWaits()) return
     handoffRunGen = gen
     try {
-      await deliverHandoff($, gen, moves, isAuto)
+      await deliverHandoff($, gen, moves, true)
     } finally {
       if (handoffRunGen === gen) handoffRunGen = undefined
     }
@@ -2750,7 +2831,8 @@ async function goOnByItself($: EngineInterface) {
 
 // Auto handoff (setting autoHandoff): once a chat over the share set has sat idle for AUTO_IDLE_MS (no turn, no
 // subagent, nothing typed, no bar open), a band counts down AUTO_ASK_MS with a button to call it off; then a quick
-// handoff is written while the cache is warm, the chat is cleared and the handoff carries on in the fresh one. Long enough idle that the person has read the reply, short of the cache going cold.
+// handoff is written while the cache is warm, the chat is cleared and the handoff carries on in the fresh one. Long
+// enough idle that the person has read the reply, short of the cache going cold.
 const AUTO_IDLE_MS = 3 * 60_000
 const AUTO_ASK_MS = 10_000
 // Called off by the person, or missed AUTO_MISSES times: no more asks in that chat until its context grows this much.
@@ -2762,9 +2844,18 @@ let autoIdle: { since: number; chat: string; moves: number } | undefined
 // The ask on the band: the chat it was made in and the moves seen then, so a /clear, /resume or anything begun during
 // the countdown sends nothing on.
 let autoAsk: { chat: string; moves: number; until: number; percent: number } | undefined
-// The chat an auto handoff carried on in, till its share is first read (its first answer's): that share holds it as a written one does. A fresh
-// chat already past the setting (long instructions, many tools) would otherwise be handed off over and over, unattended.
+// The chat an auto handoff carried on in, till its share is first read (its first answer's): that share holds it as a
+// written one does. A fresh chat already past the setting (long instructions, many tools) would otherwise be handed off
+// over and over, unattended.
 let autoCarried = ''
+// Auto handoffs gone on with since the person last sent anything or pressed for a handoff: at AUTO_RUNS_MAX the next waits for them, so a chat that
+// fills up each time does not use up the plan with nobody there.
+let autoRuns = 0
+const AUTO_RUNS_MAX = 3
+/** Whether a message or command came from a person, rather than a plugin, a notification, a schedule or another session. */
+const isPerson = (origin: { kind: string } | undefined) => origin === undefined || ['composer', 'bridge', 'sdk'].includes(origin.kind)
+// Whether the last answer ended on a question: what comes next is the person's reply, which no fresh chat can give.
+let awaitsReply = false
 // Per chat (session id): the share below which no ask comes, and the auto handoffs that ended unwritten.
 const autoHold = new Map<string, { quietBelow: number; misses: number }>()
 // The second's check is still running: the next one waits for it.
@@ -2772,17 +2863,59 @@ let autoChecking = false
 // When the last check ran: a gap longer than AUTO_GAP_MS (a sleep, a paused app) starts the quiet and the band over.
 let autoLastCheck: number | undefined
 const AUTO_GAP_MS = 5_000
-// What the last answer left at work in the background (a shell, a workflow, a monitor) or set to wake the chat later (/loop):
-// the chat waits for it, idle as it looks. Told at an answer's end only (classic.Stop): undefined after a turn that ended
-// another way (interrupted, an error), which may have left some. Work stopped since with no turn after it still counts;
-// what was left before a reload of the mod does not.
-// Their ids.
-let backgroundWork: ReadonlySet<string> | undefined = new Set()
+// What the last answer left at work in the background (a shell, a workflow, a monitor) or set to wake the chat later
+// (/loop), by id: the chat waits for it, idle as it looks. Told at an answer's end only (classic.Stop). Undefined till one
+// is heard in this chat and this load, so a chat only opened again to be read is never handed off, and after a turn that
+// ended another way (interrupted, refused, an error), which may have left some. Work stopped since still counts till the next.
+let backgroundWork: ReadonlySet<string> | undefined
+// The chat it was told in: another one's is not known, though no end of this one was heard. '' where its id was not read.
+let backgroundChat = ''
 // Whether the app's survey covered the band's spot, or the person had it collapsed, when it was last drawn (each change of
 // either draws it again): the band cannot be seen, so an auto handoff waits, and any handoff does under the survey. With the
 // chat open on several surfaces at once the one drawn last counts: kept for each, one gone since would hold it for good.
 let surveyUp = false
 let bandCollapsed = false
+
+/** No auto handoff in this chat till its context is AUTO_REGROW over `percent`, or it is compacted. The share it is held
+ * below. */
+function holdAuto(chat: string, percent: number): number {
+  const quietBelow = Math.max(autoHold.get(chat)?.quietBelow ?? 0, percent + AUTO_REGROW)
+  autoHold.set(chat, { quietBelow, misses: 0 })
+  return quietBelow
+}
+
+// Chats handed off, by session id, kept for every chat and load: opened again and asked one thing, such a chat would
+// otherwise be handed off once more, and the steps its handoff named run twice.
+const HANDED_OFF = 'handedOff'
+const HANDED_OFF_MAX = 100
+type HandedOff = { below: number; at: number }
+/** Holds a chat just handed off as holdAuto does, for later loads too. `percent`: its share then, undefined where unread. */
+async function keepHandedOff($: EngineInterface, chat: string, percent: number | undefined) {
+  const below = holdAuto(chat, percent ?? 100)
+  const at = await $.clock.now().catch(() => Date.now())
+  await changeStored($, HANDED_OFF, held =>
+    Object.fromEntries([...Object.entries(asRecord(held)).filter(([id]) => id !== chat), [chat, { below, at } satisfies HandedOff]].slice(-HANDED_OFF_MAX)),
+  ).catch(() => undefined)
+}
+/** The share below which no auto handoff is asked for in this chat: held in this load, or handed off in an earlier one.
+ * Undefined where the store cannot be read. */
+async function heldBelow($: EngineInterface, chat: string): Promise<number | undefined> {
+  const held = autoHold.get(chat)
+  if (held) return held.quietBelow
+  try {
+    const kept = asRecord(asRecord(await $.store.get(HANDED_OFF))[chat]) as Partial<HandedOff>
+    return typeof kept.below === 'number' ? kept.below : 0
+  } catch {
+    return undefined
+  }
+}
+/** A compacted chat starts low again: what held it no longer tells anything. */
+async function dropHold($: EngineInterface, chat: string) {
+  if (!chat) return
+  autoHold.set(chat, { quietBelow: 0, misses: 0 })
+  const isKept = await $.store.get(HANDED_OFF).then(kept => chat in asRecord(kept), () => false)
+  if (isKept) await changeStored($, HANDED_OFF, held => Object.fromEntries(Object.entries(asRecord(held)).filter(([id]) => id !== chat))).catch(() => undefined)
+}
 
 /** An auto handoff that ended without being written (called off, or nothing written): the third in a chat holds asks
  * off till its context has grown from the share that auto handoff started at. */
@@ -2823,8 +2956,10 @@ async function autoHeld($: EngineInterface): Promise<string> {
   if (config.autoHandoff === 'off') return 'オフ'
   if (handoffPhase !== 'idle' || turnRunsOrWaits() || agentsLive > 0) return '作業中'
   if (agentsUnread) return 'サブエージェントの状況を確認できない'
-  if (backgroundWork === undefined) return '背景の処理が残っているか確認できない'
+  if (backgroundWork === undefined) return '普通に終わった応答がまだ無い'
   if (backgroundWork.size > 0) return `背景の処理か予約 ${backgroundWork.size} 件を待っている`
+  if (awaitsReply) return 'Claude の質問への返事を待っている'
+  if (autoRuns >= AUTO_RUNS_MAX) return `人の入力が無いまま、自動の引き継ぎを ${autoRuns} 回続けた`
   if ((await read($, handoffStage)) !== null) return '別の帯か画面を表示中'
   const bar = await barsOpen($)
   if (bar) return bar.replace(/の$/, '')
@@ -2859,10 +2994,7 @@ async function callOffAutoHandoff($: EngineInterface): Promise<boolean> {
   const begun = !ask && handoffAuto !== undefined && handoffPhase !== 'clearing' ? { chat: handoffChat, percent: handoffAuto } : undefined
   const held = ask ?? begun
   if (held) {
-    const hold = autoHold.get(held.chat) ?? { quietBelow: 0, misses: 0 }
-    hold.quietBelow = Math.max(hold.quietBelow, held.percent + AUTO_REGROW)
-    hold.misses = 0
-    autoHold.set(held.chat, hold)
+    holdAuto(held.chat, held.percent)
   }
   autoAsk = undefined
   autoIdle = undefined
@@ -2881,6 +3013,18 @@ async function callOffAutoHandoff($: EngineInterface): Promise<boolean> {
   return held !== undefined
 }
 
+/** Whether the last answer asked its question in the desktop app's own box under it (its wrap_up tool), not in its words. */
+async function asksWithButtons($: EngineInterface): Promise<boolean> {
+  const said = (await $.session.messages().catch(() => [])) ?? []
+  for (let i = said.length - 1; i >= 0; i--) {
+    const m = said[i] as { role: string; text: string; toolUses?: readonly { tool: string; input: unknown }[] }
+    for (const use of m.toolUses ?? []) if (/__wrap_up$/.test(use.tool)) return Boolean(asRecord(use.input).ask)
+    // The person's own message: what came before it is answered.
+    if (m.role === 'user' && userText(m.text)) return false
+  }
+  return false
+}
+
 /** Runs from the session's timer each second: counts the quiet, asks on the band, and begins the auto handoff once
  * the countdown ends with the chat as it was. */
 export async function checkAutoHandoff($: EngineInterface) {
@@ -2893,7 +3037,7 @@ export async function checkAutoHandoff($: EngineInterface) {
     if (autoCarried && (await $.session.id().catch(() => '')) === autoCarried) {
       const started = await autoShare($)
       if (started !== undefined) {
-        autoHold.set(autoCarried, { quietBelow: Math.max(autoHold.get(autoCarried)?.quietBelow ?? 0, started + AUTO_REGROW), misses: 0 })
+        holdAuto(autoCarried, started)
         autoCarried = ''
       }
     }
@@ -2908,6 +3052,7 @@ export async function checkAutoHandoff($: EngineInterface) {
       return
     }
     const chat = await $.session.id().catch(() => '')
+    if (backgroundChat && chat && chat !== backgroundChat) backgroundWork = undefined
     if (autoAsk) {
       // Another chat (/clear, /resume) or anything begun since the band was shown: it goes, and nothing follows.
       if (!chat || chat !== autoAsk.chat || chatMoves !== autoAsk.moves) {
@@ -2952,7 +3097,11 @@ export async function checkAutoHandoff($: EngineInterface) {
     // Another chat may have switched it off since.
     if (!(await syncSettings($)) || (config.autoHandoff as string) === 'off') return
     const percent = await autoShare($)
-    if (percent === undefined || percent < Number(config.autoHandoff) || percent < (autoHold.get(chat)?.quietBelow ?? 0)) return
+    if (percent === undefined || percent < Number(config.autoHandoff)) return
+    const below = await heldBelow($, chat)
+    if (below === undefined || percent < below) return
+    // Buttons to answer with, below the last answer, are in the chat to be cleared.
+    if (await asksWithButtons($)) awaitsReply = true
     if (chatMoves !== moves || (await autoHeld($)) || (await $.session.id().catch(() => '')) !== chat) return
     // The countdown runs from after the reads, so the band has its full time.
     const shownAt = await $.clock.now().catch(() => Date.now())
@@ -2975,6 +3124,7 @@ export async function checkAutoHandoff($: EngineInterface) {
 /** The ready band's button (or /effortless handoff go): the person has read the handoff's start. Marks it to go on;
  * the timer does the rest within the second. Says what came of the press. */
 function goReadyHandoff($: EngineInterface): string {
+  autoRuns = 0
   if (handoffPhase === 'clearing') return CLEARING_SAID
   if (handoffPhase !== 'ready') return '待機中の引き継ぎはありません。'
   if (turnRunsOrWaits()) return 'Claude が応答中です。応答が終わってからもう一度押してください。'
@@ -3026,21 +3176,26 @@ function keptWhere(kept: 'copied' | 'box' | 'lost'): string {
 }
 
 // The /clear a handoff asked for, from its asking till it is done: the moves then, and why it was turned down where it was
-// to run (session.load), if it was.
-let clearAsked: { moves: number; isUnasked: boolean; why?: string } | undefined
+// to run (session.load), if it was. `isOn`: let through there. `isLate`: given up before it ran.
+// `message`: what was to be sent after it.
+type ClearAsked = { chat: string; moves: number; by: PressedBy; message: string; why?: string; isOn?: true; isLate?: true }
+let clearAsked: ClearAsked | undefined
+/** Who has a handoff go on: a press, itself, or itself as an auto one. It tells what may hold it. */
+type PressedBy = 'press' | 'itself' | 'auto'
 /** Whether a swap of the conversation is the clear a handoff waits for: a clear names no chat and keeps no message. */
 const isClearAsked = (e: { id?: string; messages?: readonly unknown[] }) => clearAsked !== undefined && e.id === undefined && e.messages?.length === 0
 
 /** Why the handoff's clear may no longer go on: another chat is open (`left`), something began, a subagent is at work or,
- * for an auto one (`isUnasked`), what unaskedHold tells. */
-async function clearIsOver($: EngineInterface, moves: number, left: string, isUnasked: boolean): Promise<string | undefined> {
+ * for one not pressed for, what unaskedHold or personHold tells. */
+async function clearIsOver($: EngineInterface, moves: number, left: string, by: PressedBy): Promise<string | undefined> {
   // Read first, as it may take seconds: the chat is looked at last, or one opened meanwhile would be cleared.
-  const held = (await agentsHold($)) || (isUnasked ? await unaskedHold($, false) : '')
+  const held = (await agentsHold($)) || (by === 'auto' ? await unaskedHold($, false) : by === 'itself' ? await personHold($) : '')
   // Nothing was cleared, so whatever chat this is now is not the handoff's to go into.
   if (!(await sameChat($)) || handoffChatLeft) {
     handoffChatLeft = true
     return left
   }
+  if (handoffOffAsked === handoffGen) return '取り消しの指示がありました'
   if (chatMoves !== moves || turnRunsOrWaits()) return '先に別の作業が始まりました'
   return held ? `${held}ため` : undefined
 }
@@ -3054,17 +3209,35 @@ async function clearIsOver($: EngineInterface, moves: number, left: string, isUn
  * may not hear), and another mod's hook can answer it without running it.
  * `startedAt`: read before the last look, as nothing may be waited for between that and the clear.
  * `isRefused`: nothing was cleared. */
-async function clearForHandoff($: EngineInterface, moves: number, isUnasked: boolean, startedAt: number): Promise<{ why?: string; isRefused?: true }> {
+async function clearForHandoff($: EngineInterface, moves: number, by: PressedBy, message: string, startedAt: number): Promise<{ why?: string; isRefused?: true }> {
   const asCommand = async (): Promise<{ why?: string; isRefused?: true }> => {
-    const asked: { moves: number; isUnasked: boolean; why?: string } = { moves, isUnasked }
+    // One given up may still run: with a second queued, neither could be told from the other.
+    if (clearAsked?.isLate) return { why: '前に取りやめた /clear が、まだ実行の順番を待っています', isRefused: true }
+    const asked: ClearAsked = { chat: handoffChat, moves, by, message }
     clearAsked = asked
-    try {
-      await $.command.run({ command: 'clear', args: '' })
-      return asked.why === undefined ? {} : { why: asked.why, isRefused: true }
-    } catch (error) {
-      return { why: error instanceof Error ? error.message : String(error) }
-    } finally {
-      clearAsked = undefined
+    const run = async (): Promise<{ why?: string; isRefused?: true }> => {
+      try {
+        await $.command.run({ command: 'clear', args: '' })
+        return asked.why === undefined ? {} : { why: asked.why, isRefused: true }
+      } catch (error) {
+        return { why: error instanceof Error ? error.message : String(error) }
+      } finally {
+        if (clearAsked === asked) clearAsked = undefined
+      }
+    }
+    let isDone = false
+    const ran = run().finally(() => (isDone = true))
+    // Queued behind an answer begun meanwhile, it waits for as long as that runs. Given up then, or called off, it is
+    // turned down where it runs (session.load); where that is not heard, its end of the chat is (session.end).
+    for (let waited = 0; ; waited += 1000) {
+      const isLeft = handoffOffAsked === handoffGen
+      if (waited >= HANDOFF_CLEAR_WAIT_MS || isLeft) {
+        asked.isLate = true
+        asked.why ??= isLeft ? '取り消しの指示がありました' : `${HANDOFF_CLEAR_WAIT_MS / 1000} 秒待っても消去が始まりませんでした`
+        return { why: asked.why, isRefused: true }
+      }
+      const isTimed = await Promise.race([ran.then(() => true), $.clock.sleep(1000).then(() => true, () => false)])
+      if (isDone || asked.isOn || handoffClearHeard || !isTimed) return ran
     }
   }
   const isRemote = async () => {
@@ -3076,7 +3249,7 @@ async function clearForHandoff($: EngineInterface, moves: number, isUnasked: boo
   }
   if (chatSurface !== 'terminal') return asCommand()
   const isOver = async (left: string): Promise<{ why: string; isRefused: true } | undefined> => {
-    const why = await clearIsOver($, moves, left, isUnasked)
+    const why = await clearIsOver($, moves, left, by)
     return why === undefined ? undefined : { why, isRefused: true }
   }
   // Refusals in a row with no dialog open.
@@ -3113,11 +3286,14 @@ async function clearForHandoff($: EngineInterface, moves: number, isUnasked: boo
 
 /** Clears the chat and puts the written handoff into it, or copies it. Called off, rather than clearing, if anything
  * began since `moves` was read or this is no longer the chat it was asked in. Should the prompt after the clear fail,
- * the handoff goes in the prompt box (or the clipboard). `isUnasked`: an auto handoff going on with no press: as long as
- * the chat stays it is not copied, since the clipboard may hold the person's own.
+ * the handoff goes in the prompt box (or the clipboard). `isByItself`: it goes on with no press. An auto one then is not
+ * copied as long as the chat stays, since the clipboard may hold the person's own: it goes back on the band, for the press.
  * One that may go on by itself and is only held (a subagent, a bar) at the last look goes back on the band instead: what
  * held it is returned, as the start of a sentence. */
-async function deliverHandoff($: EngineInterface, gen: number, moves: number, isUnasked = false): Promise<string | void> {
+async function deliverHandoff($: EngineInterface, gen: number, moves: number, isByItself = false): Promise<string | void> {
+  const by: PressedBy = !isByItself ? 'press' : handoffAutoWritten !== undefined ? 'auto' : 'itself'
+  const isUnasked = by === 'auto'
+  const turnsAtFirst = turnsBegun
   const text = handoffText ?? ''
   const skill = handoffFull ? handoffSkillUsed || undefined : undefined
   handoffPhase = 'clearing'
@@ -3129,6 +3305,32 @@ async function deliverHandoff($: EngineInterface, gen: number, moves: number, is
   let isUnsure = false
   const message = handoffMessage(text, handoffThen === 'copy' ? 'continue' : handoffThen, skill, handoffAutoWritten)
   const keepBeforeClear = async () => (isUnasked ? '自動の引き継ぎを取りやめました' : keptWhere(await copyHandoff($, message)))
+  /** Back on the band, for the press if `why`. False when it was called off meanwhile. */
+  const backToBand = async (why = ''): Promise<boolean> => {
+    handoffPhase = 'ready'
+    handoffReadyAt = undefined
+    if (why) askPress(why)
+    await update($, handoffStage, () => 'writing').catch(() => undefined)
+    if (gen === handoffGen) return true
+    // The call-off cleared the stage before this wrote it: taken back.
+    if ((handoffPhase as string) === 'idle') await update($, handoffStage, () => null).catch(() => undefined)
+    return false
+  }
+  /** Nothing was cleared: the chat stays, and where the handoff goes. */
+  const stays = async (why: string, bandWhy: string) => {
+    lastStay = { at: Date.now(), why }
+    if (handoffOffAsked === gen) {
+      handoffPhase = 'ready'
+      await callOffHandoff($, '取り消しました。会話は消去していません')
+      return
+    }
+    // Still of the chat as it is, so not thrown away: the person finds it on the band.
+    if (isUnasked && !handoffChatLeft && turnsBegun === turnsAtFirst && !turnRunsOrWaits() && (await sameChat($))) {
+      if (await backToBand(bandWhy)) $.ui.toast(`effortless: 自動の引き継ぎを帯に戻しました（${why}）`, WHERE_TOAST)
+      return
+    }
+    $.ui.toast(`effortless: ${await keepBeforeClear()}（${why}）`, WHERE_TOAST)
+  }
   try {
     if (handoffThen === 'copy') {
       // The chat stays: the handoff goes to the clipboard, ready to paste into another chat. Should the clipboard
@@ -3140,43 +3342,36 @@ async function deliverHandoff($: EngineInterface, gen: number, moves: number, is
       return
     }
     await update($, handoffStage, () => 'clearing')
+    // Read while the chat is there, for keepHandedOff.
+    const share = handoffAutoWritten ?? (await autoShare($))
     const startedAt = await $.clock.now().catch(() => Date.now())
     // The last look before the clear: the same handoff, the same chat, and nothing begun meanwhile.
-    const held = (await agentsHold($)) || (isUnasked ? await unaskedHold($) : '')
+    const held = (await agentsHold($)) || (by === 'auto' ? await unaskedHold($) : by === 'itself' ? await personHold($) : '')
     const here = (await sameChat($)) && !handoffClearHeard && !handoffChatLeft
+    const isOff = handoffOffAsked === gen
     const began = chatMoves !== moves || turnRunsOrWaits()
     // Nothing but a hold that passes: back on the band, looked at again next second, rather than thrown away.
-    if (gen === handoffGen && here && !began && held && handoffOwnMoves !== undefined) {
-      handoffPhase = 'ready'
-      handoffReadyAt = undefined
-      // Its ✕ was pressed during the look.
-      if (handoffOffAsked === gen) {
-        await callOffHandoff($)
-        return
-      }
-      await update($, handoffStage, () => 'writing').catch(() => undefined)
-      // Called off while that was written: taken back.
-      if (gen === handoffGen) return held
-      if ((handoffPhase as string) === 'idle') await update($, handoffStage, () => null).catch(() => undefined)
+    if (gen === handoffGen && here && !began && !isOff && held && handoffOwnMoves !== undefined) {
+      if (await backToBand()) return held
       return
     }
-    if (gen !== handoffGen || !here || began || held) {
+    if (gen !== handoffGen || !here || began || isOff || held) {
       if (gen === handoffGen) {
-        // Written already: kept on the clipboard rather than thrown away.
-        const kept = await keepBeforeClear()
-        $.ui.toast(`effortless: ${kept}（${!here ? '引き継ぎを作成した会話ではない' : began ? '直前に別の作業が始まった' : held}ため、会話は消去していません）`, WHERE_TOAST)
+        const why = !here ? '引き継ぎを作成した会話ではない' : began ? '直前に別の操作があった' : held
+        await stays(`${why}ため、会話は消去していません`, why.replace(/の$/, ''))
       }
       await update($, handoffCard, () => null)
       return
     }
     const turnsSeen = turnsBegun
     const endsSeen = turnsEnded
-    const { why: ran, isRefused } = await clearForHandoff($, moves, isUnasked, startedAt)
+    const { why: ran, isRefused } = await clearForHandoff($, moves, by, message, startedAt)
     // Cleared when the old chat's end by a clear was heard, which comes before the clear returns (seen on 2.1.354).
     const nowIn = await $.session.id().catch(() => '')
     const notSent = async (why: string, isStaying = false) => {
       await update($, handoffCard, () => null).catch(() => undefined)
-      $.ui.toast(`effortless: ${isStaying ? await keepBeforeClear() : keptWhere(await copyHandoff($, message))}（${toastWhy(why)}）`, WHERE_TOAST)
+      if (isStaying) return stays(toastWhy(why), '会話を消去できなかった')
+      $.ui.toast(`effortless: ${keptWhere(await copyHandoff($, message))}（${toastWhy(why)}）`, WHERE_TOAST)
     }
     // The person opened another chat before the clear (or right after it): nothing is sent into that one.
     const left = () =>
@@ -3188,6 +3383,7 @@ async function deliverHandoff($: EngineInterface, gen: number, moves: number, is
     if (!handoffClearHeard && nowIn === handoffChat) return await notSent(`会話を消去できませんでした: ${toastWhy(ran ?? '/clear の後も同じ会話のままです')}`, true)
     // It may be cleared: from here on the handoff is kept where it can be.
     cleared = true
+    if (nowIn !== handoffChat) void keepHandedOff($, handoffChat, share)
     // Another id (or none read) with no end heard: this may be a chat the person opened, so it is not sent into.
     isUnsure = !handoffClearHeard
     if (ran !== undefined) throw new Error(ran)
@@ -3210,11 +3406,17 @@ async function deliverHandoff($: EngineInterface, gen: number, moves: number, is
     if (nowIn !== '' && (await $.session.id().catch(() => nowIn)) !== nowIn) return await notSent('会話の消去の後に別の会話が開かれました')
     if (chatMoves !== moves) {
       await update($, handoffCard, () => null).catch(() => undefined)
-      await keepHandoff($, message, '会話の消去の後に別のメッセージが送られました')
+      await keepHandoff($, message, '会話の消去の後に別のメッセージかコマンドがありました')
+      return
+    }
+    if (handoffOffAsked === gen) {
+      await update($, handoffCard, () => null).catch(() => undefined)
+      await keepHandoff($, message, '取り消しの指示があったため、送っていません')
       return
     }
     // The fresh chat starts at its own share: no auto handoff there till it has grown from what is read first.
     if (handoffAutoWritten !== undefined) autoCarried = nowIn
+    if (isUnasked) autoRuns++
     const entered = await $.prompt.submit({ text: message }).catch((error: unknown) => ({ drop: error instanceof Error ? error.message : String(error) }))
     if ('drop' in entered && entered.drop !== undefined) {
       // The chat is cleared already: the handoff must not be lost.
@@ -3227,7 +3429,7 @@ async function deliverHandoff($: EngineInterface, gen: number, moves: number, is
     // Past the clear (or its attempt) the chat may be gone: the handoff is kept where it can be.
     if (cleared) await keepHandoff($, message, said, isUnsure)
     // Before it, the chat stays: copied, as wherever nothing was cleared.
-    else $.ui.toast(`effortless: ${await keepBeforeClear()}（${toastWhy(said)}）`, WHERE_TOAST)
+    else await stays(toastWhy(said), '会話を消去できなかった')
   } finally {
     if (gen === handoffGen && handoffPhase === 'clearing') {
       resetHandoff()
@@ -5783,22 +5985,11 @@ const HANDOFF_MAX_TOKENS = 16_000
 const mayBeCut = (usage: { output_tokens: number }, cap: number) => usage.output_tokens >= cap
 /** Whether a reply is long enough to be a handoff: a word of failure ("I can't do that") must not take a chat's place. */
 const isHandoff = (text: string) => text.trim().length > 100
-/** A line that asks the person for a reply with no question: read for a handoff only, where taking one too many costs a
- * press. Not every way to ask is told. */
-const WANTS_REPLY = /(?:知らせ|選び|答え|回答|返信|返事|ご指示|ご確認|承認|許可)[^。]*(?:ください|下さい|お願い(?:いた)?します)|\b(?:let me know|please (?:choose|pick|select|confirm|reply|answer|tell|specify|approve))\b/i
-/** Whether a turn's answer may take the chat's place with no look from the person. A handoff says several things, each on
- * its own line: a skill's note that it saved one, or why it could not, takes fewer. Nor one that ends on a question, its
- * options after it or not; a question among a handoff's own points is no such end. */
-export function answersHandoff(text: string): boolean {
-  const lines = text.replace(/\*\*|__|`/g, '').split('\n').map(line => line.trim()).filter(Boolean)
-  if (!isHandoff(text) || lines.length < 5) return false
-  const prose = lines.filter(line => !LIST_LINE.test(line.normalize('NFKC')))
-  return !asks(lines.at(-1) ?? '') && !proseAsks(prose) && !prose.slice(-3).some(line => WANTS_REPLY.test(line) || sentencesOf(line).some(asks))
-}
 /** Whether a reply opens with the NONE that HANDOFF_PROMPT asks for where there is nothing to hand off, in marks or with
- * an explanation after it too, or a short reply that ends on it. Asked before isHandoff: an explanation may be long. */
+ * an explanation after it too (not a sentence it begins: "NONE of the tests ran"), or a short reply that ends on it. Asked
+ * before isHandoff: an explanation may be long. */
 export const saidNone = (text: string) =>
-  /^[^\p{L}\p{N}]*NONE(?![A-Za-z0-9_])/u.test(text) || /^[^\p{L}\p{N}]*none[*_`]*\s*(?:[.。!\n:：,、(（—–-]|$)/iu.test(text) || (!isHandoff(text) && /(?:^|[\n.。])[^\p{L}\p{N}]*none[^\p{L}\p{N}]*$/iu.test(text))
+  /^[^\p{L}\p{N}]*NONE(?![A-Za-z0-9_]|\s+[a-z])/u.test(text) || /^[^\p{L}\p{N}]*none[*_`]*\s*(?:[.。!\n:：,、(（—–-]|$)/iu.test(text) || (!isHandoff(text) && /(?:^|[\n.。])[^\p{L}\p{N}]*none[^\p{L}\p{N}]*$/iu.test(text))
 
 /** Haiku's summary of the transcript, or why there is none. */
 async function haikuCompaction($: EngineInterface, messages: Parameters<typeof compactTranscript>[0], instructions?: string): Promise<{ text: string } | { fail: string }> {
@@ -5854,6 +6045,9 @@ export const register: Register = (on, options) => {
   // A load starts its logs over: the chat is not known until a session start or the id is asked for.
   loadedSession = '-'
   sessionAsk = undefined
+  backgroundWork = undefined
+  awaitsReply = false
+  autoRuns = 0
   renderLog.length = 0
   renderLogDropped = 0
   renderLogSaved = 0
@@ -5872,8 +6066,23 @@ export const register: Register = (on, options) => {
   // cleared with it. Any other swap goes on untouched.
   on('session.load', async ($, e, next) => {
     const asked = clearAsked
-    if (!asked || !isClearAsked(e)) return next(e)
-    asked.why = await clearIsOver($, asked.moves, '別の会話が開かれました', asked.isUnasked)
+    if (!asked || !isClearAsked(e)) {
+      // A rewind keeps the chat's id, and no end of the chat is told: the handoff was written of what is gone after it.
+      // What its last answer left or asked is not known either.
+      if (e.id !== undefined || e.messages?.length) {
+        chatMoves++
+        backgroundWork = undefined
+      }
+      return next(e)
+    }
+    const why = asked.isLate ? undefined : await clearIsOver($, asked.moves, '別の会話が開かれました', asked.by)
+    // Given up already: this once only, so a /clear the person types later runs.
+    if (asked.isLate) {
+      if (clearAsked === asked) clearAsked = undefined
+      return { skip: `引き継ぎの消去を取りやめました（${asked.why}）` }
+    }
+    asked.why = why
+    if (why === undefined) asked.isOn = true
     // Which clear it was is not said here, so the person's own /clear typed meanwhile is turned down too: a command typed
     // counts as begun. Nothing is lost, and typed again it clears.
     return asked.why === undefined ? next(e) : { skip: `引き継ぎの消去を取りやめました（${asked.why}）` }
@@ -5911,11 +6120,16 @@ export const register: Register = (on, options) => {
         cacheFromResponse = false
         cacheGen++
       }
+      // The chat's share starts low again: what held auto handoffs off till it had grown no longer tells anything.
+      const compacted = async () => {
+        compactsHeard++
+        await dropHold($, await $.session.id().catch(() => ''))
+      }
       // A subagent's own compaction, the session's model by choice: Claude Code's own. Awaited wherever it is returned,
       // or it would no longer count as running.
       const passOn = async () => {
         const result = await next(e)
-        if (isMainNow && result.skip === undefined) compactsHeard++
+        if (isMainNow && result.skip === undefined) await compacted()
         return result
       }
       if (e.agentId !== undefined || config.compactWith !== 'haiku') return await passOn()
@@ -5929,7 +6143,7 @@ export const register: Register = (on, options) => {
         return await passOn()
       }
       lastHaikuCompact = Date.now()
-      compactsHeard++
+      await compacted()
       return {
         messages: [
           {
@@ -6024,7 +6238,12 @@ export const register: Register = (on, options) => {
   // The chat a handoff was asked in is left (/clear, /resume): the module and the handoff's state go on in the next
   // chat, where nothing must be written or cleared for it. The handoff's own /clear is past this ('clearing').
   on('session.end', async ($, e, next) => {
+    // A /clear given up that ran all the same, where session.load is not heard: its handoff must not be lost with the chat.
+    const late = clearAsked?.isLate && e.reason === 'clear' && e.sessionId === clearAsked.chat ? clearAsked : undefined
+    if (late) clearAsked = undefined
     if (e.reason !== 'unload') {
+      // The next chat's own answers tell of its work.
+      backgroundWork = undefined
       if (e.reason === 'clear' && e.sessionId === handoffChat) handoffClearHeard = true
       else {
         handoffChatLeft = true
@@ -6033,10 +6252,17 @@ export const register: Register = (on, options) => {
     }
     if (e.reason !== 'unload' && e.sessionId === handoffChat && handoffPhase !== 'idle' && handoffPhase !== 'clearing')
       await callOffHandoff($, `取り消しました: 会話を離れたため、${handoffPhase === 'ready' ? '' : '何も書かず、'}消去もしていません`).catch(() => undefined)
+    if (late) {
+      const ended = await next(e)
+      void keepHandoff($, late.message, '取りやめた /clear が後から実行され、会話が消去されました').catch(() => undefined)
+      return ended
+    }
     return next(e)
   })
 
   on('classic.Stop', ($, e, next) => {
+    backgroundChat = ''
+    void $.session.id().then(id => { backgroundChat = id }, () => undefined)
     backgroundWork = new Set([...(e.background_tasks ?? []).map(t => `task ${t.id}`), ...(e.session_crons ?? []).map(c => `cron ${c.id}`)])
     return next(e)
   })
@@ -6104,6 +6330,7 @@ export const register: Register = (on, options) => {
       openTurns.delete(e.turnId)
       turnsEnded++
       if (e.reason !== 'answer') backgroundWork = undefined
+      awaitsReply = e.reason === 'answer' && awaitsPerson(e.answer)
       // A turn whose start went unheard (a reload mid-turn) moves the chat on as well when it ends.
       chatMoves++
     }
@@ -6113,7 +6340,9 @@ export const register: Register = (on, options) => {
     const answered = handoffTurn && e.reason === 'answer' && e.answer.trim() ? e.answer : undefined
     // The quick prompt's NONE is no handoff. A full one's answer is its own: neither prompt nor skill told of the word.
     const nothing = answered !== undefined && !handoffFull && saidNone(answered)
-    const handoffAnswer = nothing ? undefined : answered
+    const { text: said, isWhole } = takeHandoff(nothing ? '' : (answered ?? ''))
+    // A skill may say nothing but the end line, its handoff being in the file it saved.
+    const handoffAnswer = said || (isWhole && handoffSkillUsed ? '引き継ぎを保存しました。' : undefined)
     const movesAtEnd = chatMoves
     // Written: the ready band shows its start, and it goes on by itself when it is surely the handoff's own answer.
     if (handoffAnswer !== undefined) {
@@ -6145,7 +6374,10 @@ export const register: Register = (on, options) => {
         }
       }
       // Only now that the hooks beneath are done with the turn.
-      if (handoffAnswer !== undefined && isAlone && turnGen === handoffGen && handoffPhase === 'ready' && answersHandoff(handoffAnswer)) handoffOwnMoves = movesAtEnd
+      if (handoffAnswer !== undefined && turnGen === handoffGen && handoffPhase === 'ready') {
+        if (isAlone && (handoffThen === 'copy' || isSure(handoffAnswer, isWhole, handoffSkillUsed))) handoffOwnMoves = movesAtEnd
+        else askPress(isAlone ? NOT_SURE : '作成中に別のメッセージかコマンドがあった')
+      }
     }
     // A lower effort for a message typed during the turn takes over now, if Auto is still on; save mode may have begun since.
     if (!e.agentId && heldPick) {
@@ -6176,10 +6408,14 @@ export const register: Register = (on, options) => {
     const isTyped = !(e.origin?.kind === 'plugin' && e.origin.name === $.plugin.name)
     // A command that runs as a fork is heard here only, and a handoff being written may not hold what comes of it.
     // effortless's own change nothing in the chat.
-    if (isTyped && !isOwn) chatMoves++
+    // effortless's own typed as the chat is about to be cleared counts all the same: the person is there.
+    if (isTyped && (!isOwn || (handoffPhase === 'clearing' && !arg.startsWith('handoff')))) chatMoves++
+    // Told by debug, so not changed by it: the count, and why the band waits (below).
+    if (isTyped && isPerson(e.origin) && !(isOwn && arg === 'debug')) autoRuns = 0
+    const bandWhy = (handoffOwnMoves === undefined ? handoffAskWhy : handoffHeldWhy).replace(/の$/, '')
     // The person is there, reading what it says: a written handoff is left to their press.
     if (handoffPhase === 'ready' && handoffOwnMoves !== undefined && isTyped && !(isOwn && (arg === 'handoff go' || arg === 'handoff off'))) {
-      handoffOwnMoves = undefined
+      askPress('コマンドが実行された')
       $.ui.invalidate('ui.render')
     }
     if (!isOwn) return next(e)
@@ -6234,7 +6470,7 @@ export const register: Register = (on, options) => {
     if (arg === 'handoff off') {
       if (handoffPhase === 'clearing') {
         handoffOffAsked = handoffGen
-        return { text: CLEARING_SAID }
+        return { text: offSaid() }
       }
       // An auto handoff asked or being written is held off in this chat, as Not now does.
       if (autoAsk || handoffAuto !== undefined) {
@@ -6247,9 +6483,8 @@ export const register: Register = (on, options) => {
         const chat = await $.session.id().catch(() => '')
         const percent = await autoShare($)
         if (chat && percent !== undefined) {
-          const quietBelow = Math.max(autoHold.get(chat)?.quietBelow ?? 0, percent + AUTO_REGROW)
-          autoHold.set(chat, { quietBelow, misses: 0 })
-          return { text: `待機中の引き継ぎはありません。この会話では、コンテキストが ${Math.min(100, quietBelow)}% になるまで自動の引き継ぎを行いません。` }
+          const quietBelow = holdAuto(chat, percent)
+          return { text: `待機中の引き継ぎはありません。この会話では、${quietBelow > 100 ? '次に圧縮する' : `コンテキストが ${quietBelow}% になる`}まで自動の引き継ぎを行いません。` }
         }
       }
       return { text: '取り消す引き継ぎはありません。' }
@@ -6285,7 +6520,8 @@ export const register: Register = (on, options) => {
           `アプリから届いた値: ${lastRenderProps || 'なし'}`,
           `設定の画面: ${await read($, settingsOpen)}`,
           `初期設定の段階: ${await read($, setupStep)}`,
-          `引き継ぎ: ${await read($, handoffStage)}`,
+          `引き継ぎ: ${await read($, handoffStage)}、${handoffPhase}${handoffPhase === 'ready' ? `、待っている理由 ${bandWhy || 'なし'}` : ''}`,
+          `最後に消去しなかった理由: ${lastStay ? `${lastStay.why}、${ago(lastStay.at)}` : 'なし'}`,
           `最後の引き継ぎの作成: ${lastFork ? `${lastFork.outcome}、${ago(lastFork.at)}` : 'なし'}`,
           `表示しない項目: ${config.hide.join(',') || 'なし'}`,
           lastRequest
@@ -6293,7 +6529,7 @@ export const register: Register = (on, options) => {
             : '最後のリクエスト: なし',
           `圧縮のモデル: ${config.compactWith}${lastHaikuCompact ? `、Haiku での最後の圧縮 ${ago(lastHaikuCompact)}` : ''}`,
           // Why an auto handoff would not be written now, and the share this chat is held below.
-          `自動の引き継ぎ: ${config.autoHandoff}、止めている理由 ${(await autoHeld($)) || 'なし'}、この会話で行わない範囲 ${autoHold.get(await $.session.id().catch(() => ''))?.quietBelow ?? 0}% 未満`,
+          `自動の引き継ぎ: ${config.autoHandoff}、止めている理由 ${(await autoHeld($)) || 'なし'}、この会話で行わない範囲 ${(await heldBelow($, await $.session.id().catch(() => ''))) ?? '確認できず、100'}% 未満`,
         ].join(' | ') +
           // On its own line, easy to find: the model and effort the last request actually ran on.
           `
@@ -6343,6 +6579,7 @@ ${out}.md と .json に保存しました` }
     // A message from elsewhere (the person, a notification): a handoff written meanwhile is called off.
     // The handoff's own skill is heard here too (seen on 2.1.355; its own prompt and /clear are not).
     if (!(e.origin?.kind === 'plugin' && e.origin.name === $.plugin.name)) chatMoves++
+    if (isPerson(e.origin)) autoRuns = 0
     chatBegun = true
     // Waited for till its turn begins (see sentAt), from now: the judge below may take seconds before it is passed on.
     endSentWait()
@@ -6371,7 +6608,7 @@ ${out}.md と .json に保存しました` }
     // The desktop app puts <system-reminder> blocks in front of what the person typed: every check below reads their words
     // only. next(e) still sends the whole message, reminders and all.
     const text = userText(e.text)
-    const byPerson = e.origin.kind === 'composer' || e.origin.kind === 'bridge' || e.origin.kind === 'sdk'
+    const byPerson = isPerson(e.origin)
     // The handoff check runs for every message the person types, whatever the effort judge is doing (or whether Auto is on).
     if (byPerson && (text || e.attachments?.length) && !text.startsWith('/') && (!isFollowUp(text) || e.attachments?.length)) void checkHandoff($, text).catch(() => undefined)
     const wantsEffort = await read($, isAuto)
@@ -7136,17 +7373,26 @@ ${text}` : text
       const goLabel = pressed ? '実行中…' : handoffThen === 'copy' ? 'コピー' : handoffThen === 'confirm' ? '消去して待つ' : '消去して続ける'
       const controls = [
         <Button key="handoff-ready-go" variant="primary" label={goLabel} onPress={() => { $.ui.toast(`effortless: ${goReadyHandoff($)}`) }} />,
-        <Button key="handoff-ready-off" plain role="dismiss" label="✕" onPress={async () => { if (!(await callOffHandoff($)) && handoffPhase === 'clearing') $.ui.toast(`effortless: ${CLEARING_SAID}`) }} />,
+        <Button key="handoff-ready-off" plain role="dismiss" label="✕" onPress={async () => { if (!(await callOffHandoff($)) && handoffPhase === 'clearing') $.ui.toast(`effortless: ${offSaid()}`) }} />,
       ]
-      const ask = handoffOwnMoves === undefined ? '冒頭を確認してください' : handoffThen === 'copy' ? 'まもなくコピーします' : `入力や作業がなければ、まもなく会話を消去して${handoffThen === 'confirm' ? '指示を待ちます' : '続けます'}（止めるには ✕）`
-      const words = `${handoffAutoWritten !== undefined ? '離れている間に自動で作成しました' : '作成しました'}。${ask}: ${start}`
-      if (e.surface === 'terminal') return terminalPanel($, e, 'handoff-ready', '⇥ 引き継ぎの準備ができました', words, controls)
+      // What comes next first: the line is cut at the band's width.
+      const then = handoffThen === 'copy' ? 'コピーします' : `会話を消去して${handoffThen === 'confirm' ? '指示を待ちます' : '続けます'}`
+      const secs = handoffReadyAt === undefined ? undefined : Math.max(1, Math.ceil((HANDOFF_GRACE_MS - ((await $.clock.now().catch(() => Date.now())) - handoffReadyAt)) / 1000))
+      const says =
+        handoffOwnMoves === undefined
+          ? '冒頭を確認してください'
+          : handoffHeldWhy
+            ? `${handoffHeldWhy}ため待っています。その後、${then}。止めるには ✕`
+            : `${secs === undefined ? 'まもなく' : `${secs} 秒後に`}${then}。止めるには ✕`
+      const note = handoffOwnMoves === undefined && handoffAskWhy ? `理由: ${handoffAskWhy}。` : ''
+      const words = `${says}（${note}${handoffAutoWritten !== undefined ? '離れている間に自動で作成しました' : '作成しました'}）: ${start}`
+      if (e.surface === 'terminal') return terminalPanel($, e, 'handoff-ready', '⇥ 引き継ぎ', words, controls)
       return (
         <Box key="handoff-ready" position="relative" flexDirection="row" alignItems="center" paddingX={1} overflow="hidden"
           backgroundColor={BRAND_BG} borderStyle="round" borderColor={BRAND_EDGE}>
           <Box key="handoff-ready-words" position="relative" flexDirection="row" gap={1} flexShrink={1} minWidth={0}>
             <Text color={ACCENT} bold wrap="truncate">
-              ⇥ 引き継ぎの準備ができました
+              ⇥ 引き継ぎ
             </Text>
             <Text key="handoff-ready-what" dimColor wrap="truncate">
               {words}
