@@ -117,10 +117,6 @@ declare module 'claude-code' {
       handoffStage: 'writing' | 'clearing' | null
       /** The handoff bar above the prompt, open with the choice shown in it, or null. */
       handoffPick: HandoffChoice | null
-      /** The newest reply's text: the reply card hangs under its last block. */
-      lastAnswer: string
-      /** What the newest reply cost: tokens weighted by price over the main thread's requests, and its time. */
-      lastTurn: { cost: number; ms: number } | null
       /** The handoff card under the newest reply, from the start of a handoff until the reply after it lands. */
       handoffCard: { kind: 'writing' | 'done' | 'copied' | 'compacting' | 'compacted'; full: boolean; at: number; seen: boolean } | null
       /** A new version above the prompt: offered, updating, updated or failed, or null. */

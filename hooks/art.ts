@@ -40,21 +40,6 @@ const PALETTE: Record<ArtKind, { ground: Rgb; deep: Rgb; light: Rgb; glow: Rgb }
   done: { ground: hex('#0f1c15'), deep: hex('#2f7a4c'), light: hex('#d8f5e3'), glow: hex('#5ec48a') },
 }
 
-// The violet kinds in the current theme; the rest are not touched by it. Cached per theme so a pixel does not recolour.
-const themed = new Map<string, (typeof PALETTE)[ArtKind]>()
-function paletteOf(kind: ArtKind) {
-  const base = PALETTE[kind]
-  if (getTheme() === 'violet' || (kind !== 'brand' && kind !== 'compacting')) return base
-  const key = `${getTheme()}-${kind}`
-  let p = themed.get(key)
-  if (!p) {
-    const turn = (c: Rgb): Rgb => hex(tintHex(`#${c.map(v => Math.round(v).toString(16).padStart(2, '0')).join('')}`))
-    p = { ground: turn(base.ground), deep: turn(base.deep), light: turn(base.light), glow: turn(base.glow) }
-    themed.set(key, p)
-  }
-  return p
-}
-
 // The done tick, as pixels on the 16 by 4 grid (x, y).
 const TICK: ReadonlyArray<readonly [number, number]> = [[9, 2], [10, 3], [11, 2], [12, 1], [13, 0]]
 

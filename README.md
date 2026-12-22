@@ -172,25 +172,25 @@ is full and that half is less.
 
 Haiku 5.5 runs on your own Claude login and needs no key. It always makes the handoff call: from 30% of context (of the compaction window), every second message, it reads what the chat was for, the trail of topics, the last reply and how full the context is, and says a fresh chat would suit only for a clear reason. Then the Compact button turns into a lit Handoff with the reason. Want Handoff on the bar all the time? Settings → Handoff → Handoff button → **Always**.
 
-Haiku also picks the effort, unless you add Jev, TypeSafe's faster judge (about 0.25 s against about 1 s). With a key, Jev answers the effort first and Haiku steps in whenever Jev is unsure. Run `/plugin configure effortless@effortless-ayumu` in Claude Code, or use the setup guide or the Judge card in Settings.
+Haiku also picks the effort, unless you add Jev, TypeSafe's faster judge (about 0.25 s against about 1 s). Jev is another company's service, so it is asked only once you pick it: in the setup guide, on the Judge card in Settings, or with `judge: jev` in `/plugin configure effortless@effortless-ayumu`. It then answers the effort first, and Haiku steps in whenever Jev is unsure, down or slow. A key alone sends nothing to Jev.
 
 | Setting | What it does |
 |---|---|
-| `auto` (default) | Haiku, and Jev too when a [TypeSafe](https://typesafe.ai) key is set in the settings or `TYPESAFE_API_KEY` |
 | `haiku` | Haiku only, a key is not used for your messages (`/effortless bench` still tries it, on its own sample prompts) |
-| `jev` | Haiku and Jev, and the key may also come from `~/.config/jev/.env` |
+| `jev` | Haiku and Jev, with a [TypeSafe](https://typesafe.ai) key from the settings, `TYPESAFE_API_KEY` or `~/.config/jev/.env` |
+| `auto` (default) | the same as `haiku`. Up to 1.74.0 it also asked Jev whenever a key was found |
 
-A value saved in the settings panel or the setup guide always goes before the same setting in `/plugin configure` or `settings.json`. To change it, change it in the panel.
+A value saved in the settings panel or the setup guide always goes before the same setting in `/plugin configure` or `settings.json`. To change it, change it in the panel. Saving needs a Claude Code whose store for mods takes conditional writes (checked on 2.1.355); on an older one the panel says so and changes nothing.
 
-A key set with `/plugin configure` is kept in Claude Code's secure storage. A key pasted in the setup guide or the Judge card is written in plain text to `~/.config/jev/.env` (the file the jev skills read), never to a file of this repo. If Jev fails or takes longer than 3 seconds, Haiku judges that prompt. Once Jev has failed on two prompts in a row, effortless tells you why once per session for each kind of failure (out of credits, key rejected, no answer), with the reason the server gave when it sent one (a key echoed in it is masked). Test on the Judge card waits up to 15 seconds for Jev and says how long it took and, when the reply names it, which Jev version answered; an answer slower than 3 seconds counts as a failure there, since the judge would not have waited for it. A Test clears the Judge down band only when it answered with the key the judge itself uses; when the judge uses another key (this one is pasted and not saved, or TYPESAFE_API_KEY overrides it) the line ends with "not the key the judge uses" and the band stays.
+A key set with `/plugin configure` is kept in Claude Code's secure storage. A key pasted in the setup guide or the Judge card is written in plain text to `~/.config/jev/.env` (the file the jev skills read), never to a file of this repo. If Jev fails or takes longer than 3 seconds, Haiku judges that prompt. Once Jev has failed on two prompts in a row, effortless tells you why once per session for each kind of failure (out of credits, key rejected, no answer), with the reason the server gave when it sent one (a key echoed in it is masked). Test on the Judge card waits up to 15 seconds for Jev and says how long it took and, when the reply names it, which Jev version answered; an answer slower than 3 seconds counts as a failure there, since the judge would not have waited for it. A Test clears the Judge down band only when it answered with the key the judge itself uses; when the judge uses another key (this one is pasted and not saved, or TYPESAFE_API_KEY overrides it) the line ends with 「判定で使うキーとは別のキーです」 (not the key the judge uses) and the band stays.
 
-A bare "go on" ("go", "continue", 「続けて」) keeps the effort already picked and asks no judge, unless the last reply ended on a question or the message carries a file. An approval such as "yes" or 「はい」 is judged, since it can start a big job. Start a message with `max effort: ...`, or put `effort: high` (or 「エフォート: high」) alone on its first line, and it runs at that level without a judge. A level named in any other way (「エフォートは high で」) is left to the judge, which is told to follow it.
+A bare "go on" ("go", "continue", 「続けて」) keeps the effort already picked and asks no judge, unless the last reply ended on a question or the message carries a file. An approval such as "yes" or 「はい」 is judged, since it can start a big job. Start a message with `max effort: ...`, or put `effort: high` (or 「エフォート: high」) alone on its first line, and it runs at that level without a judge, as does what follows from it by itself (a background task that ends), until your next message. A level named in any other way (「エフォートは high で」) is left to the judge, which is told to follow it.
 
 ## Keys and trust
 
 - The default judge needs **no key**: Haiku runs on your own Claude login.
 - A key is only needed to add Jev. Enter it with `/plugin configure`, never on the command line, so it stays out of your shell history: Claude Code then keeps it in its secure storage. A key pasted in the setup guide or the Judge card is saved in plain text to `~/.config/jev/.env` instead, so prefer `/plugin configure` on a shared machine.
-- A key is sent only to TypeSafe, and to nothing else. Use a key with a spending limit if your provider offers one.
+- A key is sent only to TypeSafe (`api.typesafe.ai`), and to nothing else. Use a key with a spending limit if your provider offers one.
 - Like any Claude Code plugin, this mod runs code on your machine. Its code is in [`hooks/`](hooks/): read it before you install if you do not know the author. The programs it starts are `claude` itself (to update or uninstall the mod when you press those buttons), `git` (to see if a new version is out) and, on Update, a plain file copy of the new version into the folder your open chat runs from.
 
 ## What it saves, measured
@@ -230,7 +230,7 @@ the offer to switch the chat to another model, were taken out in 1.73.1.
 `/effortless bench` runs labelled prompts through each judge you have set up, using the same code a real prompt goes
 through, and scores them against a fixed effort. Each case lists the efforts a careful person would accept for that
 message on that model. A judge that fell back to Haiku (it failed or was unsure) is scored on Haiku's answers, and
-the report says how often under Fallbacks. The cases are in [`bench/judge-cases.json`](bench/judge-cases.json); run it
+the report says how often under 「代わりの判定」 (fallbacks). The cases are in [`bench/judge-cases.json`](bench/judge-cases.json); run it
 yourself.
 
 Two runs on version 1.5.1, 73 cases, Sonnet and Opus 5.5:
@@ -267,13 +267,6 @@ same version on top of `public.json` and `releases.json` (`tools/test.sh` stops 
 The update card reads `public.json` on `main`, and `claude plugin update` installs only when `plugin.json`'s version
 has changed.
 
-## Split view
-
-In the desktop app's split view, Claude Code draws plugin bars only in the left pane. The right pane still draws
-replies, so when a chat went cold, is getting swamped or runs hot, a small card in the bar's colours hangs under the
-newest reply, naming the command that does what the bar's button would: `/compact`, `/effortless handoff` or
-`/effortless save`.
-
 ## In the terminal
 
 effortless draws in the terminal CLI too, with moving pixel art in its bands. Claude Code may not load a plugin's code
@@ -305,7 +298,7 @@ Tested on Claude Code 2.1.285 (stable), 2.1.286 and 2.1.288 at 80 and 120 column
 ## Open source
 
 effortless is MIT licensed. Like any Claude Code plugin it runs code on your machine, so the whole mod is here to read:
-[`hooks/`](hooks/). It sends nothing anywhere except your prompt to the judge you picked.
+[`hooks/`](hooks/). Haiku runs on your own Claude login. If you pick Jev, TypeSafe gets what the judge reads: your message (up to 4,000 characters), your message before it and the end of the last reply, and, with Helpers on, the task given to a subagent. Without Jev nothing goes to another company.
 
 ## Develop
 

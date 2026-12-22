@@ -40,7 +40,6 @@ function applyTheme() {
   ACCENT = accent()
   BRAND_BG = tintHex('#15121f')
   BRAND_EDGE = tintHex('#4a3f80')
-  BRAND_HEAD = tintHex('#221c3a')
   FLASH_COLOR = tintHex('#9b7bff')
   // The panel greys lean blue beside the violet; with Claude orange they are the app's own neutral greys.
   const neutral = config.theme !== 'violet'
@@ -74,8 +73,6 @@ async function refreshAppearance($: EngineInterface) {
 }
 let BRAND_BG = '#15121f'
 let BRAND_EDGE = '#4a3f80'
-// The settings panel's header bar: a shade lighter than the panel, so it reads as a title bar.
-let BRAND_HEAD = '#221c3a'
 // The box behind the level while it is hovered: the grey of the app's own pills.
 let HOVER_BOX = '#2b2b2f'
 const EFFORT_LABELS: Record<Effort, string> = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'XHigh', max: 'Max' }
@@ -193,11 +190,6 @@ async function setHandoffCard($: EngineInterface, kind: HandoffCard['kind'], ful
   }
 }
 
-// The newest reply's text, so the warning card goes under its last block and nowhere else.
-const lastAnswer = atom({ plugin: 'effortless', key: 'lastAnswer' } as const, '')
-const lastTurn = atom({ plugin: 'effortless', key: 'lastTurn' } as const, null)
-// The weighted tokens of the main thread's requests since the prompt; kept in lastTurn when the turn ends.
-let turnCost = 0
 const swampHiddenAt = atom({ plugin: 'effortless', key: 'swampHiddenAt' } as const, null)
 // The first-run setup is not done: the footer offers "Setup".
 const setupPending = atom({ plugin: 'effortless', key: 'setupPending' } as const, false)
@@ -600,9 +592,16 @@ export function keepsEffort(message: string, context: string): boolean {
 
 /** The TypeSafe key in a ~/.config/jev/.env file's text, the same file the jev-* skills read. */
 export function parseJevKey(text: string): string | undefined {
-  const value = text.match(/^\s*TYPESAFE_API_KEY\s*=\s*(.*?)\s*$/m)?.[1].replace(/^['"]|['"]$/g, '')
+  // Within the line: \s would run on past an empty value and take the next line for the key.
+  const value = text.match(/^[^\S\r\n]*TYPESAFE_API_KEY[^\S\r\n]*=[^\S\r\n]*(.*?)[^\S\r\n]*$/m)?.[1].replace(/^['"]|['"]$/g, '')
   return value || undefined
 }
+
+/** The key in what was pasted: the key itself, or an .env line that holds it. Nothing for a line with none in it. */
+export function pastedKey(text: string): string | undefined {
+  return /^\s*TYPESAFE_API_KEY\s*=/m.test(text) ? parseJevKey(text) : text.trim() || undefined
+}
+const NO_KEY_PASTED = '貼り付けた行にキーがありません'
 
 /**
  * Jev's answer as a verdict. Below even odds on the effort it is unsure: Haiku is asked then, and an unsure call keeps
@@ -631,14 +630,13 @@ export function parseJevAnswer(text: string, current: Pick | null): Verdict | un
 // Kept in the store and read with the settings (syncSettings), as another chat may have saved it.
 let keyFromFile = false
 /**
- * The TypeSafe key: from the settings, else TYPESAFE_API_KEY. Only when the person picked the jev judge outright is
- * ~/.config/jev/.env read as well: a mod should not open a file holding a secret it was not asked to use.
+ * The TypeSafe key: from the settings, else TYPESAFE_API_KEY, else ~/.config/jev/.env. Asked for only where Jev is picked
+ * (or the bench is run): a mod should not open a file holding a secret it was not asked to use.
  */
-async function jevKey($: EngineInterface, judge = config.judge): Promise<string | undefined> {
+async function jevKey($: EngineInterface): Promise<string | undefined> {
   if (config.typesafeKey && !keyFromFile) return config.typesafeKey
   const fromEnv = await envJevKey($)
   if (fromEnv) return fromEnv
-  if (judge !== 'jev' && !keyFromFile) return undefined
   // Read at each use: the file is small, and another chat (or the person) may have changed it since.
   const home = (await envUserProfile($)) ?? (await envHome($))
   if (!home) return undefined
@@ -723,7 +721,8 @@ function warnJudge($: EngineInterface, reason: string) {
 
 /** Which judge the person picked in the plugin's settings, and what it needs. */
 export type JudgeConfig = {
-  judge: 'auto' | 'haiku' | 'jev'
+  /** jev: Jev first, Haiku where it does not answer. haiku: Haiku alone; the app's "auto" reads as this. */
+  judge: 'haiku' | 'jev'
   typesafeKey: string
   /** A skill or slash command that writes the handoff instead of the built-in prompt, e.g. "session-handoff". */
   handoffSkill: string
@@ -772,7 +771,7 @@ export type Hideable = (typeof HIDEABLE)[number]
 // What the app passed to register, so settings kept in the store can be laid over it at session start.
 let pluginOptions: Record<string, unknown> = {}
 let config: JudgeConfig = {
-  judge: 'auto',
+  judge: 'haiku',
   typesafeKey: '',
   handoffSkill: '',
   handoffAfter: 'continue',
@@ -795,9 +794,10 @@ let config: JudgeConfig = {
 export function readConfig(options: unknown): JudgeConfig {
   const o = (options ?? {}) as Record<string, unknown>
   const str = (v: unknown) => (typeof v === 'string' ? v.trim() : '')
-  const picked = str(o.judge)
   return {
-    judge: picked === 'haiku' || picked === 'jev' ? picked : 'auto',
+    // Jev is another company's service: a chat goes to it only where it was picked, not because a key was found. The
+    // setup guide of 1.72.38 and before kept "Just Haiku" as auto.
+    judge: str(o.judge) === 'jev' ? 'jev' : 'haiku',
     typesafeKey: str(o.typesafeKey),
     handoffSkill: str(o.handoffSkill).replace(/^\//, ''),
     handoffAfter: (['confirm', 'copy'] as const).find(a => a === str(o.handoffAfter)) ?? 'continue',
@@ -835,14 +835,17 @@ function judgeQuestion(prompt: string, current: Pick | null, context: string): s
 }
 
 /**
- * Haiku always judges; Jev is the optional quick one. Jev is asked first when a TypeSafe key is found (unless the
- * setting is haiku), and Haiku makes the call whenever Jev is unsure, down or slow. Any judge that fails or takes longer than JEV_TIMEOUT_MS falls back to
- * Haiku, which needs nothing but the session's own login. Never throws.
+ * Haiku always judges; Jev is the optional quick one. Jev is asked first where it was picked and a TypeSafe key is found,
+ * and Haiku makes the call whenever Jev is unsure, down or slow (over JEV_TIMEOUT_MS): it needs nothing but the session's
+ * own login. Never throws.
  */
 async function judge($: EngineInterface, prompt: string, current: Pick | null): Promise<Judged> {
   const context = await recentContext($).catch(() => '')
   // Read before each call: another chat may have picked Haiku alone since. Unread, nothing goes to Jev.
-  const key = (await syncSettings($)) ? await judgeJevKey($) : undefined
+  const isRead = await syncSettings($)
+  const key = isRead ? await judgeJevKey($) : undefined
+  // Said as any failure of Jev is, once it goes on: else Haiku would judge for good with nobody told.
+  if (!isRead && config.judge === 'jev') warnJudge($, 'Jev を使えません: mod の設定を読み込めませんでした')
   if (key) {
     const jev = await askJev($, key, prompt, current, context)
     if (jev) return jev.verdict?.unsure ? haikuAfter($, jev, prompt, current, context) : jev
@@ -852,7 +855,7 @@ async function judge($: EngineInterface, prompt: string, current: Pick | null): 
 
 /** The key the judge sends Jev, or nothing when the judge asks Haiku alone. */
 async function judgeJevKey($: EngineInterface): Promise<string | undefined> {
-  return config.judge !== 'haiku' ? await jevKey($).catch(() => undefined) : undefined
+  return config.judge === 'jev' ? await jevKey($).catch(() => undefined) : undefined
 }
 
 /** Jev was unsure: Haiku makes the call, and both judges' tokens count. */
@@ -882,12 +885,11 @@ async function askJev($: EngineInterface, key: string, prompt: string, current: 
   const waitMs = test ? (test.waitMs ?? JEV_TEST_TIMEOUT_MS) : JEV_TIMEOUT_MS
   const warn = (reason: string) => (test ? (test.reason = reason) : warnJudge($, reason))
   try {
-    const url = (await envJevUrl($)) ?? JEV_URL
     // Timed from here, where the wait below starts too.
     const start = await $.clock.now()
     // A stalled endpoint must not hold the prompt: after waitMs the judge falls through to Haiku.
     const res = await Promise.race([
-      $.http.fetch(url, {
+      $.http.fetch(JEV_URL, {
         method: 'POST',
         timeoutMs: waitMs + JEV_CANCEL_MARGIN_MS,
         headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
@@ -953,31 +955,29 @@ const JUDGE_TEST_PROMPT = 'rename one variable in a single file'
 
 /** Asks the judge picked in the panel (its unsaved key included) one sample prompt, and says in a line
  * whether it answered, with what and how fast, or why not. Never falls back to Haiku: the point is the judge itself. */
-async function testJudge($: EngineInterface, judgeKind: string, draftKey: string): Promise<{ ok: boolean; text: string }> {
+async function testJudge($: EngineInterface, judgeKind: JudgeConfig['judge'], draftKey: string): Promise<{ ok: boolean; text: string }> {
   const start = await $.clock.now()
   const took = async () => `${(((await $.clock.now()) - start) / 1000).toFixed(1)} 秒`
   const said = (name: string, j: Judged | undefined) =>
     j?.verdict?.unsure ? `${name} が応答しました（見本の判定には確信なし）` : `${name} が応答しました: ${j?.verdict?.effort}`
   try {
-    if (judgeKind === 'jev' || judgeKind === 'auto') {
-      const key = parseJevKey(draftKey) ?? (draftKey.trim() || undefined) ?? (await jevKey($, judgeKind).catch(() => undefined))
-      if (!key && judgeKind === 'jev') return { ok: false, text: 'TypeSafe のキーが見つかりません' }
-      if (key) {
-        // Waits longer than the judge does, so a slow Jev shows how slow it is and a dead one still says so.
-        // The key the judge itself would send: only an answer to that one may clear the judge-down band.
-        const judgeKey = await judgeJevKey($)
-        const isJudgeKey = key === judgeKey
-        const tested: { reason?: string; isJudgeKey?: boolean } = { isJudgeKey }
-        const j = await askJev($, key, JUDGE_TEST_PROMPT, null, '', tested)
-        if (j?.verdict) {
-          const result = jevTested(said('Jev', j), j)
-          // Answered, but the judge sends another key (this one is pasted and not saved, or another one wins): the band
-          // stays, and the line says why. Not said where the judge has no key yet, as when Jev is being added.
-          return result.ok && judgeKey !== undefined && !isJudgeKey ? { ok: true, text: `${result.text} · 判定で使うキーとは別のキーです` } : result
-        }
-        const reason = tested.reason ?? 'Jev の答えを読み取れませんでした'
-        return { ok: false, text: reason === judgeFailure('Jev', 'timeout') ? `${reason}（${seconds(JEV_TEST_TIMEOUT_MS)}待機）` : reason }
+    if (judgeKind === 'jev') {
+      const key = draftKey.trim() ? pastedKey(draftKey) : await jevKey($).catch(() => undefined)
+      if (!key) return { ok: false, text: draftKey.trim() ? NO_KEY_PASTED : 'TypeSafe のキーが見つかりません' }
+      // Waits longer than the judge does, so a slow Jev shows how slow it is and a dead one still says so.
+      // The key the judge itself would send: only an answer to that one may clear the judge-down band.
+      const judgeKey = await judgeJevKey($)
+      const isJudgeKey = key === judgeKey
+      const tested: { reason?: string; isJudgeKey?: boolean } = { isJudgeKey }
+      const j = await askJev($, key, JUDGE_TEST_PROMPT, null, '', tested)
+      if (j?.verdict) {
+        const result = jevTested(said('Jev', j), j)
+        // Answered, but the judge sends another key (this one is pasted and not saved, or another one wins): the band
+        // stays, and the line says why. Not said where the judge has no key yet, as when Jev is being added.
+        return result.ok && judgeKey !== undefined && !isJudgeKey ? { ok: true, text: `${result.text} · 判定で使うキーとは別のキーです` } : result
       }
+      const reason = tested.reason ?? 'Jev の答えを読み取れませんでした'
+      return { ok: false, text: reason === judgeFailure('Jev', 'timeout') ? `${reason}（${seconds(JEV_TEST_TIMEOUT_MS)}待機）` : reason }
     }
     const h = await askHaiku($, JUDGE_TEST_PROMPT, null, '')
     return h.verdict ? { ok: true, text: `${said('Haiku', h)}（${await took()}）` } : { ok: false, text: 'Haiku が応答しませんでした' }
@@ -1168,7 +1168,7 @@ export function benchReport(cases: BenchCase[], answers: BenchAnswer[]): string 
 
 /** Runs every case through each available judge, a few at a time, and returns the answers. */
 async function runBench($: EngineInterface, cases: BenchCase[]): Promise<BenchAnswer[]> {
-  const key = await jevKey($, 'jev').catch(() => undefined)
+  const key = await jevKey($).catch(() => undefined)
   const judges: [string, (c: BenchCase) => Promise<Judged | undefined>][] = [
     ['haiku', c => askHaiku($, c.message, c.current, c.context ?? '')],
   ]
@@ -1244,7 +1244,6 @@ type EnvAsk = Promise<string | undefined> | undefined
 let askLog: EnvAsk
 let askTemp: EnvAsk
 let askTmpdir: EnvAsk
-let askJevUrl: EnvAsk
 let askJevKey: EnvAsk
 let askUserProfile: EnvAsk
 let askHome: EnvAsk
@@ -1252,7 +1251,6 @@ let askConfigDir: EnvAsk
 const envLog = ($: EngineInterface) => (askLog = askLog ?? $.env.get('EFFORTLESS_LOG'))
 const envTemp = ($: EngineInterface) => (askTemp = askTemp ?? $.env.get('TEMP'))
 const envTmpdir = ($: EngineInterface) => (askTmpdir = askTmpdir ?? $.env.get('TMPDIR'))
-const envJevUrl = ($: EngineInterface) => (askJevUrl = askJevUrl ?? $.env.get('JEV_URL'))
 const envJevKey = ($: EngineInterface) => (askJevKey = askJevKey ?? $.env.get('TYPESAFE_API_KEY'))
 const envUserProfile = ($: EngineInterface) => (askUserProfile = askUserProfile ?? $.env.get('USERPROFILE'))
 const envHome = ($: EngineInterface) => (askHome = askHome ?? $.env.get('HOME'))
@@ -1284,7 +1282,6 @@ let lastRequest: { index: number; appModel: string; appEffort: unknown; model: s
 let lastTyped = ''
 // The toast about pressing Enter is shown once; on every click it is only noise.
 let toldAboutEnter = false
-let lastFooter = ''
 
 /**
  * Types a slash command into the prompt box for the person to send with Enter. A command the person
@@ -2027,7 +2024,7 @@ export const HANDOFF_FULL_PROMPT = [
  * characters, so a pair of surrogates is never split. */
 export function handoffStart(text: string): string {
   const said = Array.from(text.split('\n').map(l => l.trim()).filter(Boolean).join(' '))
-  return said.length > 140 ? `${said.slice(0, 139).join('')}…` : said.join('') || '(empty)'
+  return said.length > 140 ? `${said.slice(0, 139).join('')}…` : said.join('')
 }
 
 /** Whether a submission is effortless's own slash command, by the command the engine names or, failing that, by the
@@ -2184,6 +2181,8 @@ async function startHandoff($: EngineInterface, full = false, after: HandoffAfte
 
 /** The choice the handoff bar opens on: the one made last, else quick and the configured after. */
 async function lastHandoffChoice($: EngineInterface): Promise<HandoffChoice> {
+  // Another chat may have picked another skill, or another end, since.
+  await syncSettings($)
   // Not read: the choice that clears nothing, as the one made last may have been that.
   const kept = (await $.store.get('handoffChoice').catch(() => ({ after: 'copy' }))) as Partial<HandoffChoice> | null
   const kind = kept?.kind === 'full' ? 'full' : 'quick'
@@ -2844,18 +2843,45 @@ function keptWhere(kept: 'copied' | 'box' | 'lost'): string {
   }[kept]
 }
 
+// The /clear a handoff asked for, from its asking till it is done: the moves then, and why it was turned down where it was
+// to run (session.load), if it was.
+let clearAsked: { moves: number; why?: string } | undefined
+/** Whether a swap of the conversation is the clear a handoff waits for: a clear names no chat and keeps no message. */
+const isClearAsked = (e: { id?: string; messages?: readonly unknown[] }) => clearAsked !== undefined && e.id === undefined && e.messages?.length === 0
+
+/** Why the handoff's clear may no longer go on: another chat is open (`left`), something began, or a subagent is at work. */
+async function clearIsOver($: EngineInterface, moves: number, left: string): Promise<string | undefined> {
+  // Read first, as it may take seconds: the chat is looked at last, or one opened meanwhile would be cleared.
+  const held = await agentsHold($)
+  // Nothing was cleared, so whatever chat this is now is not the handoff's to go into.
+  if (!(await sameChat($)) || handoffChatLeft) {
+    handoffChatLeft = true
+    return left
+  }
+  if (chatMoves !== moves || turnRunsOrWaits()) return '先に別の作業が始まりました'
+  return held ? `${held}ため` : undefined
+}
+
 /** Clears the chat for the handoff: undefined once it ran, else why not.
  * In a terminal $.session.load swaps the chat at once or refuses with nothing changed (under a turn, an open dialog, a
  * hook's veto), so nothing is left queued to clear a chat the person moves to. Refused under an open dialog, it is tried
  * again each second for HANDOFF_CLEAR_WAIT_MS, as long as this is still the chat and nothing began. Elsewhere, on a
  * Claude Code without it, and in a terminal joined to a chat on another machine (which it refuses), /clear: it waits its
- * turn, and another mod's hook can answer it without running it. `isRefused`: by $.session.load. */
+ * turn, is looked at once more where it runs (session.load), and another mod's hook can answer it without running it.
+ * `isRefused`: nothing was cleared. */
 async function clearForHandoff($: EngineInterface, moves: number): Promise<{ why?: string; isRefused?: true }> {
-  const asCommand = () =>
-    $.command.run({ command: 'clear', args: '' }).then(
-      () => ({}),
-      (error: unknown) => ({ why: error instanceof Error ? error.message : String(error) }),
-    )
+  const asCommand = async (): Promise<{ why?: string; isRefused?: true }> => {
+    const asked: { moves: number; why?: string } = { moves }
+    clearAsked = asked
+    try {
+      await $.command.run({ command: 'clear', args: '' })
+      return asked.why === undefined ? {} : { why: asked.why, isRefused: true }
+    } catch (error) {
+      return { why: error instanceof Error ? error.message : String(error) }
+    } finally {
+      clearAsked = undefined
+    }
+  }
   const isRemote = async () => {
     try {
       return (await $.session.info()).isWorkspaceRemote === true
@@ -2864,17 +2890,9 @@ async function clearForHandoff($: EngineInterface, moves: number): Promise<{ why
     }
   }
   if (chatSurface !== 'terminal') return asCommand()
-  /** Why the clear may no longer go on: another chat is open, something began, or a subagent is at work. */
-  const isOver = async (why: string): Promise<{ why: string; isRefused: true } | undefined> => {
-    // Read first, as it may take seconds: the chat is looked at last, or one opened meanwhile would be cleared.
-    const held = await agentsHold($)
-    // Nothing was cleared, so whatever chat this is now is not the handoff's to go into.
-    if (!(await sameChat($)) || handoffChatLeft) {
-      handoffChatLeft = true
-      return { why, isRefused: true }
-    }
-    if (chatMoves !== moves || turnRunsOrWaits()) return { why: '先に別の作業が始まりました', isRefused: true }
-    return held ? { why: `${held}ため`, isRefused: true } : undefined
+  const isOver = async (left: string): Promise<{ why: string; isRefused: true } | undefined> => {
+    const why = await clearIsOver($, moves, left)
+    return why === undefined ? undefined : { why, isRefused: true }
   }
   // Refusals in a row with no dialog open.
   let refusedIdle = 0
@@ -3033,7 +3051,7 @@ async function openPluginSettings($: EngineInterface) {
   // Before a chat's first message the app may start the mod's session afresh for each command, and the state with
   // it: the request also goes to the store, which outlives that, and the next drawing picks it up.
   // The store is shared by every chat, so the request names this one: another chat must not open its panel too.
-  await $.store.set('openSettingsAt', { at: Date.now(), session: await $.session.id().catch(() => '') })
+  await keep($, 'openSettingsAt', { at: Date.now(), session: await $.session.id().catch(() => '') })
   settingsAskPending = true
   $.ui.invalidate('ui.render')
 }
@@ -3114,11 +3132,6 @@ function showSavedCard($: EngineInterface) {
   $.ui.invalidate('ui.render')
 }
 
-// Small purple marks beside the settings rows' titles: text glyphs, which draw wherever text does (an Svg there did not).
-const ICON_EFFORT = '◔'
-const ICON_JUDGE = '⚖︎'
-const ICON_HANDOFF = '⇥'
-const ICON_SHOW = '◉'
 /** The settings the panel changes, by field: the name each is kept under (see SAVED_SETTINGS). */
 const SETTING_FIELDS = {
   judge: 'judge',
@@ -3147,12 +3160,23 @@ type SettingField = keyof typeof SETTING_FIELDS
  */
 async function changeStored($: EngineInterface, key: string, change: (held: unknown) => unknown): Promise<unknown> {
   for (let tries = 0; tries < 20; tries++) {
-    const { value, version } = await $.store.get(key, { isVersioned: true })
+    const { value, version } = asRecord(await $.store.get(key, { isVersioned: true }))
+    // An older Claude Code hands back the bare value: written on from that, everything kept there would be lost.
+    if (typeof version !== 'number') throw new Error('この版の Claude Code では保存できません。Claude Code を更新してください')
     const next = change(value)
     if ((await $.store.set(key, next, { ifVersion: version })).isSet) return next
   }
   throw new Error('ほかの会話が同時に書き込んでいます')
 }
+
+/** Keeps a value for later chats and says whether it could: the store refuses a write while another chat holds it. Never
+ * throws, as whatever goes on after it must not stop there. */
+const keep = ($: EngineInterface, key: string, value: unknown): Promise<boolean> =>
+  $.store.set(key, value).then(
+    () => true,
+    () => false,
+  )
+const AUTO_NOT_KEPT = 'effortless: 自動のオン・オフと水準を保存できませんでした。この会話だけに効きます。'
 
 /**
  * What was picked in the settings panel and the setup guide, kept in the mod's store by setting name. They go before the
@@ -3279,6 +3303,7 @@ async function saveDraft($: EngineInterface) {
   const changes = changesIn(draft, await syncSettings($))
   // With a key, Jev and not Auto: that one reads the file the key goes to.
   if (!(await (key ? saveJevKey($, key, { ...changes, judge: 'jev' }) : saveSettings($, changes)))) return
+  if (!key && draft.key?.trim()) $.ui.toast('effortless: Haiku だけで判定するため、貼り付けたキーは保存していません。')
   await update($, settingsDraft, d => draftAfter(d, draft))
   await endJudgeTest($)
   await update($, settingsOpen, () => false)
@@ -3288,7 +3313,8 @@ async function saveDraft($: EngineInterface) {
 /** A TYPESAFE_API_KEY line set in an .env file's text: replaced where it is, added where it is not. */
 export function withJevKey(text: string, key: string): string {
   const line = `TYPESAFE_API_KEY=${key}`
-  if (/^\s*TYPESAFE_API_KEY\s*=.*$/m.test(text)) return text.replace(/^\s*TYPESAFE_API_KEY\s*=.*$/m, () => line)
+  const held = /^[^\S\r\n]*TYPESAFE_API_KEY[^\S\r\n]*=.*$/m
+  if (held.test(text)) return text.replace(held, () => line)
   return `${text}${text && !text.endsWith('\n') ? '\n' : ''}${line}\n`
 }
 
@@ -3300,7 +3326,11 @@ export function withJevKey(text: string, key: string): string {
  */
 async function saveJevKey($: EngineInterface, key: string, changes: Partial<Record<SettingField, string>>): Promise<boolean> {
   // A pasted .env line is read the way the Test reads it, so what is saved is what was tested.
-  const clean = parseJevKey(key) ?? key.trim()
+  const clean = pastedKey(key)
+  if (!clean) {
+    $.ui.toast(`effortless: ${NO_KEY_PASTED}。キーは保存していません。`)
+    return false
+  }
   const home = (await envUserProfile($)) ?? (await envHome($))
   if (!home) {
     $.ui.toast('effortless: ホームフォルダが見つからず、キーを保存できませんでした。')
@@ -3456,11 +3486,12 @@ async function pickEffort($: EngineInterface, level: Effort) {
   const inUse = (await read($, model)) ?? (await sessionModel($))
   const t1 = Date.now()
   // Together, so the app redraws once for the click and not once per write.
-  await Promise.all([
+  const [, isAutoKept, isPickKept] = await Promise.all([
     update($, isAuto, () => false),
-    $.store.set('isAuto', false),
+    keep($, 'isAuto', false),
     choose($, { model: inUse, effort: level, why: 'ボタンで選択', by: 'manual' }),
   ])
+  if (!isAutoKept || !isPickKept) $.ui.toast(AUTO_NOT_KEPT)
   const t2 = Date.now()
   await typeCommand($, `/effort ${level}`)
   const t3 = Date.now()
@@ -3470,19 +3501,21 @@ async function pickEffort($: EngineInterface, level: Effort) {
 async function toggleAutoEffort($: EngineInterface) {
   const turnOn = !(await read($, isAuto))
   await update($, isAuto, () => turnOn)
-  await $.store.set('isAuto', turnOn)
+  if (!(await keep($, 'isAuto', turnOn))) $.ui.toast(AUTO_NOT_KEPT)
 }
 
-async function choose($: EngineInterface, next: Pick | null) {
+/** Puts a pick in force. False when it could not be kept for the next chat, which starts from it with Auto off. */
+async function choose($: EngineInterface, next: Pick | null): Promise<boolean> {
   pickCarried = false
   const before = await update($, pick, asIs)
-  await Promise.all([update($, pick, () => next), $.store.set('pick', next)])
+  const [, isKept] = await Promise.all([update($, pick, () => next), keep($, 'pick', next)])
   // A change Auto made is shown as "Low → High" for a moment, so the switch is seen.
   if (next && next.by !== 'manual' && before && before.model !== 'haiku' && before.effort !== next.effort) {
     const change = { from: before.effort, to: next.effort, fromAuto: isAutoPick(before), toAuto: isAutoPick(next) }
     await update($, switched, () => change)
     $.clock.after(SWITCHED_MS, () => void update($, switched, () => null))
   }
+  return isKept
 }
 
 /** Everything a redraw needs, read together: the reads go out at once instead of one after the other. */
@@ -3603,30 +3636,12 @@ export function goesOut(p: Pick, modelId: string, cfg: { floor: Effort; ceiling:
 }
 type Snap = Awaited<ReturnType<typeof snap>>
 
-/** The hover cards' text: what Auto did and why, and what the cache countdown means with the context it guards. */
-function hoverTips(v: Snap): { effort: string; cache: string } {
-  const effortTip = !v.auto
-    ? '自動はオフです。エフォートは手動で選んだ水準のままです。自動のボタンでオンにします。'
-    : v.pausedNow
-      ? 'このモデルでは自動を一時停止しています。エフォートを変えると、プロンプトキャッシュを書き直すことがあるためです。'
-      : !effortOf(v, v.modelNow ?? 'sonnet')
-        ? 'このモデルではエフォートを変えません。'
-      : [
-          !v.current ? 'メッセージごとにエフォートを自動で選びます'
-            : v.current.by === 'named' ? `メッセージの指定で ${EFFORT_LABELS[v.current.effort]} を選択`
-            : v.current.by === 'manual' ? `手動で ${EFFORT_LABELS[v.current.effort]} を選択`
-            : `自動で ${EFFORT_LABELS[v.current.effort]} を選択${v.current.by === 'haiku' ? '（Haiku）' : v.current.by === 'jev' ? '（Jev）' : ''}`,
-          v.current?.why && v.current.by !== 'named' && v.current.by !== 'manual' ? `理由: ${v.current.why}` : '',
-          `傾向: ${BIAS_WORDS[config.bias + 2]} · 範囲: ${config.floor}〜${EFFORTS[Math.max(EFFORTS.indexOf(config.floor), EFFORTS.indexOf(ceilingFor(v.modelNow ?? undefined)))]}`,
-        ]
-          .filter(Boolean)
-          .join(' · ')
+/** The cache's hover card: what the countdown means, with the context it guards. */
+function cacheTip(v: Snap): string {
   const ctx = lastContext && lastContext.window ? ` · コンテキスト ${Math.round(lastContext.percent)}% · ${kTokens(lastContext.tokens)}/${kTokens(lastContext.window)}` : ''
-  const cacheTip =
-    v.cacheNow === 0
+  return v.cacheNow === 0
       ? `キャッシュの期限切れ: 次のメッセージで会話全体を通常の料金で読み直します。先に圧縮すると節約できます。${ctx}`
       : `キャッシュの残り ${cacheLabel(v.cacheNow ?? 0)}: この間のメッセージは、会話をキャッシュから安く速く読みます。${ctx}`
-  return { effort: effortTip, cache: cacheTip }
 }
 
 /** The effort to show: yours or the judge's, else what the app itself runs with; not shown on Haiku. */
@@ -3945,7 +3960,6 @@ export function dashboardLines(d: {
   cacheNow: number | null
   contextPercent: number | null
   reason: string
-  last: { cost: number; ms: number } | null
 }): { head: string; what: string; rest: string; detail: string } {
   const level = d.effort ? EFFORT_LABELS[d.effort] : '自動'
   // Auto on or off is the button's to say (and the terminal's effort row's), not the text's.
@@ -3955,13 +3969,12 @@ export function dashboardLines(d: {
     d.cacheNow === null ? null : `キャッシュ ${cacheLabel(d.cacheNow)}`,
     d.contextPercent === null ? null : `コンテキスト ${Math.round(d.contextPercent)}%`,
   ]
-  const last = d.last ? `前回の応答 約 ${tokens(Math.round(d.last.cost))} トークン · ${Math.max(1, Math.round(d.last.ms / 1000))} 秒` : null
   const shown = head.filter(Boolean) as string[]
   return {
     head: shown.join(' · '),
     what,
     rest: shown.slice(1).map(part => ` · ${part}`).join(''),
-    detail: [d.reason, last].filter(Boolean).join(' · '),
+    detail: d.reason,
   }
 }
 
@@ -4009,7 +4022,7 @@ async function effortFlash($: EngineInterface, what: string, judging: boolean, e
 
 
 // Uninstall's first press arms it; a second within UNINSTALL_ARM_MS uninstalls. Then the plugins reload and the mod is
-// gone from this chat; its settings stay in settings.json, so a reinstall picks them up.
+// gone from this chat; its settings stay in the mod's store and in settings.json, so a reinstall picks them up.
 const UNINSTALL_ARM_MS = 4000
 let uninstallArmedAt = 0
 let uninstalling = false
@@ -4026,9 +4039,6 @@ const REPO_URL = `https://github.com/${REPO_OWNER}/effortless`
 const RELEASE_BRANCH = 'main'
 // This fork's marketplace: the install's id is effortless@effortless-ayumu. Used when the path does not name one.
 const MARKETPLACE = 'effortless-ayumu'
-// GitHub's own dark ground, and the width of the panel that carries the star link on the Updated card.
-const GITHUB_BLACK = '#000000'
-const STAR_PANEL = 32
 function uninstallButton($: EngineInterface, els: ReturnType<EngineInterface['ui']['resolve']>) {
   const { Box, Text, Button, Svg } = els
   const armed = Date.now() - uninstallArmedAt < UNINSTALL_ARM_MS
@@ -4099,7 +4109,7 @@ function uninstallButton($: EngineInterface, els: ReturnType<EngineInterface['ui
 
 /** The handoff or compact card: words, the moving art while it runs, green with a check once it has landed. `above` is
  * what sits over it (the reply it hangs under), or nothing for the band above the prompt. */
-function handoffCardTree($: EngineInterface, e: RenderInput<'AssistantMessage'> | RenderInput<'AbovePrompt'>, fresh: HandoffCard, above: unknown, onDismiss?: () => unknown) {
+function handoffCardTree($: EngineInterface, e: RenderInput<'AbovePrompt'>, fresh: HandoffCard, above: unknown, onDismiss?: () => unknown) {
   const { Box, Text, Svg, Button } = themedEls($.ui.resolve(e))
   const by = fresh.full ? '詳細な' : '簡易な'
   const words = {
@@ -4170,7 +4180,7 @@ export function isNewer(a: string, b: string): boolean {
   for (let i = 0; i < 3; i++) if ((pa[i] ?? 0) !== (pb[i] ?? 0)) return (pa[i] ?? 0) > (pb[i] ?? 0)
   return false
 }
-/** The newest release in releases.json's text (newest first), or nothing when it does not parse. */
+/** The newest release in public.json's text (newest first), or nothing when it does not parse. */
 export function latestRelease(text: string): { version: string; note: string } | undefined {
   try {
     const list = JSON.parse(text) as { version?: unknown; note?: unknown }[]
@@ -4202,7 +4212,7 @@ let lastUpdateCheck = '未確認'
 // was held back from its folder.
 let lastLook: { installed?: string; running?: string } = {}
 /** public.json as it is on RELEASE_BRANCH, read with git: a depth-1 fetch without large files into a small repo of its own, then
- * the one file. Git has no cache in the way, unlike the host's web fetch, and works on the dev channel too. */
+ * the one file. Git has no cache in the way, unlike the host's web fetch. */
 async function latestFromGit($: EngineInterface): Promise<{ release?: { version: string; note: string }; why: string }> {
   // Its own folder: the upstream build's folder has upstream as origin, and git init runs only on a new folder.
   const dir = `${$.plugin.root.replace(/[\\/]cache[\\/].*$/, '')}/data/effortless-${REPO_OWNER}-release-check`
@@ -4345,11 +4355,11 @@ async function afterLoad($: EngineInterface) {
   // A "Loading it…" left by the copy before this load is over either way.
   await update($, updateCard, notLoaded)
   // Not said long after: its chat may have been left meanwhile and be opened days later.
-  if (updatedTo && (await $.clock.now()) - updatedTo.at > UPDATED_SAID_MS) await $.store.set('updatedTo', null)
+  if (updatedTo && (await $.clock.now()) - updatedTo.at > UPDATED_SAID_MS) await keep($, 'updatedTo', null)
   // Another chat's update is that chat's to say.
   else if (updatedTo && (updatedTo.session === undefined || updatedTo.session === (await $.session.id().catch(() => '')))) {
     if (typeof updatedTo.copy === 'string') timingAdd(updatedTo.copy)
-    await $.store.set('updatedTo', null)
+    await keep($, 'updatedTo', null)
     // The reload brought back older code (the chat's folder was not refreshed): the old code's timer died with the
     // reload, so the card would say "Loading it…" for good. Say what to do instead.
     const loaded = (await installedVersion($)) === updatedTo.version
@@ -4526,7 +4536,7 @@ async function runUpdateOnce($: EngineInterface, card: UpdateCard) {
     // Not told: the CLI would pick a scope by itself, maybe another project's, so nothing runs.
     if (!own) throw new Error(noOwnEntry($, 'update'))
     const scope = scopeArgs(own)
-    // This install's own marketplace: effortless for users, effortless-dev on the dev channel.
+    // This install's own marketplace.
     await step(['plugin', 'marketplace', 'update', pluginId($).split('@')[1]])
     await step(['plugin', 'update', pluginId($), ...scope.args], scope.cwd)
     // The CLI also ends with 0 when it installed nothing (already up to date by its own look): only the version now in
@@ -4551,7 +4561,7 @@ async function runUpdateOnce($: EngineInterface, card: UpdateCard) {
       const root = await chatRoot($)
       if (!root || !version) return
       const entry: UpdatedEntry = { running: $.plugin.root, root, key: entryKey(own), version }
-      await $.store.set('updatedEntries', withUpdated(await keptUpdated($), entry))
+      await changeStored($, 'updatedEntries', held => withUpdated(asUpdatedEntries(held), entry))
     })().catch(() => undefined)
   } catch (error) {
     const message = String(error instanceof Error ? error.message : error)
@@ -4584,7 +4594,7 @@ async function runUpdateOnce($: EngineInterface, card: UpdateCard) {
     await update($, updateCard, () => ({ ...done, stage: 'done', at: now, detail: NEW_CHAT }))
     return
   }
-  await $.store.set('updatedTo', { version: done.version, note: done.note, at: now, session: await $.session.id().catch(() => undefined), ...(copyLine ? { copy: copyLine } : {}) })
+  await keep($, 'updatedTo', { version: done.version, note: done.note, at: now, session: await $.session.id().catch(() => undefined), ...(copyLine ? { copy: copyLine } : {}) })
   // Installed, not yet running: only the new code, once loaded, says "Loaded in this chat" (afterLoad).
   await update($, updateCard, () => ({ ...done, stage: 'done', at: now, detail: UPDATE_LOADING }))
   // The reload loads the new version here; where the app takes no command from a plugin, it is typed for Enter.
@@ -4775,7 +4785,7 @@ function updateCardTree($: EngineInterface, e: RenderInput<'AbovePrompt'>, card:
     $.ui.toast(r.isCopied ? 'リンクをコピーしました。' : 'effortless: リンクをコピーできませんでした')
   }
   const hide = async () => {
-    if (card.stage === 'offer') await $.store.set('updateHidden', { version: card.version, at: await $.clock.now() })
+    if (card.stage === 'offer') await keep($, 'updateHidden', { version: card.version, at: await $.clock.now() })
     await update($, updateCard, () => null)
   }
   const divider = (key: string) => (
@@ -5005,7 +5015,7 @@ const AUTO_GLOW_H = 37
 /** The cold band's rim: the Auto glow's light in ice, breathing slowly for as long as the band shows, so a cold chat
  * looks alive rather than parked. Placed by the clock (inPhase), so a redraw picks up where the breath was. */
 const COLD_GLOW_MS = 4200
-/** This install's id: effortless@effortless for users, effortless@effortless-dev on the dev channel. Read off the
+/** This install's id, effortless@effortless-ayumu for this fork. Read off the
  * cache path (…/plugins/cache/<marketplace>/effortless/<version>). */
 const pluginId = ($: EngineInterface) => `effortless@${marketplaceOf($)}`
 /** The marketplace an install came from, read off the same cache path; this fork's when the path is not a cache one. */
@@ -5126,7 +5136,6 @@ async function dashboardBand($: EngineInterface, e: RenderInput<'AbovePrompt'>) 
   }
   autoSeen = v.auto
   const effortNow = effortOf(v, v.modelNow ?? (await sessionModel($)))
-  const by = v.current?.by
   const reason = v.current
     ? `${PICKED_BY[v.current.by]}: ${v.current.why}`
     : v.auto
@@ -5145,8 +5154,6 @@ async function dashboardBand($: EngineInterface, e: RenderInput<'AbovePrompt'>) 
     // Desktop draws the context as a ring and a figure (as the swamp band does); the terminal says it in words.
     contextPercent: e.surface === 'terminal' && lastContext && lastContext.window ? lastContext.percent : null,
     reason: adviceNow ? `引き継ぎをおすすめ: ${adviceNow}` : config.hide.includes('reason') ? '' : reason,
-    // The last reply's cost is left out of the bar: it was noise there. lastTurn still records it.
-    last: null,
   })
   const toggleSettings = async () => {
     if (await read($, settingsOpen)) await closeSettings($)
@@ -5273,7 +5280,7 @@ async function dashboardBand($: EngineInterface, e: RenderInput<'AbovePrompt'>) 
           {!v.judging && v.auto && MODELS.find(m => m.key === v.modelNow) ? (
             <Text key="dash-model" color={DASH_DIM}>{` · ${MODELS.find(m => m.key === v.modelNow)!.label}`}</Text>
           ) : null}
-          {/* While the judge decides: the progress bar's thinking dots, as a plain image (its CSS still runs, and a
+          {/* While the judge decides: thinking dots, as a plain image (its CSS still runs, and a
               redraw does not restart it the way an interactive frame does). */}
           {v.judging && Svg ? (
             <Box key="dash-thinking" flexShrink={0} marginLeft={1} alignItems="center">
@@ -5316,7 +5323,7 @@ async function dashboardBand($: EngineInterface, e: RenderInput<'AbovePrompt'>) 
                 <Text dimColor wrap="truncate">{detail}</Text>
                 <Box key="dash-cache-tip" position="absolute" top={0} left={0} right={0} bottom={0} backgroundColor={DASH_BG}
                   display="none" hover={{ scope: 'dash-cache', display: 'flex' }}>
-                  <Text dimColor wrap="truncate">{hoverTips(v).cache}</Text>
+                  <Text dimColor wrap="truncate">{cacheTip(v)}</Text>
                 </Box>
               </Box>
             ) : null}
@@ -5630,6 +5637,18 @@ export const register: Register = (on, options) => {
   config = readConfig(options)
   applyTheme()
   pluginOptions = options
+  // The /clear a handoff asked for waits till Claude is idle: a message sent meanwhile, or another chat opened, would be
+  // cleared with it. Any other swap goes on untouched.
+  on('session.load', async ($, e, next) => {
+    const asked = clearAsked
+    if (!asked || !isClearAsked(e)) return next(e)
+    asked.why = await clearIsOver($, asked.moves, '別の会話が開かれました')
+    return asked.why === undefined ? next(e) : { skip: asked.why }
+  }).catch(($, e, next) => {
+    if (next.called || !clearAsked || !isClearAsked(e)) return next(e)
+    clearAsked.why = '会話の状態を確認できませんでした'
+    return { skip: clearAsked.why }
+  })
   on('session.compact', async ($, e, next) => {
     if (compactAskedIn !== '' && e.agentId === undefined && e.trigger === 'manual') {
       const now = await $.session.id().catch(() => '')
@@ -5645,7 +5664,8 @@ export const register: Register = (on, options) => {
         return { skip: `${held}ため` }
       }
     }
-    if (!settingsRead) await syncSettings($)
+    // Another chat may have picked another model for it since.
+    await syncSettings($)
     // The chat is compacted (typed, automatic, or the mod's own): the app's reading of the cache is not taken again till
     // the next response.
     if (e.agentId === undefined && e.trigger !== 'precompute') {
@@ -5680,6 +5700,11 @@ export const register: Register = (on, options) => {
         },
       ],
     }
+  }).catch(($, e, next) => {
+    // The compaction asked for here is not let through unlooked at: it may be another chat's, or under a subagent.
+    if (next.called || compactAskedIn === '' || e.agentId !== undefined || e.trigger !== 'manual') return next(e)
+    compactTurnedDown = true
+    return { skip: '会話の状態を確認できませんでした' }
   })
   on('session.start', async ($, e, next) => {
     sessionStarted = Date.now()
@@ -5715,9 +5740,10 @@ export const register: Register = (on, options) => {
     const [sid, , storedAuto, storedPick, setupDone] = await Promise.all([
       $.session.id().catch(() => '?'),
       syncSettings($),
-      $.store.get('isAuto').catch(() => null),
-      $.store.get('pick').catch(() => null) as Promise<Pick | null>,
-      $.store.get('setupDone').catch(() => null),
+      // Asked once more where they cannot be read: Auto switched off would be on again, and the guide open again.
+      $.store.get('isAuto').catch(() => $.store.get('isAuto')).catch(() => null),
+      $.store.get('pick').catch(() => $.store.get('pick')).catch(() => null) as Promise<Pick | null>,
+      $.store.get('setupDone').catch(() => $.store.get('setupDone')).catch(() => true),
     ])
     // Which chat this load serves, and when it started: each chat has its own render log.
     loadedSession = String(sid).slice(0, 8)
@@ -5854,9 +5880,6 @@ export const register: Register = (on, options) => {
       heldPick = null
       if (held && stillAuto) await choose($, staysAt(held, saving, true))
     }
-    // The newest reply's text: its last block carries the warning card (see AssistantMessage).
-    if (!e.agentId && e.reason === 'answer') await update($, lastAnswer, () => e.answer.trim())
-    if (!e.agentId && turnCost > 0) await update($, lastTurn, () => ({ cost: turnCost, ms: e.durationMs ?? 0 }))
     // A landed handoff card stays under the first reply after it, and goes with the next.
     if (!e.agentId) {
       await update($, handoffCard, card => (!card || cardRunning(card.kind) ? card : card.seen ? null : { ...card, seen: true }))
@@ -6058,7 +6081,6 @@ ${out}.md と .json に保存しました` }
         }
       }
     }
-    turnCost = 0
     // A landed handoff's card goes once the next message is sent.
     const card = await read($, handoffCard)
     if (card && (card.kind === 'done' || card.kind === 'copied')) await update($, handoffCard, () => null)
@@ -6073,6 +6095,8 @@ ${out}.md と .json に保存しました` }
     // (/compact, /clear, /model) and effortless's never are. The judge is told what the command is, since its name alone says little.
     const slash = text.trim().startsWith('/')
     const skill = slash && byPerson ? await typedSkill($, text) : undefined
+    // The judge below reads the settings another chat saved since; where none is asked they are read here.
+    if (byPerson && !wantsEffort) void syncSettings($)
     if (!byPerson || (slash && !skill) || !wantsEffort) return next(e)
     // Only the app's reminders, nothing the person wrote: the effort in force stays rather than the judge guessing.
     if (!text && !e.attachments?.length) return next(e)
@@ -6193,7 +6217,6 @@ ${text}` : text
       const answer = yield* next(request)
       // Inside the hook ($ calls after it returns are refused), and never allowed to break the request.
       if (e.agentId === undefined && answer?.usage) await cacheTouched($, answer.usage).catch(() => undefined)
-      if (e.agentId === undefined && answer?.usage) turnCost += weighted(answer.usage)
       return answer
     }
     if (e.agentId === undefined) await setTurnBusy($, true)
@@ -6213,7 +6236,7 @@ ${text}` : text
       const takesApp = isFirst && pickCarried && !(await read($, isAuto)) && (await read($, pick))?.effort !== seen
       if (isByPerson || takesApp) {
         await update($, isAuto, () => false)
-        await $.store.set('isAuto', false)
+        await keep($, 'isAuto', false)
         await choose($, { model: await sessionModel($), effort: seen, why: 'アプリの操作で選択', by: 'manual' })
         void proof($, `request ${e.index}: you set effort ${seen} yourself, Auto off`)
         // The app has no event for its effort picker: this is the first request after the pick, so say it plainly.
@@ -6279,7 +6302,7 @@ ${text}` : text
 
   // The only desktop UI: the effort in use, as purple text in the prompt footer, under the chat box, and a small
   // button that switches Auto off and on. A Button cannot be coloured and the footer draws no outline or tint, so
-  // plain Text is what is purple. While the judge decides it says "Deciding…", for a moment after Auto switches the level it says
+  // plain Text is what is purple. While the judge decides it says "判定中…", for a moment after Auto switches the level it says
   // "Low → High", and while Auto is off it says "Off" in the dim colour. Auto is switched with /effortless auto.
   on('ui.render', { component: 'SessionMode' }, async ($, e, next) => {
     // The dashboard look keeps all of this in the band above the prompt; the app's own footer shows.
@@ -6563,8 +6586,8 @@ ${text}` : text
       const dirty = Boolean(draft.key?.trim()) || Object.keys(changesIn(draft)).length > 0
       const hidden = (draft.hide ?? config.hide.join(',')).split(',').filter(Boolean)
       // The key the judge would use with this choice, so the panel, the Test and the judge name the same one.
-      const hasKey = Boolean(await jevKey($, shown.judge === 'haiku' ? 'auto' : shown.judge).catch(() => undefined))
-      const judgeName = shown.judge === 'haiku' ? 'Haiku' : hasKey ? 'Haiku + Jev' : 'Haiku'
+      const hasKey = shown.judge === 'jev' && Boolean(await jevKey($).catch(() => undefined))
+      const judgeName = hasKey ? 'Haiku + Jev' : 'Haiku'
       const summaries: Record<SettingsCard, string> = {
         effort: `${BIAS_WORDS[shown.bias + 2]} · ${shown.floor}〜${EFFORTS[Math.max(EFFORTS.indexOf(shown.floor), EFFORTS.indexOf(shown.ceiling))]}${shown.fableCeiling !== 'same' ? ` · Fable/Mythos は ${EFFORTS[Math.max(EFFORTS.indexOf(shown.floor), EFFORTS.indexOf(shown.fableCeiling))]} まで` : ''}${shown.helpers === 'on' ? ' · サブエージェントも判定' : ''}`,
         judge: tested && tested.ok !== null ? `${judgeName} · ${tested.ok ? '確認済み' : '確認に失敗'}` : judgeName,
@@ -6592,24 +6615,6 @@ ${text}` : text
       }
       // The terminal has no art and few rows: no gaps, one row under the title.
       const term = e.surface === 'terminal'
-      const iconKind = { [ICON_EFFORT]: 'effort', [ICON_JUDGE]: 'judge', [ICON_HANDOFF]: 'handoff', [ICON_SHOW]: 'show' } as const
-      const row = (key: string, label: string, icon: string, children: unknown[]) => (
-        <Box key={key} flexDirection="row" gap={1} alignItems="center">
-          <Box width={13} flexShrink={0} flexDirection="row" gap={1} alignItems="center">
-            <Box flexShrink={0} width={2} alignItems="center">
-              {Svg && !term ? (
-                <Svg source={rowIconSvg(iconKind[icon as keyof typeof iconKind], DASH_DIM)} alt={label} width={14} height={14} />
-              ) : (
-                <Text color={ACCENT}>{icon}</Text>
-              )}
-            </Box>
-            <Text dimColor>{label}</Text>
-          </Box>
-          <Box flexDirection="row" flexWrap="wrap" gap={1} alignItems="center" flexShrink={1}>
-            {children}
-          </Box>
-        </Box>
-      )
       // The terminal's dropdown opens its list inside the wrapping row, which jumps the layout and is hard to click.
       // There a short list is a row of buttons, the picked one boxed; a long one (the skills) stays a dropdown.
       // row: a row of buttons in the terminal whatever its length (Fable max has six short choices).
@@ -6793,10 +6798,9 @@ ${text}` : text
               <Text dimColor wrap="truncate">{shown.helpers === 'on' ? 'エフォートを medium 以上で個別に判定します' : '会話と同じエフォートで動かします'}</Text>
             </Box>,
 ] : card === 'judge' ? [
-            pick({ key: "settings-judge-pick", value: shown.judge === 'haiku' ? 'haiku' : 'auto', options: [{ value: 'auto', label: hasKey ? 'Haiku + Jev' : 'Haiku（Jev を追加可）' }, { value: 'haiku', label: 'Haiku のみ' }],
-              // Back from Haiku alone, the judge is again the one that was in force: Jev also reads its key from the file.
-              onSelect: v => set('judge')(v === 'haiku' ? 'haiku' : config.judge === 'jev' ? 'jev' : 'auto') }),
-            ...(shown.judge !== 'haiku'
+            pick({ key: "settings-judge-pick", value: shown.judge, options: [{ value: 'haiku', label: 'Haiku のみ' }, { value: 'jev', label: shown.judge === 'jev' && !hasKey ? 'Haiku + Jev（キーが必要）' : 'Haiku + Jev' }],
+              onSelect: set('judge') }),
+            ...(shown.judge === 'jev'
               ? [field('key-field', <Input key="settings-key" placeholder={hasKey ? 'キーは保存済み（貼り付けで変更）' : 'TypeSafe のキーを貼り付け'}
                   value={draft.key ?? ''} submitLabel="確定" onInput={set('key')} onSubmit={set('key')} />, 38)]
               : []),

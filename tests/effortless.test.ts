@@ -1,8 +1,8 @@
 import { describe, expect, mock, test as baseTest } from 'claude-code/testing'
 import type { On } from 'claude-code'
 import type { Engine } from 'claude-code/testing'
-import { savedOnly, staysAt, contextShare, helperFloor, namedEffort, hotVisible, syncPlan, sameFolder, ownEntry, chatEntryOf, asUpdatedEntries, updatedFor, withUpdated, mayCopyIntoRunning, skipsReload, scopeArgs, folderOf, tipped, bounded, ceilingFor, modelCapped, helperCapped, loosestCeiling, heldToModel, judgedWhy, handoffEvidence, parseHandoffAnswer, withJevKey, parseVerdict, capped, resetLabel, HANDOFF_PROMPT, HANDOFF_FULL_PROMPT, handoffMessage, handoffStart, ownCommand, withAttachments, withMidTurn, helperQuestion, clipped, endsOnQuestion, keepsEffort, benchGrade, benchReport, judgeFailure, failureMessage, failureKind, jevModelOf, jevTested, contextFrom, userText, readConfig, asSpent, cacheColor, cacheLabel, cacheClock, cacheSafe, cacheTtlOf, mostlyCached, isFollowUp, parseJevAnswer, parseJevKey, savedText, forkOutcome, setupNext, setupBack, setupCounter, dashboardLines, flashColor, handoffGlowStep, weighted, handoffLook, isNewer, latestRelease, updateSnoozed, updateFailure, claudeCandidates, noClaudeHint, compactTranscript, judgeGlowSvg, judgeGlowAt, judgeBrightnessAt, JUDGE_RISE_MS, JUDGE_FADE_MS, JUDGE_STEP_MS, JUDGE_PIECE_MS, marketplaceFromRoot, drawLine, drawLogged, updateLine, logDirOf, logFileOf, namedLines, renderLogName, timingLogName, newTimingBuffer, pushTiming } from '../hooks/register'
-import { ART_COLUMNS, artFrame, artPixel, MOVING } from '../hooks/art'
+import { pastedKey, savedOnly, staysAt, contextShare, helperFloor, namedEffort, hotVisible, syncPlan, sameFolder, ownEntry, chatEntryOf, asUpdatedEntries, updatedFor, withUpdated, mayCopyIntoRunning, skipsReload, scopeArgs, folderOf, tipped, bounded, ceilingFor, modelCapped, helperCapped, loosestCeiling, heldToModel, judgedWhy, handoffEvidence, parseHandoffAnswer, withJevKey, parseVerdict, capped, resetLabel, HANDOFF_PROMPT, HANDOFF_FULL_PROMPT, handoffMessage, handoffStart, ownCommand, withAttachments, withMidTurn, helperQuestion, clipped, endsOnQuestion, keepsEffort, benchGrade, benchReport, judgeFailure, failureMessage, failureKind, jevModelOf, jevTested, contextFrom, userText, readConfig, asSpent, cacheColor, cacheLabel, cacheClock, cacheSafe, cacheTtlOf, mostlyCached, isFollowUp, parseJevAnswer, parseJevKey, savedText, forkOutcome, setupNext, setupBack, setupCounter, dashboardLines, flashColor, handoffGlowStep, weighted, handoffLook, isNewer, latestRelease, updateSnoozed, updateFailure, claudeCandidates, noClaudeHint, compactTranscript, judgeGlowSvg, judgeGlowAt, judgeBrightnessAt, JUDGE_RISE_MS, JUDGE_FADE_MS, JUDGE_PIECE_MS, marketplaceFromRoot, drawLine, drawLogged, updateLine, logDirOf, logFileOf, namedLines, renderLogName, timingLogName, newTimingBuffer, pushTiming } from '../hooks/register'
+import { artFrame, artPixel, MOVING } from '../hooks/art'
 import { isLight, lightHex, lightProps, setLight, setTheme, themedEls, themedSvg, tint, tintHex } from '../hooks/theme'
 
 
@@ -148,15 +148,23 @@ const DESK_BAND = { plugin: 'effortless', surface: 'desktop', ...BAND } as never
 /** For the tests that walk the clock through an hour or more of 15 s ticks: on a busy machine they outlast 5 s. */
 const LONG = { timeoutMs: 20_000 }
 
-/** What a mounted tree draws, as text: its elements, props and strings. */
-/** Nothing shows above the prompt on desktop: only the hidden hover cards, revealed by hovering the footer. */
-async function noBand($: Engine, at: never) {
-  const ui = await $.ui.mount(at)
-  const text = await drawn(ui)
-  expect(text).toContain('hover-cards')
-  expect(text).not.toMatch(/"key":"(settings|setup|down|hot|cold|swamp)"/)
-  await ui.unmount()
+/** Toasts said, in order. */
+function toastsOf(on: On): string[] {
+  const said: string[] = []
+  on('ui.toast', (_$, e) => {
+    said.push(String((e as { text?: string }).text ?? e))
+    return { value: undefined } as never
+  })
+  return said
 }
+
+/** The value a control shows. */
+async function valueOf(ui: Awaited<ReturnType<Engine['ui']['mount']>>, key: string): Promise<unknown> {
+  const node = (await ui.find({ key })) as unknown as Record<string, unknown> | undefined
+  return ((node?.props ?? node) as Record<string, unknown> | undefined)?.value
+}
+
+/** What a mounted tree draws, as text: its elements, props and strings. */
 
 async function drawn(ui: { drawn: () => Promise<unknown> }): Promise<string> {
   return JSON.stringify(await ui.drawn())
@@ -278,7 +286,7 @@ describe('auto', () => {
     expect(sent[0]).toEqual({ model: 'claude-opus-5-5', effort: 'high' })
   })
 
-  test('Jev on TypeSafe decides when TYPESAFE_API_KEY is set, with typed questions, and Haiku is not asked', async ($, on) => {
+  test('Jev on TypeSafe decides when TYPESAFE_API_KEY is set, with typed questions, and Haiku is not asked', { options: { judge: 'jev' } } as never, async ($, on) => {
     engine(on, { TYPESAFE_API_KEY: 'k' })
     mock.clock(on)
     const asked = judgeSays(on, '{"model":"haiku","effort":"low","why":"x"}')
@@ -681,6 +689,13 @@ describe('helpers', () => {
     expect(parseJevKey('TYPESAFE_API_KEY=abc')).toBe('abc')
     expect(parseJevKey('X=1\n  TYPESAFE_API_KEY = "q w" \n')).toBe('q w')
     expect(parseJevKey('TYPESAFE_API_KEY=')).toBeUndefined()
+    // An empty line does not take the next one's value for the key.
+    for (const nl of ['\n', '\r\n']) expect(parseJevKey(`TYPESAFE_API_KEY=${nl}OTHER=secret${nl}`)).toBeUndefined()
+    expect(parseJevKey('A=1\r\nTYPESAFE_API_KEY=abc\r\nB=2\r\n')).toBe('abc')
+    expect(pastedKey(' sk-1 ')).toBe('sk-1')
+    expect(pastedKey('TYPESAFE_API_KEY="sk-1"')).toBe('sk-1')
+    expect(pastedKey('TYPESAFE_API_KEY=')).toBeUndefined()
+    expect(pastedKey('  ')).toBeUndefined()
     expect(parseJevKey('OTHER=1')).toBeUndefined()
   })
 
@@ -1517,7 +1532,7 @@ describe('band', () => {
 })
 
 describe('review fixes', () => {
-  test('a Jev endpoint that never answers holds the prompt only for the timeout, then Haiku judges', async ($, on) => {
+  test('a Jev endpoint that never answers holds the prompt only for the timeout, then Haiku judges', { options: { judge: 'jev' } } as never, async ($, on) => {
     engine(on, { TYPESAFE_API_KEY: 'k' })
     const mocked = mock.clock(on)
     const asked = judgeSays(on, '{"model":"sonnet","effort":"low","why":"x"}')
@@ -1533,7 +1548,7 @@ describe('review fixes', () => {
     expect(sent[0].effort).toBe('low')
   })
 
-  test('Jev answering with an error status falls through to Haiku', async ($, on) => {
+  test('Jev answering with an error status falls through to Haiku', { options: { judge: 'jev' } } as never, async ($, on) => {
     engine(on, { TYPESAFE_API_KEY: 'k' })
     mock.clock(on)
     const asked = judgeSays(on, '{"model":"sonnet","effort":"low","why":"x"}')
@@ -1578,17 +1593,14 @@ describe('review fixes', () => {
 })
 
 describe('judge choice (plugin settings)', () => {
-  const chat = (content: string) =>
-    JSON.stringify({ choices: [{ message: { content } }], usage: { prompt_tokens: 300, completion_tokens: 20 } })
-
-  test('readConfig: an unknown or empty judge is auto, values are trimmed', () => {
-    expect(readConfig(undefined).judge).toBe('auto')
-    expect(readConfig({ judge: 'gpt' }).judge).toBe('auto')
-    // The Custom judge is gone: a saved 'custom' reads as auto.
-    expect(readConfig({ judge: 'custom' }).judge).toBe('auto')
+  test('readConfig: Jev only where it was picked, else Haiku; values are trimmed', () => {
+    expect(readConfig(undefined).judge).toBe('haiku')
+    // The app's own value; also what the setup guide of 1.72.38 and before kept for "Just Haiku".
+    expect(readConfig({ judge: 'auto' }).judge).toBe('haiku')
+    expect(readConfig({ judge: 'gpt' }).judge).toBe('haiku')
     expect(readConfig({ judge: ' jev ' }).judge).toBe('jev')
     expect(readConfig({})).toEqual({
-      judge: 'auto',
+      judge: 'haiku',
       typesafeKey: '',
       handoffSkill: '',
       handoffAfter: 'continue',
@@ -1722,7 +1734,7 @@ describe('model-aware effort', () => {
     expect(seen[0].system).toContain('Opus at medium does about what Sonnet does at high')
   })
 
-  test('Jev gets the model in use and the same rule', async ($, on) => {
+  test('Jev gets the model in use and the same rule', { options: { judge: 'jev' } } as never, async ($, on) => {
     engine(on, { TYPESAFE_API_KEY: 'k' }, 'claude-opus-5-5')
     mock.clock(on)
     const bodies: Record<string, any>[] = []
@@ -1954,6 +1966,151 @@ describe('settings kept in the store', () => {
   }
   const send = ($: Engine, text = 'refactor the sync engine end to end') => $.prompt.submit({ text, wait: false, origin: { kind: 'composer' } })
 
+  test('a key alone sends nothing to Jev: not with nothing picked, nor with the "auto" that Just Haiku was kept as', { options: { typesafeKey: 'k' } } as never, async ($, on) => {
+    const stored: Record<string, unknown> = { setupDone: true }
+    engine(on, { TYPESAFE_API_KEY: 'k' }, 'claude-opus-5-5', [], stored, true)
+    mock.clock(on)
+    const fetched = jevAsked(on)
+    const asked = judgeSays(on, '{"effort":"low","why":"x"}')
+    await start($, on)
+    await send($)
+    stored.savedSettings = { judge: 'auto' }
+    await send($, 'now split the relay into two modules')
+    expect(asked.length).toBe(2)
+    expect(fetched).toEqual([])
+    await $.command.run({ command: 'effortless', args: '' })
+    const panel = await $.ui.mount(DESK_BAND)
+    await panel.press({ key: 'settings-card-judge' })
+    expect(await valueOf(panel, 'settings-judge-pick')).toBe('haiku')
+    expect(await panel.find({ key: 'settings-key' })).toBeUndefined()
+    await panel.select({ key: 'settings-judge-pick', value: 'jev' })
+    await panel.press({ key: 'settings-save' })
+    await panel.unmount()
+    expect(stored.savedSettings).toEqual({ judge: 'jev' })
+    await send($, 'and then the parser into three')
+    expect(fetched.length).toBe(1)
+  })
+
+  test('Skip in the guide with a TypeSafe key there sends nothing to Jev', async ($, on) => {
+    engine(on, { TYPESAFE_API_KEY: 'k' }, 'claude-opus-5-5', [], {}, true)
+    mock.clock(on)
+    const fetched = jevAsked(on)
+    const asked = judgeSays(on, '{"effort":"low","why":"x"}')
+    await start($, on)
+    const band = await $.ui.mount(DESK_BAND)
+    await band.press({ key: 'setup-skip' })
+    await band.unmount()
+    await send($)
+    expect(asked.length).toBe(1)
+    expect(fetched).toEqual([])
+  })
+
+  test('settings that stay unreadable are told once as why Jev is not asked', { options: { judge: 'jev' } } as never, async ($, on) => {
+    const stored: Record<string, unknown> = { setupDone: true }
+    Object.defineProperty(stored, 'savedSettings', { enumerable: true, get: () => { throw new Error('store unreadable') } })
+    engine(on, { TYPESAFE_API_KEY: 'k' }, 'claude-opus-5-5', [], stored, true)
+    mock.clock(on)
+    jevAsked(on)
+    judgeSays(on, '{"effort":"low","why":"x"}')
+    const said = toastsOf(on)
+    await start($, on)
+    await send($)
+    expect(said.filter(s => s.includes('設定を読み込めませんでした'))).toHaveLength(0)
+    await send($, 'now split the relay into two modules')
+    await send($, 'and then the parser into three')
+    expect(said.filter(s => s.includes('設定を読み込めませんでした'))).toHaveLength(1)
+  })
+
+  test('a store that knows no versions (an older Claude Code) is not written over', async ($, on) => {
+    const held = { judge: 'haiku', autoHandoff: '80' }
+    const stored: Record<string, unknown> = { setupDone: true, savedSettings: held }
+    const written: string[] = []
+    on('store.get', ((_$: unknown, e: { key: string }) => ({ value: e.key in stored ? stored[e.key] : null })) as never)
+    on('store.set', ((_$: unknown, e: StoreSet) => {
+      written.push(e.key)
+      stored[e.key] = e.value
+      return { value: undefined }
+    }) as never)
+    asTheApp(on)
+    mock.env(on, {})
+    on('session.messages', () => ({ value: [] }) as never)
+    on('session.model', () => ({ value: 'claude-opus-5-5' }))
+    on('command.list', () => ({ value: [] as never }))
+    mock.clock(on)
+    const said = toastsOf(on)
+    await start($, on)
+    await pickJudge($, 'jev')
+    expect(written).not.toContain('savedSettings')
+    expect(stored.savedSettings).toBe(held)
+    expect(said.join(' ')).toContain('設定を保存できませんでした')
+  })
+
+  test('Auto switched where the store refuses it: it holds in this chat, and is said to be for this chat only', async ($, on) => {
+    const stored: Record<string, unknown> = { setupDone: true }
+    engine(on, {}, 'claude-opus-5-5', [], stored, (e, set) => {
+      if (e.key === 'isAuto' || e.key === 'pick') throw new Error('locked by another chat')
+      return set(e)
+    })
+    mock.clock(on)
+    const asked = judgeSays(on, '{"effort":"low","why":"x"}')
+    const said = toastsOf(on)
+    await start($, on)
+    expect((await $.command.run({ command: 'effortless', args: 'auto' })).text).toContain('オフ')
+    expect(said.join(' ')).toContain('この会話だけに効きます')
+    await send($)
+    expect(asked.length).toBe(0)
+    // The judge's own pick needs no word: it is kept only for a chat that starts with Auto off.
+    await $.command.run({ command: 'effortless', args: 'auto' })
+    const before = said.length
+    await send($)
+    expect(asked.length).toBe(1)
+    expect(said.length).toBe(before)
+  })
+
+  test('a store that fails once at the start: Auto stays off and the guide stays closed', async ($, on) => {
+    const stored: Record<string, unknown> = { setupDone: true, isAuto: false }
+    const failed = new Set<string>()
+    const versions = versionsOf(stored)
+    on('store.get', ((_$: unknown, e: { key: string }) => {
+      if ((e.key === 'isAuto' || e.key === 'setupDone') && !failed.has(e.key)) {
+        failed.add(e.key)
+        throw new Error('locked by another chat')
+      }
+      return { value: stored[e.key] ?? null, version: versions.of(e.key) }
+    }) as never)
+    on('store.set', ((_$: unknown, e: StoreSet) => versions.set(e)) as never)
+    asTheApp(on)
+    mock.env(on, {})
+    on('prompt.submit', (_$, e) => ({ text: e.text }))
+    on('session.messages', () => ({ value: [] }) as never)
+    on('session.model', () => ({ value: 'claude-opus-5-5' }))
+    on('command.list', () => ({ value: [] as never }))
+    mock.clock(on)
+    const asked = judgeSays(on, '{"effort":"low","why":"x"}')
+    await start($, on)
+    expect(failed.size).toBe(2)
+    await send($)
+    expect(asked.length).toBe(0)
+    const band = await $.ui.mount(DESK_BAND)
+    expect(await band.find({ key: 'setup-haiku' })).toBeUndefined()
+    await band.unmount()
+  })
+
+  test('the model picked for Compact in another chat holds in this one, with Auto off too', async ($, on) => {
+    const stored: Record<string, unknown> = { setupDone: true, isAuto: false }
+    engine(on, {}, 'claude-opus-5-5', [], stored, true)
+    mock.clock(on)
+    const asked = judgeSays(on, 'x'.repeat(400))
+    on('session.compact', () => ({ messages: [{ role: 'user', text: 'The summary.', toolUses: [] }] }) as never)
+    await start($, on)
+    const compact = () => $.session.compact({ trigger: 'manual', messages: [{ role: 'user', text: 'The chat.', toolUses: [] }] } as never)
+    await compact()
+    expect(asked.length).toBe(1)
+    stored.savedSettings = { compactWith: 'session' }
+    await compact()
+    expect(asked.length).toBe(1)
+  })
+
   test('a kept judge is the one asked', { options: { judge: 'jev' } } as never, async ($, on) => {
     engine(on, { TYPESAFE_API_KEY: 'k' }, 'claude-opus-5-5', [], { setupDone: true, savedSettings: { judge: 'haiku' } }, true)
     mock.clock(on)
@@ -2058,7 +2215,7 @@ describe('settings kept in the store', () => {
     await $.command.run({ command: 'effortless', args: '' })
     const panel = await $.ui.mount(DESK_BAND)
     await panel.press({ key: 'settings-card-judge' })
-    await panel.select({ key: 'settings-judge-pick', value: 'auto' })
+    await panel.select({ key: 'settings-judge-pick', value: 'jev' })
     stored.savedSettings = { judge: 'jev' }
     await panel.select({ key: 'settings-judge-pick', value: 'haiku' })
     await panel.press({ key: 'settings-back' })
@@ -2069,7 +2226,7 @@ describe('settings kept in the store', () => {
     await panel.unmount()
   })
 
-  test('a key pasted while another chat picked Haiku alone is kept, and Jev with it', async ($, on) => {
+  test('a key pasted while another chat picked Haiku alone is kept, and Jev with it', { options: { judge: 'jev' } } as never, async ($, on) => {
     const stored: Record<string, unknown> = { setupDone: true }
     engine(on, { USERPROFILE: 'C:/Users/x' }, 'claude-opus-5-5', [], stored, true)
     mock.clock(on)
@@ -2252,9 +2409,8 @@ describe('setup guide', () => {
     await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
     await $.command.run({ command: 'effortless', args: 'settings' })
     const panel = await $.ui.mount(DESK)
-    expect(await drawn(panel)).toContain('Haiku')
     await panel.press({ key: 'settings-card-judge' })
-    expect(await drawn(panel)).not.toContain('custom')
+    expect(await valueOf(panel, 'settings-judge-pick')).toBe('haiku')
     await panel.unmount()
     expect(stored.savedSettings).toEqual({ judge: 'haiku' })
   })
@@ -2525,7 +2681,7 @@ describe('judge failures are said', () => {
     expect(failureKind('Jev に接続できませんでした')).toBe('Jev に接続できませんでした')
   })
 
-  test("Jev's 400: the toast says the server's reason once, even when its words change, and masks the key", async ($, on) => {
+  test("Jev's 400: the toast says the server's reason once, even when its words change, and masks the key", { options: { judge: 'jev' } } as never, async ($, on) => {
     const key = 'ts-key-0123456789'
     engine(on, { TYPESAFE_API_KEY: key })
     mock.clock(on)
@@ -2551,7 +2707,7 @@ describe('judge failures are said', () => {
     expect(said.join(' ')).not.toContain(key)
   })
 
-  test('the judge-down band shows the reason; once closed it stays closed for new words, and returns for a new kind', async ($, on) => {
+  test('the judge-down band shows the reason; once closed it stays closed for new words, and returns for a new kind', { options: { judge: 'jev' } } as never, async ($, on) => {
     engine(on, { TYPESAFE_API_KEY: 'ts-key-0123456789' })
     mock.clock(on)
     judgeSays(on, '{"model":"sonnet","effort":"low","why":"x"}')
@@ -2579,7 +2735,7 @@ describe('judge failures are said', () => {
     await band.unmount()
   })
 
-  test('Jev out of credits: the person is told once, and Haiku judges', async ($, on) => {
+  test('Jev out of credits: the person is told once, and Haiku judges', { options: { judge: 'jev' } } as never, async ($, on) => {
     engine(on, { TYPESAFE_API_KEY: 'k' })
     mock.clock(on)
     const asked = judgeSays(on, '{"model":"sonnet","effort":"low","why":"x"}')
@@ -2596,7 +2752,7 @@ describe('judge failures are said', () => {
     expect(said[0]).toContain('当面は Haiku が判定します')
   })
 
-  test('the Jev request is canceled shortly after the judge gives up on it', async ($, on) => {
+  test('the Jev request is canceled shortly after the judge gives up on it', { options: { judge: 'jev' } } as never, async ($, on) => {
     engine(on, { TYPESAFE_API_KEY: 'k' })
     mock.clock(on)
     judgeSays(on, '{"model":"sonnet","effort":"low","why":"x"}')
@@ -2618,7 +2774,7 @@ describe('judge failures are said', () => {
     return said
   }
 
-  test('a stalled Jev is told as a timeout', async ($, on) => {
+  test('a stalled Jev is told as a timeout', { options: { judge: 'jev' } } as never, async ($, on) => {
     engine(on, { TYPESAFE_API_KEY: 'k' })
     const mocked = mock.clock(on)
     judgeSays(on, '{"model":"sonnet","effort":"low","why":"x"}')
@@ -2632,7 +2788,7 @@ describe('judge failures are said', () => {
     expect(said).toEqual(['effortless: Jev が時間内に応答しませんでした。当面は Haiku が判定します。'])
   })
 
-  test('one Jev timeout alone is not told', async ($, on) => {
+  test('one Jev timeout alone is not told', { options: { judge: 'jev' } } as never, async ($, on) => {
     engine(on, { TYPESAFE_API_KEY: 'k' })
     const mocked = mock.clock(on)
     const asked = judgeSays(on, '{"model":"sonnet","effort":"low","why":"x"}')
@@ -2652,7 +2808,7 @@ describe('judge failures are said', () => {
     expect(asked.length).toBe(1)
   })
 
-  test('an answer between two Jev failures starts the count over', async ($, on) => {
+  test('an answer between two Jev failures starts the count over', { options: { judge: 'jev' } } as never, async ($, on) => {
     engine(on, { TYPESAFE_API_KEY: 'k' })
     mock.clock(on)
     judgeSays(on, '{"model":"sonnet","effort":"low","why":"x"}')
@@ -2671,7 +2827,7 @@ describe('judge failures are said', () => {
     expect(said).toEqual(['effortless: Jev に接続できませんでした。当面は Haiku が判定します。'])
   })
 
-  test('a failed request whose words say timeout is not taken for the judge giving up', async ($, on) => {
+  test('a failed request whose words say timeout is not taken for the judge giving up', { options: { judge: 'jev' } } as never, async ($, on) => {
     engine(on, { TYPESAFE_API_KEY: 'k' })
     mock.clock(on)
     judgeSays(on, '{"model":"sonnet","effort":"low","why":"x"}')
@@ -2786,7 +2942,7 @@ describe('short answers to a question', () => {
     expect(asked.length).toBe(2)
   })
 
-  test('Jev unsure: Haiku makes the call', async ($, on) => {
+  test('Jev unsure: Haiku makes the call', { options: { judge: 'jev' } } as never, async ($, on) => {
     engine(on, { TYPESAFE_API_KEY: 'k' }, 'claude-sonnet-5-5')
     mock.clock(on)
     const asked = judgeSays(on, '{"model":"sonnet","effort":"low","why":"x"}')
@@ -3160,16 +3316,6 @@ describe('handoff', () => {
     on('turn.start', (_$, e) => ({ turnId: e.turnId }))
     on('session.end', (_$, e) => ({ sessionId: e.sessionId }) as never)
     return { forked, ran, submitted }
-  }
-
-  /** Toasts said, in order. */
-  function toastsOf(on: On): string[] {
-    const said: string[] = []
-    on('ui.toast', (_$, e) => {
-      said.push(String((e as { text?: string }).text ?? e))
-      return { value: undefined } as never
-    })
-    return said
   }
 
   /** A subagent in the background, as $.agent.list() reports it: its status can be changed as the test goes. */
@@ -3916,7 +4062,7 @@ describe('handoff', () => {
   test('the ready band shows the start of the written handoff on one line', () => {
     expect(handoffStart('\n  Goal: a.\n\n- Done: b\n')).toBe('Goal: a. - Done: b')
     expect(handoffStart('x'.repeat(200))).toHaveLength(140)
-    expect(handoffStart('  ')).toBe('(empty)')
+    expect(handoffStart('  ')).toBe('')
     // Cut by characters: an emoji (two UTF-16 units) is never split.
     expect(Array.from(handoffStart('😀'.repeat(200)))).toEqual([...Array(139).fill('😀'), '…'])
   })
@@ -4320,6 +4466,77 @@ describe('handoff', () => {
       await footer.unmount()
     })
   }
+
+  // On the desktop the /clear waits its turn, and raises session.load where it runs (seen on 2.1.355 over the SDK): what
+  // came about meanwhile, and whether the chat is cleared then.
+  for (const [what, c] of Object.entries({
+    'nothing happened': { clears: true, toast: '' },
+    'another chat was opened': { clears: false, toast: '先に別の会話が開かれました' },
+    'a message was sent and answered': { clears: false, toast: '先に別の作業が始まりました' },
+    'a subagent began': { clears: false, toast: 'サブエージェント 1 件が作業中のため' },
+  })) {
+    test(`a /clear that waited while ${what}: ${c.clears ? 'the chat is cleared' : 'no chat is cleared, and the handoff is copied'}`, async ($, on) => {
+      const chat = { id: 'chat-a' }
+      const agent = oneAgent(on)
+      agent.status = 'completed'
+      const cleared: string[] = []
+      const { submitted } = handoffEngine(on, [], {
+        chat: () => chat.id,
+        run: async command => {
+          if (command !== 'clear') return { text: 'ok' }
+          if (what === 'another chat was opened') {
+            await $.session.end({ reason: 'resume', sessionId: 'chat-a' } as never)
+            chat.id = 'chat-b'
+          }
+          if (what === 'a subagent began') agent.status = 'running'
+          if (what === 'a message was sent and answered') {
+            await startTurn($, 't1', 'one more thing')
+            await $.turn.complete({ turnId: 't1', answer: 'Done.', durationMs: 1, isAborted: false, reason: 'answer' } as never)
+          }
+          const got = await $.session.load({ messages: [] } as never).catch(() => undefined)
+          return { text: got?.skip ? `Not cleared · ${got.skip}` : 'ok' }
+        },
+      })
+      on('session.load', async () => {
+        cleared.push(chat.id)
+        await asApp.clear($, chat.id)
+        chat.id = 'chat-cleared'
+        throw new Error('only the app may answer an id')
+      })
+      const copied: string[] = []
+      on('ui.copy', (_$, e) => {
+        copied.push(e.text)
+        return { value: { isCopied: true } } as never
+      })
+      const toasts = toastsOf(on)
+      const mocked = mock.clock(on)
+      await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
+      const footer = await $.ui.mount(FOOTER)
+      await handOff($, footer, ['handoff-quick'])
+      await mocked.advance(2500)
+      expect(cleared).toEqual(c.clears ? ['chat-a'] : [])
+      expect(submitted.some(t => t.includes('Goal: quick.'))).toBe(c.clears)
+      expect(copied.some(t => t.includes('Goal: quick.'))).toBe(!c.clears)
+      expect(toasts.join(' ')).toContain(c.toast)
+      await footer.unmount()
+    })
+  }
+
+  test('a swap of the chat that no handoff asked for goes on untouched', async ($, on) => {
+    handoffEngine(on)
+    const agent = oneAgent(on)
+    agent.status = 'running'
+    const loads: unknown[] = []
+    on('session.load', (_$, e) => {
+      loads.push(e.id ?? 'clear')
+      return { skip: 'seen' } as never
+    })
+    mock.clock(on)
+    await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
+    await $.session.load({ messages: [] } as never)
+    await $.session.load({ id: 'chat-b' } as never)
+    expect(loads).toEqual(['clear', 'chat-b'])
+  })
 
   // In the terminal the chat is swapped by $.session.load: at once, or refused with nothing changed (measured on 2.1.354:
   // under a turn, under an open dialog such as the /resume list, by a hook's veto). What it answers each time, and what
@@ -5796,7 +6013,7 @@ describe('running hot and judge down', () => {
     await band.unmount()
   })
 
-  test('a failing judge shows the judge-down band until it answers again', async ($, on) => {
+  test('a failing judge shows the judge-down band until it answers again', { options: { judge: 'jev' } } as never, async ($, on) => {
     engine(on, { TYPESAFE_API_KEY: 'k' })
     mock.clock(on)
     judgeSays(on, '{"model":"sonnet","effort":"low","why":"x"}')
@@ -5820,7 +6037,7 @@ describe('running hot and judge down', () => {
     await drawsNothing($, DESK_BAND)
   })
 
-  test('one failing judge call alone shows no judge-down band', async ($, on) => {
+  test('one failing judge call alone shows no judge-down band', { options: { judge: 'jev' } } as never, async ($, on) => {
     engine(on, { TYPESAFE_API_KEY: 'k' })
     mock.clock(on)
     const asked = judgeSays(on, '{"model":"sonnet","effort":"low","why":"x"}')
@@ -5846,7 +6063,7 @@ describe('running hot and judge down', () => {
     await drawsNothing($, DESK_BAND)
   })
 
-  test('the count of Jev failures: a slow Test keeps it, a quick Test and a saved key start it over', { options: { layout: 'default' } } as never, async ($, on) => {
+  test('the count of Jev failures: a slow Test keeps it, a quick Test and a saved key start it over', { options: { judge: 'jev', layout: 'default' } } as never, async ($, on) => {
     engine(on, { TYPESAFE_API_KEY: 'k', USERPROFILE: 'C:/Users/x' })
     const mocked = mock.clock(on)
     judgeSays(on, '{"model":"sonnet","effort":"low","why":"x"}')
@@ -5916,7 +6133,7 @@ describe('running hot and judge down', () => {
     expect(await shows()).toBe(true)
   })
 
-  test('switching to Haiku only starts the count of Jev failures over', { options: { layout: 'default' } } as never, async ($, on) => {
+  test('switching to Haiku only starts the count of Jev failures over', { options: { judge: 'jev', layout: 'default' } } as never, async ($, on) => {
     engine(on, { TYPESAFE_API_KEY: 'k', USERPROFILE: 'C:/Users/x' })
     const mocked = mock.clock(on)
     judgeSays(on, '{"model":"sonnet","effort":"low","why":"x"}')
@@ -5939,7 +6156,7 @@ describe('running hot and judge down', () => {
     }
     await $.prompt.submit({ text: 'refactor the sync engine end to end', wait: false, origin: { kind: 'composer' } })
     await pickJudge('haiku')
-    await pickJudge('auto')
+    await pickJudge('jev')
     // Jev is asked again and fails once: the failure from before Haiku only does not count.
     await $.prompt.submit({ text: 'then split the sync engine into modules', wait: false, origin: { kind: 'composer' } })
     const band = await $.ui.mount(DESK_BAND)
@@ -5947,7 +6164,7 @@ describe('running hot and judge down', () => {
     await band.unmount()
   })
 
-  test('a Test slower than the judge leaves the judge-down band, a quick one clears it, and the judge failing during a Test is still told', { options: { layout: 'default' } } as never, async ($, on) => {
+  test('a Test slower than the judge leaves the judge-down band, a quick one clears it, and the judge failing during a Test is still told', { options: { judge: 'jev', layout: 'default' } } as never, async ($, on) => {
     engine(on, { TYPESAFE_API_KEY: 'k' })
     const mocked = mock.clock(on)
     judgeSays(on, '{"model":"sonnet","effort":"low","why":"x"}')
@@ -6004,7 +6221,7 @@ describe('running hot and judge down', () => {
     await after.unmount()
   })
 
-  test('a Test with a key the judge does not use leaves the judge-down band; one with the judge key clears it', { options: { layout: 'default' } } as never, async ($, on) => {
+  test('a Test with a key the judge does not use leaves the judge-down band; one with the judge key clears it', { options: { judge: 'jev', layout: 'default' } } as never, async ($, on) => {
     engine(on, { TYPESAFE_API_KEY: 'k' })
     mock.clock(on)
     judgeSays(on, '{"model":"sonnet","effort":"low","why":"x"}')
@@ -6059,7 +6276,7 @@ describe('running hot and judge down', () => {
     const band = await $.ui.mount(DESK_BAND)
     await band.press({ key: 'dash-settings' })
     await band.press({ key: 'settings-card-judge' })
-    await band.select({ key: 'settings-judge-pick', value: 'auto' })
+    await band.select({ key: 'settings-judge-pick', value: 'jev' })
     await band.input({ key: 'settings-key', text: 'tk-new' })
     await band.press({ key: 'settings-judge-test' })
     const line = (await band.findAll({ type: 'Text' })).map(t => t.text).find(t => /^[✓✗]/.test(t))
@@ -6106,7 +6323,7 @@ describe('running hot and judge down', () => {
     return { said: said.join(' | '), shows, envFile: files['C:/Users/x/.config/jev/.env'] }
   }
 
-  test('a key saved while TYPESAFE_API_KEY is set leaves the judge-down band, and says the judge uses the variable', { options: { layout: 'default' } } as never, async ($, on) => {
+  test('a key saved while TYPESAFE_API_KEY is set leaves the judge-down band, and says the judge uses the variable', { options: { judge: 'jev', layout: 'default' } } as never, async ($, on) => {
     const r = await failingJudgeThenSave($, on, panel => panel.input({ key: 'settings-key', text: 'tk-new' }))
     expect(r.envFile).toBe('TYPESAFE_API_KEY=tk-new\n')
     expect(r.said).toContain('環境変数 TYPESAFE_API_KEY がある間は、そちらを判定に使います')
@@ -6114,7 +6331,7 @@ describe('running hot and judge down', () => {
     expect(r.shows).toBe(true)
   })
 
-  test('picking Haiku only and saving takes the judge-down band away', { options: { layout: 'default' } } as never, async ($, on) => {
+  test('picking Haiku only and saving takes the judge-down band away', { options: { judge: 'jev', layout: 'default' } } as never, async ($, on) => {
     const r = await failingJudgeThenSave($, on, panel => panel.select({ key: 'settings-judge-pick', value: 'haiku' }))
     expect(r.shows).toBe(false)
   })
@@ -6143,6 +6360,7 @@ describe('running hot and judge down', () => {
     const panel = await $.ui.mount(DESK_BAND)
     await panel.press({ key: 'dash-settings' })
     await panel.press({ key: 'settings-card-judge' })
+    await panel.select({ key: 'settings-judge-pick', value: 'jev' })
     await panel.input({ key: 'settings-key', text: 'tk-new' })
     await panel.press({ key: 'settings-save' })
     expect(written).toEqual([])
@@ -6157,13 +6375,14 @@ describe('running hot and judge down', () => {
     await panel.unmount()
   })
 
-  test('a key pasted before Haiku alone was picked is not saved', { options: { layout: 'default' } } as never, async ($, on) => {
+  test('a key pasted before Haiku alone was picked is not saved', { options: { judge: 'jev', layout: 'default' } } as never, async ($, on) => {
     const r = await failingJudgeThenSave($, on, async panel => {
       await panel.input({ key: 'settings-key', text: 'tk-new' })
       await panel.select({ key: 'settings-judge-pick', value: 'haiku' })
     })
     expect(r.envFile).toBeUndefined()
     expect(r.shows).toBe(false)
+    expect(r.said).toContain('貼り付けたキーは保存していません')
   })
 
   test('a load with the judge set to Haiku elsewhere takes a judge-down band left from before away', { options: { layout: 'default', judge: 'haiku' } } as never, async ($, on) => {
@@ -6188,7 +6407,7 @@ describe('running hot and judge down', () => {
     await tried.unmount()
   })
 
-  test('a pasted .env line is saved as the key alone, as the Test reads it', { options: { layout: 'default' } } as never, async ($, on) => {
+  test('a pasted .env line is saved as the key alone, as the Test reads it', { options: { judge: 'jev', layout: 'default' } } as never, async ($, on) => {
     const r = await failingJudgeThenSave($, on, panel => panel.input({ key: 'settings-key', text: 'TYPESAFE_API_KEY="k"' }))
     expect(r.envFile).toBe('TYPESAFE_API_KEY=k\n')
     // The same key as TYPESAFE_API_KEY: the judge uses it, so nothing says otherwise.
@@ -6197,7 +6416,7 @@ describe('running hot and judge down', () => {
 })
 
 describe('settings panel', () => {
-  test('Test asks the picked judge one sample and says if it answered, or why not', { options: { layout: 'default' } } as never, async ($, on) => {
+  test('Test asks the picked judge one sample and says if it answered, or why not', { options: { judge: 'jev', layout: 'default' } } as never, async ($, on) => {
     engine(on, { TYPESAFE_API_KEY: 'k' })
     mock.clock(on)
     let status = 200
@@ -6226,7 +6445,7 @@ describe('settings panel', () => {
     await band.unmount()
   })
 
-  test('Test waits longer than the judge, and says how slow Jev was, which model answered, or how long it waited', { options: { layout: 'default' } } as never, async ($, on) => {
+  test('Test waits longer than the judge, and says how slow Jev was, which model answered, or how long it waited', { options: { judge: 'jev', layout: 'default' } } as never, async ($, on) => {
     engine(on, { TYPESAFE_API_KEY: 'k' })
     const mocked = mock.clock(on)
     // The reply waits until the test lets it go, after moving the clock on; a stalled one is never let go.
@@ -6557,6 +6776,9 @@ describe('settings panel', () => {
     expect(await drawn(panel)).toContain('サブエージェントの判定オン')
     await panel.press({ key: 'settings-back' })
     await panel.press({ key: 'settings-card-judge' })
+    // The key's field is there only where Jev is picked.
+    expect(await panel.find({ key: 'settings-key' })).toBeUndefined()
+    await panel.select({ key: 'settings-judge-pick', value: 'jev' })
     await panel.input({ key: 'settings-key', text: ' tk-new ' })
     await panel.press({ key: 'settings-back' })
     await panel.press({ key: 'settings-card-handoff' })
@@ -6945,18 +7167,17 @@ describe('dashboard', () => {
     expect(report).toContain('| haiku（確信度あり 3 件） | 93% | 50% | 1 件中 1 件 | 1 件中 1 件 | 1 | 1 |')
   })
 
-  test("its lines: the effort, cache and context; the judge's reason and the last reply", () => {
-    const base = { auto: true, paused: false, judging: false, effort: 'medium' as const, cacheNow: 42, contextPercent: 18, reason: 'Jev: a small fix', last: null }
+  test("its lines: the effort, cache and context; the judge's reason", () => {
+    const base = { auto: true, paused: false, judging: false, effort: 'medium' as const, cacheNow: 42, contextPercent: 18, reason: 'Jev: a small fix' }
     expect(dashboardLines(base).head).toBe(`✦ Medium · キャッシュ ${cacheLabel(42)} · コンテキスト 18%`)
     expect(dashboardLines(base).detail).toBe('Jev: a small fix')
-    expect(dashboardLines({ ...base, last: { cost: 42_000, ms: 38_200 } }).detail).toBe('Jev: a small fix · 前回の応答 約 42.0k トークン · 38 秒')
     expect(dashboardLines({ ...base, auto: false }).head).toBe(`✦ オフ · キャッシュ ${cacheLabel(42)} · コンテキスト 18%`)
     expect(dashboardLines({ ...base, cacheNow: null, contextPercent: null }).head).toBe('✦ Medium')
     expect(weighted({ input_tokens: 10, output_tokens: 2, cache_read_input_tokens: 1000, cache_creation_input_tokens: 4 })).toBe(10 + 10 + 100 + 5)
   })
 
   test('the effort word and the figures after it are drawn apart, so the figures can be cut and the word stays whole', () => {
-    const base = { auto: true, paused: false, judging: false, effort: 'low' as const, cacheNow: 42, contextPercent: null, reason: '', last: null }
+    const base = { auto: true, paused: false, judging: false, effort: 'low' as const, cacheNow: 42, contextPercent: null, reason: '' }
     expect(dashboardLines(base).what).toBe('Low')
     expect(dashboardLines(base).rest).toBe(` · キャッシュ ${cacheLabel(42)}`)
     expect(dashboardLines({ ...base, cacheNow: null }).rest).toBe('')
@@ -8909,7 +9130,7 @@ describe('subagents', () => {
     expect(sent.p2.slice(1)).toEqual(['medium'])
   })
 
-  test('Jev unsure about a subagent: Haiku makes the call', { options: { helpers: 'on', typesafeKey: 'k' } } as never, async ($, on) => {
+  test('Jev unsure about a subagent: Haiku makes the call', { options: { judge: 'jev', helpers: 'on', typesafeKey: 'k' } } as never, async ($, on) => {
     const asked = judgeSays(on, '{"effort":"xhigh","why":"hard"}')
     on('http.fetch', () => ({ value: { status: 200, ok: true, headers: {}, text: jevReply('low', 0.3) } }) as never)
     on('agent.spawn', () => ({ agentId: 'j1', model: 'claude-opus-5-5' }) as never)
