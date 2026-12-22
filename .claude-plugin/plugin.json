@@ -1,6 +1,6 @@
 {
   "name": "effortless",
-  "version": "1.74.0",
+  "version": "1.74.1",
   "description": "メッセージごとにエフォートを自動で選び、入力欄の近くに表示する。プロンプトキャッシュの残り時間の表示、会話の引き継ぎと圧縮も行う。",
   "types": "./types/index.d.ts",
   "userConfig": {
@@ -55,7 +55,7 @@
     "effortFloor": {
       "type": "string",
       "title": "エフォートの下限",
-      "description": "自動では、これより低い水準を選ばない。",
+      "description": "自動では、これより低い水準を選ばない。上限より高い水準にしたときは、会話では下限を、個別に判定するサブエージェントでは上限を優先する。",
       "default": "low",
       "options": [
         "low",
@@ -101,7 +101,7 @@
     "helpers": {
       "type": "string",
       "title": "サブエージェントのエフォート",
-      "description": "on: サブエージェントごとに、始める前にエフォートを判定する。off（初期値）: 会話と同じエフォートで動かす。",
+      "description": "on: サブエージェントごとに、始める前にエフォートを判定する。上限の範囲で medium 以上にする。off（初期値）: 会話と同じエフォートで動かす。会話が自動のときは medium 以上にする。",
       "default": "off",
       "options": [
         "on",

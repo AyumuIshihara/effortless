@@ -49,7 +49,7 @@ describe('render rig', () => {
     }) as never)
     on('store.delete', ((_$: unknown, e: { key: string }) => (kept.delete(e.key), { value: undefined })) as never)
     on('store.keys', (() => ({ value: [...kept.keys()] })) as never)
-    mock.env(on, { EFFORTLESS_MODEL_UI: '1' })
+    mock.env(on, {})
     on('prompt.submit', (_$, e) => ({ text: e.text }))
     on('ui.status', () => ({ value: undefined }))
     on('session.messages', () => ({ value: [] }) as never)
@@ -57,7 +57,7 @@ describe('render rig', () => {
     on('command.list', () => ({ value: [{ name: 'model' }, { name: 'effort' }] as never }))
     on('command.run', () => ({ text: 'ok' }))
     const usage = { input_tokens: 1, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }
-    const verdict = JSON.stringify({ model: P.model ?? 'opus', effort: P.effort, why: P.reason, ...(P.handoff ? { handoff: P.handoff } : {}) })
+    const verdict = JSON.stringify({ effort: P.effort, why: P.reason, ...(P.handoff ? { handoff: P.handoff } : {}) })
     let hold = false
     on('model.complete', () =>
       hold

@@ -1,7 +1,7 @@
 import { describe, expect, mock, test as baseTest } from 'claude-code/testing'
 import type { On } from 'claude-code'
 import type { Engine } from 'claude-code/testing'
-import { contextShare, helperFloor, namedEffort, hotVisible, syncPlan, sameFolder, ownEntry, chatEntryOf, asUpdatedEntries, updatedFor, withUpdated, mayCopyIntoRunning, skipsReload, scopeArgs, folderOf, tipped, bounded, ceilingFor, modelCapped, helperCapped, loosestCeiling, heldToModel, judgedWhy, handoffEvidence, parseHandoffAnswer, withJevKey, parseVerdict, capped, resetLabel, HANDOFF_PROMPT, HANDOFF_FULL_PROMPT, handoffMessage, handoffStart, ownCommand, withAttachments, withMidTurn, helperQuestion, clipped, endsOnQuestion, keepsEffort, benchGrade, benchReport, judgeFailure, failureMessage, failureKind, jevModelOf, jevTested, contextFrom, userText, readConfig, asSpent, cacheColor, cacheLabel, cacheClock, cacheSafe, cacheTtlOf, mostlyCached, isFollowUp, parseJevAnswer, parseJevKey, savedText, forkOutcome, setupNext, setupBack, setupCounter, dashboardLines, flashColor, handoffGlowStep, weighted, handoffLook, isNewer, latestRelease, updateSnoozed, updateFailure, claudeCandidates, noClaudeHint, compactTranscript, judgeGlowSvg, judgeGlowAt, judgeBrightnessAt, JUDGE_RISE_MS, JUDGE_FADE_MS, JUDGE_STEP_MS, JUDGE_PIECE_MS, marketplaceFromRoot, drawLine, drawLogged, updateLine, logDirOf, logFileOf, namedLines, renderLogName, timingLogName, newTimingBuffer, pushTiming } from '../hooks/register'
+import { savedOnly, staysAt, contextShare, helperFloor, namedEffort, hotVisible, syncPlan, sameFolder, ownEntry, chatEntryOf, asUpdatedEntries, updatedFor, withUpdated, mayCopyIntoRunning, skipsReload, scopeArgs, folderOf, tipped, bounded, ceilingFor, modelCapped, helperCapped, loosestCeiling, heldToModel, judgedWhy, handoffEvidence, parseHandoffAnswer, withJevKey, parseVerdict, capped, resetLabel, HANDOFF_PROMPT, HANDOFF_FULL_PROMPT, handoffMessage, handoffStart, ownCommand, withAttachments, withMidTurn, helperQuestion, clipped, endsOnQuestion, keepsEffort, benchGrade, benchReport, judgeFailure, failureMessage, failureKind, jevModelOf, jevTested, contextFrom, userText, readConfig, asSpent, cacheColor, cacheLabel, cacheClock, cacheSafe, cacheTtlOf, mostlyCached, isFollowUp, parseJevAnswer, parseJevKey, savedText, forkOutcome, setupNext, setupBack, setupCounter, dashboardLines, flashColor, handoffGlowStep, weighted, handoffLook, isNewer, latestRelease, updateSnoozed, updateFailure, claudeCandidates, noClaudeHint, compactTranscript, judgeGlowSvg, judgeGlowAt, judgeBrightnessAt, JUDGE_RISE_MS, JUDGE_FADE_MS, JUDGE_STEP_MS, JUDGE_PIECE_MS, marketplaceFromRoot, drawLine, drawLogged, updateLine, logDirOf, logFileOf, namedLines, renderLogName, timingLogName, newTimingBuffer, pushTiming } from '../hooks/register'
 import { ART_COLUMNS, artFrame, artPixel, MOVING } from '../hooks/art'
 import { isLight, lightHex, lightProps, setLight, setTheme, themedEls, themedSvg, tint, tintHex } from '../hooks/theme'
 
@@ -46,17 +46,55 @@ function judgeSays(on: On, text: string) {
   return asked
 }
 
+/** A handoff as long as a real one: a short reply is not taken for one. */
+const long = (start: string) => `${start} ${'x'.repeat(120)}`
+
+/** What the app answers whatever is asked of it: its list of subagents and the chat's id. The engines below give an empty
+ * list and one chat, unless the test says otherwise, before or after them. */
+type Asked = 'agent.list' | 'session.id'
+const answered = new WeakMap<object, Map<Asked, () => unknown>>()
+function answers(on: On, asked: Asked, answer: () => unknown) {
+  const held = answered.get(on) ?? new Map<Asked, () => unknown>()
+  answered.set(on, held)
+  if (!held.has(asked)) on(asked, (() => held.get(asked)!()) as never)
+  held.set(asked, answer)
+}
+function asTheApp(on: On) {
+  if (!answered.get(on)?.has('agent.list')) answers(on, 'agent.list', () => ({ value: [] }))
+  if (!answered.get(on)?.has('session.id')) answers(on, 'session.id', () => ({ value: 'chat-a' }))
+}
+
+/** The subagents as $.agent.list() reports them, none with an effort of its own. */
+function listsAgents(on: On, ...ids: string[]) {
+  answers(on, 'agent.list', () => ({ value: ids.map(id => ({ id, description: `task ${id}`, type: 'general-purpose', status: 'running' })) }) as never)
+}
+
+/** The versions of a store kept in a plain object: a conditional write lands only on the version it was read at. */
+type StoreSet = { key: string; value: unknown; ifVersion?: number }
+
+function versionsOf(stored: Record<string, unknown>) {
+  const at: Record<string, number> = {}
+  const of = (key: string) => at[key] ?? (key in stored ? 1 : 0)
+  const set = (e: StoreSet) => {
+    if (e.ifVersion !== undefined && e.ifVersion !== of(e.key)) return { value: { isSet: false, version: of(e.key) } }
+    at[e.key] = of(e.key) + 1
+    stored[e.key] = e.value
+    return { value: e.ifVersion === undefined ? undefined : { isSet: true, version: at[e.key] } }
+  }
+  return { of, set }
+}
+
 /** What sits beneath the plugins in a session: the prompt goes through, the status line takes text. */
-/** With `live`, the store is `stored` itself, so the test reads what was written. */
-function engine(on: On, env: Record<string, string> = {}, sessionModel = 'claude-opus-5-5', said: { role: string; text: string }[] = [], stored?: Record<string, unknown>, live = false) {
+/** With `live`, the store is `stored` itself, so the test reads what was written. A function
+ * there sees each write first and passes it on, or answers in its place. */
+function engine(on: On, env: Record<string, string> = {}, sessionModel = 'claude-opus-5-5', said: { role: string; text: string }[] = [], stored?: Record<string, unknown>, live: boolean | ((e: StoreSet, set: (e: StoreSet) => unknown) => unknown) = false) {
   if (live && stored) {
-    on('store.get', ((_$: unknown, e: { key: string }) => ({ value: stored[e.key] ?? null })) as never)
-    on('store.set', ((_$: unknown, e: { key: string; value: unknown }) => {
-      stored[e.key] = e.value
-      return { value: undefined }
-    }) as never)
+    const versions = versionsOf(stored)
+    on('store.get', ((_$: unknown, e: { key: string }) => ({ value: stored[e.key] ?? null, version: versions.of(e.key) })) as never)
+    on('store.set', ((_$: unknown, e: StoreSet) => (typeof live === 'function' ? live(e, versions.set) : versions.set(e))) as never)
     on('store.keys', (() => ({ value: Object.keys(stored) })) as never)
   } else mock.store(on, stored)
+  asTheApp(on)
   mock.env(on, env)
   on('prompt.submit', (_$, e) => ({ text: e.text }))
   on('ui.status', () => ({ value: undefined }))
@@ -581,7 +619,8 @@ describe('footer text', () => {
     expect(text).toContain('キャッシュの読み取り 20 %、書き込み 20 %、出力 59 %')
     expect(text).toContain('Low 1 件、平均 5.1k')
     expect(text).toContain('判定: Jev 0 件、Haiku 1 件')
-    expect(text).not.toContain('saved about')
+    // No figure for what was saved: what another effort would have cost is not known.
+    expect(text).not.toMatch(/節約でき|節約した|saved about/)
   })
 
   test('requests you steered yourself are not counted', async ($, on) => {
@@ -648,7 +687,8 @@ describe('helpers', () => {
   test('parseJevAnswer: a sure answer wins, an unsure one keeps the current effort, junk is nothing', () => {
     const current = { model: 'opus' as const, effort: 'high' as const, why: '', by: 'manual' as const }
     expect(parseJevAnswer(jevReply('low', 0.9), current)?.effort).toBe('low')
-    expect(parseJevAnswer(jevReply('low', 0.4), current)?.effort).toBe('high')
+    expect(parseJevAnswer(jevReply('low', 0.4), current)).toMatchObject({ effort: 'high', unsure: true })
+    expect(parseJevAnswer(jevReply('low', 0.9), current)?.unsure).toBeUndefined()
     expect(parseJevAnswer(jevReply('low', 0.4), null)?.effort).toBe('low')
     expect(parseJevAnswer(jevReply('turbo'), current)).toBeUndefined()
     expect(parseJevAnswer('nope', current)).toBeUndefined()
@@ -705,46 +745,22 @@ describe('follow-ups', () => {
 })
 
 describe('named level', () => {
-  test('namedEffort: a level the message starts by asking for counts, in English and Japanese', () => {
-    expect(namedEffort('max effort: find the leak')).toBe('max')
-    expect(namedEffort('Effort: high, then refactor the relay')).toBe('high')
-    expect(namedEffort('use extra high effort for this one')).toBe('xhigh')
-    expect(namedEffort('set effort to low')).toBe('low')
-    expect(namedEffort('xhigh, review the whole repo')).toBe('xhigh')
-    expect(namedEffort('  xhigh')).toBe('xhigh')
-    expect(namedEffort('maximum effort on this bug')).toBe('max')
-    expect(namedEffort('エフォートは high で、全体を見直して')).toBe('high')
-    expect(namedEffort('エフォートをmaxにして')).toBe('max')
-    expect(namedEffort('推論の強さ：ｘｈｉｇｈ\n設計を見直して')).toBe('xhigh')
-    expect(namedEffort('max effortでお願いします')).toBe('max')
-    expect(namedEffort('max effort!')).toBe('max')
-    expect(namedEffort('xhigh。全体を見て')).toBe('xhigh')
-    expect(namedEffort('xhigh でお願いします')).toBe('xhigh')
-    expect(namedEffort('please set effort to high')).toBe('high')
-    expect(namedEffort('max effort to fix this')).toBe('max')
+  test('namedEffort: the two forms that name a level and say nothing else', () => {
+    for (const [text, level] of [
+      ['max effort: find the leak', 'max'], ['Maximum effort : find the leak', 'max'], ['extra high effort: 設計を見直して', 'xhigh'], ['x-high effort:\n設計を見直して', 'xhigh'],
+      ['max エフォート：直して', 'max'], ['  low effort: これでいいですか？', 'low'],
+      ['effort: high', 'high'], ['Effort: high\nrefactor the relay', 'high'], ['effort=low\r\n誤字を直して', 'low'], ['エフォート：max\n全体を見直して', 'max'], ['推論の強さ：ｘｈｉｇｈ\n設計を見直して', 'xhigh'],
+    ] as const) expect([text, namedEffort(text)]).toEqual([text, level])
   })
 
-  test('namedEffort: a level further on, talked about or refused is not asked for', () => {
-    expect(namedEffort('make a medium sized image')).toBeUndefined()
-    expect(namedEffort('this needs a lot of effort, the bug is high up in the stack')).toBeUndefined()
-    expect(namedEffort("don't use max effort for this")).toBeUndefined()
-    expect(namedEffort('no need for high effort here')).toBeUndefined()
-    expect(namedEffort('max effort jobs fail on Windows')).toBeUndefined()
-    expect(namedEffort('effort high is too slow, why?')).toBeUndefined()
-    expect(namedEffort('xhigh のレビューが遅い')).toBeUndefined()
-    expect(namedEffort('エフォートは high ですか')).toBeUndefined()
-    expect(namedEffort('エフォートは max では高すぎる')).toBeUndefined()
-    expect(namedEffort('エフォートをmaxにしないで')).toBeUndefined()
-    expect(namedEffort('エフォートがmaxになる原因を調べて')).toBeUndefined()
-    // The record of an earlier review, in a handoff: the case that ran whole chats at the wrong level.
-    expect(namedEffort('前の会話の続き。レビューは Opus 5.6（effort: xhigh）で 2 回行った。')).toBeUndefined()
-    expect(namedEffort('do this with max effort please')).toBeUndefined()
-    for (const t of [
-      'エフォートは max でいいですか？', 'エフォートは max でなく high で', 'エフォートは max ではなく low で', 'エフォートは high でした', 'エフォートは xhigh で実行された',
-      'エフォートをmaxにしてほしくない', 'エフォートを max にしてない', 'エフォートを max にしてしまった', 'エフォートを max にしてよいですか',
-      'effort: maxで行ったレビューの結果をまとめて', 'max effortでの実行時間は？', 'effortMax: これを直して', 'effortLow.ts のバグ', 'effortHigh, effortLow の違い',
-      `effort: high${' '.repeat(250)}is too slow`,
-    ]) expect(namedEffort(t)).toBeUndefined()
+  test('namedEffort: anything freer goes to the judge: it may ask about a level, refuse it or tell of one', () => {
+    for (const text of [
+      'make a medium sized image', "don't use max effort: it is slow", 'max effort jobs fail on Windows', 'effort high is too slow, why?', 'xhigh', 'xhigh, review the whole repo',
+      'エフォートはmaxで、いいですか？', '推論の強さはhigh、ではなくlowで', 'エフォートは low で、前回は失敗しました。今回は全体をレビューして', 'エフォートはmax\nではなくlowにして',
+      'エフォートをhighにしてレビューして', 'max effortでレビューしてください', 'max effort for this?', 'effort: high.ts のバグを直して', 'effort: high これを直して', 'effort: maxで行ったレビューの結果をまとめて',
+      // The record of an earlier review, in a handoff: the case that ran whole chats at the wrong level.
+      '前の会話の続き。レビューは Opus 5.6（effort: xhigh）で 2 回行った。', '全体を見直して\neffort: max', 'effortMax: これを直して', `effort: high${' '.repeat(250)}is too slow`,
+    ]) expect([text, namedEffort(text)]).toEqual([text, undefined])
   })
 
   test('a handoff that quotes a level is judged', async ($, on) => {
@@ -1060,9 +1076,37 @@ describe('a command that returns without having run', () => {
     expect(says).toContain('圧縮完了')
   })
 
+  for (const [what, breaks, why] of [
+    ['a list of subagents that cannot be read', (on: On) => answers(on, 'agent.list', () => { throw new Error('no agents here') }), 'サブエージェントの状況を確認できないため、圧縮していません'],
+    ['a chat whose id cannot be read', (on: On) => answers(on, 'session.id', () => { throw new Error('no id') }), '会話を確認できないため、圧縮していません'],
+  ] as [string, (on: On) => unknown, string][])
+    test(`${what}: /compact is not run, and a toast says why`, async ($, on) => {
+      engine(on)
+      breaks(on)
+      on('session.usage', () => ({ value: { context: { tokens: 500_000, window: 1_000_000 } } }) as never)
+      mock.clock(on)
+      const ran = recordCommands(on)
+      const toasts: string[] = []
+      on('ui.toast', (_$, e) => {
+        toasts.push(String((e as { text?: string }).text ?? e))
+        return { value: undefined } as never
+      })
+      await start($, on)
+      await $.command.run({ command: 'effortless', args: 'cold' })
+      const guide = await $.ui.mount(DESK_BAND)
+      if (await guide.find({ key: 'setup-close' })) await guide.press({ key: 'setup-close' })
+      await guide.unmount()
+      const band = await $.ui.mount(DESK_BAND)
+      await band.press({ key: 'cold-compact' })
+      if (await band.find({ key: 'compact-go' })) await band.press({ key: 'compact-go' })
+      expect(ran.filter(one => one.startsWith('/compact'))).toEqual([])
+      expect(toasts.join(' ')).toContain(why)
+      await band.unmount()
+    })
+
   test('/compact that waited its turn while another chat was opened does not compact that chat', async ($, on) => {
     let chat = 'chat-a'
-    on('session.id', () => ({ value: chat }) as never)
+    answers(on, 'session.id', () => ({ value: chat }) as never)
     let turnedDown: unknown
     const { toasts, says } = await pressCompact($, on, async app => {
       chat = 'chat-b'
@@ -1128,7 +1172,7 @@ describe('cache guard', () => {
     // nothing on this model is not shown.
     const opts = { floor: 'low', ceiling: 'max', fableCeiling: 'medium' } as const
     const p = { model: 'fable', effort: 'xhigh', why: 'hard', by: 'haiku' } as const
-    expect(heldToModel(p, null, 'fable', opts).current).toMatchObject({ effort: 'medium', why: '設定の範囲に調整' })
+    expect(heldToModel(p, null, 'fable', opts).current).toMatchObject({ effort: 'medium', why: '設定により調整' })
     expect(heldToModel(p, null, 'opus', opts).current).toMatchObject({ effort: 'xhigh', why: 'hard' })
     expect(heldToModel({ ...p, by: 'named' }, null, 'fable', opts).current?.effort).toBe('xhigh')
     expect(heldToModel({ ...p, by: 'manual' }, null, 'fable', opts).current?.effort).toBe('xhigh')
@@ -1153,17 +1197,14 @@ describe('cache guard', () => {
     expect(helperCapped('high', 'claude-mythos-5-2', { ceiling: 'max', fableCeiling: 'low' })).toBe('low')
     const opts = { floor: 'low', ceiling: 'max', fableCeiling: 'medium' } as const
     const p = { model: 'mythos', effort: 'xhigh', why: 'hard', by: 'haiku' } as const
-    expect(heldToModel(p, null, 'mythos', opts).current).toMatchObject({ effort: 'medium', why: '設定の範囲に調整' })
+    expect(heldToModel(p, null, 'mythos', opts).current).toMatchObject({ effort: 'medium', why: '設定により調整' })
     expect(heldToModel(p, null, 'opus', opts).current).toMatchObject({ effort: 'xhigh', why: 'hard' })
-    // The judge's answers name it.
-    expect(parseVerdict('{"model":"mythos","effort":"high","why":"x"}')?.model).toBe('mythos')
-    expect(parseVerdict('{"model":"claude-mythos-5-2","effort":"high","why":"x"}')?.model).toBe('mythos')
-    expect(parseJevAnswer(jevReply('high', 0.9, 'mythos'), null)?.model).toBe('mythos')
   })
 
   test('on Fable 5.2 Auto stays within Fable max; Opus keeps the Max for every model', { options: { fableEffortCeiling: 'high' } } as never, async ($, on) => {
     engine(on, {}, 'claude-fable-5-2')
     judgeSays(on, '{"model":"fable","effort":"max","why":"x"}')
+    listsAgents(on, 'a1')
     const sent = recordSteps(on)
     await $.prompt.submit({ text: 'hard task', wait: false, origin: { kind: 'composer' } })
     for await (const _ of $.turn.step({ turnId: 't1', index: 0, model: 'claude-fable-5-2', effort: 'xhigh', messageCount: 1 })) {
@@ -1191,6 +1232,7 @@ describe('cache guard', () => {
     let model = 'claude-opus-5-5'
     // engine() with a session model that changes partway.
     mock.store(on)
+    asTheApp(on)
     mock.env(on, {})
     on('prompt.submit', (_$, e) => ({ text: e.text }))
     on('ui.status', () => ({ value: undefined }))
@@ -1222,6 +1264,7 @@ describe('cache guard', () => {
   test('on a Fable chat, Auto keeps the judged level for a subagent on Opus, whose Max is higher', { options: { fableEffortCeiling: 'medium' } } as never, async ($, on) => {
     engine(on, {}, 'claude-fable-5-2')
     judgeSays(on, '{"model":"fable","effort":"xhigh","why":"x"}')
+    listsAgents(on, 'o1')
     const sent = recordSteps(on)
     await $.prompt.submit({ text: 'hard task', wait: false, origin: { kind: 'composer' } })
     for (const [model, agentId] of [['claude-fable-5-2', undefined], ['claude-opus-5-5', 'o1']] as const) {
@@ -1235,6 +1278,7 @@ describe('cache guard', () => {
   test('typed mid-turn on Fable, a named level above what runs there raises the turn at once', { options: { fableEffortCeiling: 'medium' } } as never, async ($, on) => {
     let model = 'claude-opus-5-5'
     mock.store(on)
+    asTheApp(on)
     mock.env(on, {})
     on('prompt.submit', (_$, e) => ({ text: e.text }))
     on('ui.status', () => ({ value: undefined }))
@@ -1530,6 +1574,7 @@ describe('context for the judge', () => {
 
   test("Haiku is handed the assistant's question and told how to judge an answer to it", async ($, on) => {
     mock.store(on)
+    asTheApp(on)
     mock.env(on, {})
     mock.clock(on)
     on('prompt.submit', (_$, e) => ({ text: e.text }))
@@ -1628,6 +1673,67 @@ describe('a Haiku that does not answer', () => {
     await $.prompt.submit({ text: 'now tidy up the names in the relay', wait: false, origin: { kind: 'composer' } })
     await step($, 'low')
     expect(sent.map(one => one.effort)).toEqual(['max', 'high'])
+    // Counted at the level it ran at, by no judge.
+    const { text } = await $.command.run({ command: 'effortless', args: 'stats' } as never)
+    expect(text).toContain('Max 1 件')
+    expect(text).toContain('High 1 件')
+    expect(text).not.toContain('Haiku')
+  })
+  test('staysAt: save mode holds what goes on, but not a level you picked or named', () => {
+    const cfg = { floor: 'low', ceiling: 'high', fableCeiling: 'same' } as const
+    const p = (effort: string, by: string) => ({ model: 'opus', effort, why: 'x', by }) as never
+    expect(staysAt(p('high', 'jev'), false, true, cfg)).toMatchObject({ effort: 'high', by: 'jev', why: 'x' })
+    expect(staysAt(p('high', 'jev'), true, true, cfg)).toMatchObject({ effort: 'medium', by: 'kept', why: '節約モード' })
+    expect(staysAt(p('max', 'manual'), true, false, cfg)).toMatchObject({ effort: 'max', by: 'manual' })
+    expect(staysAt(p('max', 'named'), true, true, cfg)).toMatchObject({ effort: 'max', by: 'named' })
+    expect(staysAt(p('max', 'named'), false, false, cfg)).toMatchObject({ effort: 'high', by: 'kept', why: '判定できなかったため設定の範囲に調整' })
+    expect(staysAt(p('low', 'named'), false, false, cfg)).toMatchObject({ effort: 'low', by: 'kept', why: '判定できなかったため前の水準のまま' })
+    expect(staysAt(p('max', 'named'), true, false, cfg)).toMatchObject({ effort: 'medium', why: '節約モード' })
+  })
+  test('save mode begun since holds a bare "go on" too', { options: { judge: 'haiku' } } as never, async ($, on) => {
+    engine(on)
+    mock.clock(on)
+    judgeSays(on, '{"effort":"high","why":"x"}')
+    const sent = recordSteps(on)
+    await $.prompt.submit({ text: 'refactor the sync engine end to end', wait: false, origin: { kind: 'composer' } })
+    await step($, 'low')
+    await $.command.run({ command: 'effortless', args: 'save' } as never)
+    await $.prompt.submit({ text: 'continue', wait: false, origin: { kind: 'composer' } })
+    await step($, 'low')
+    expect(sent.map(one => one.effort)).toEqual(['high', 'medium'])
+  })
+  test('Auto switched off while the judge is asked: its answer is not used', { options: { judge: 'haiku' } } as never, async ($, on) => {
+    engine(on)
+    mock.clock(on)
+    let answer = () => {}
+    const asked = new Promise<void>(go => {
+      on('model.complete', async () => {
+        go()
+        await new Promise<void>(done => (answer = done))
+        return { value: { isAnswered: true as const, text: '{"effort":"max","why":"x"}', usage: { input_tokens: 1, output_tokens: 1 } } } as never
+      })
+    })
+    const sent = recordSteps(on)
+    const submitted = $.prompt.submit({ text: 'refactor the sync engine end to end', wait: false, origin: { kind: 'composer' } })
+    await asked
+    await $.command.run({ command: 'effortless', args: 'auto' } as never)
+    answer()
+    await submitted
+    await step($, 'low')
+    expect(sent.map(one => one.effort)).toEqual(['low'])
+  })
+  test('the stats count a message at the level it ran at, beside what it cost', { options: { judge: 'haiku', effortCeiling: 'medium' } } as never, async ($, on) => {
+    engine(on)
+    mock.clock(on)
+    judgeSays(on, '{"effort":"high","why":"x"}')
+    on('turn.step', async function* (_$, e) {
+      return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'end_turn', usage: { input_tokens: 800, output_tokens: 0 } } as never
+    })
+    await $.prompt.submit({ text: 'refactor the sync engine end to end', wait: false, origin: { kind: 'composer' } })
+    await step($, 'low')
+    const { text } = await $.command.run({ command: 'effortless', args: 'stats' } as never)
+    expect(text).toContain('Medium 1 件、平均 800')
+    expect(text).not.toContain('High')
   })
 })
 
@@ -1656,103 +1762,137 @@ describe('settings kept in the store', () => {
     return text
   }
 
-  test('ones kept by an older version stay, each noted beside the app\'s value', { options: { judge: 'jev' } } as never, async ($, on) => {
-    const stored: Record<string, unknown> = { setupDone: true, savedSettings: { judge: 'haiku', autoHandoff: '80', typesafeKey: 'secret', hide: 3 } }
+  test('what the panel saved goes before the app\'s own value, at the next start too', { options: { judge: 'jev', layout: 'default' } } as never, async ($, on) => {
+    const stored: Record<string, unknown> = { setupDone: true, savedSettings: { autoHandoff: '80', later: 'x' } }
     engine(on, {}, 'claude-opus-5-5', [], stored, true)
-    await start($, on)
-    expect(stored['setting.judge']).toEqual({ value: 'haiku', over: 'jev' })
-    // The app passes a setting never changed at its default.
-    expect(stored['setting.autoHandoff']).toEqual({ value: '80', over: 'off' })
-    // Only the panel's own settings, and only text: a key that got in there is not copied on.
-    expect(Object.keys(stored).filter(key => key.startsWith('setting.')).sort()).toEqual(['setting.autoHandoff', 'setting.judge'])
-  })
-
-  test('one the app has changed since is over, for good; the others stay', { options: { judge: 'jev' } } as never, async ($, on) => {
-    const stored: Record<string, unknown> = {
-      setupDone: true, savedSettings: { judge: 'haiku', autoHandoff: '80' },
-      'setting.judge': { value: 'haiku', over: 'auto' }, 'setting.autoHandoff': { value: '80', over: 'off' },
-    }
-    engine(on, {}, 'claude-opus-5-5', [], stored, true)
-    await start($, on)
-    expect(stored['setting.judge']).toBe(false)
-    expect(stored['setting.autoHandoff']).toEqual({ value: '80', over: 'off' })
-    // The next start does not take it from the older record again.
-    await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
-    expect(stored['setting.judge']).toBe(false)
-  })
-
-  test('a kept judge is the one asked', { options: { judge: 'jev' } } as never, async ($, on) => {
-    const stored: Record<string, unknown> = { setupDone: true, 'setting.judge': { value: 'haiku', over: 'jev' } }
-    engine(on, { TYPESAFE_API_KEY: 'k' }, 'claude-opus-5-5', [], stored, true)
     mock.clock(on)
+    const set: unknown[] = []
+    on('config.set', (_$, e) => {
+      set.push(e)
+      return { deny: 'no /config row' } as never
+    })
+    await start($, on)
+    expect(await inForce($)).toContain('Haiku')
+    await pickJudge($, 'haiku')
+    // One record, with what was there: a newer version's setting is kept too. The app's own settings are left alone.
+    expect(stored.savedSettings).toEqual({ autoHandoff: '80', later: 'x', judge: 'haiku' })
+    expect(set).toEqual([])
+    await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
+    expect(stored.savedSettings).toEqual({ autoHandoff: '80', later: 'x', judge: 'haiku' })
+  })
+
+  /** Counts what is sent to Jev, which answers. */
+  const jevAsked = (on: On) => {
     const fetched: string[] = []
     on('http.fetch', (_$, e) => {
-      fetched.push(String(e.url))
+      if (String(e.url).includes('typesafe')) fetched.push(String(e.url))
       return { value: { status: 200, ok: true, headers: {}, text: jevReply('high', 0.9, 'sonnet') } } as never
     })
-    const asked = judgeSays(on, '{"model":"sonnet","effort":"low","why":"x"}')
-    await start($, on)
-    await $.prompt.submit({ text: 'refactor the sync engine end to end', wait: false, origin: { kind: 'composer' } })
-    expect(asked.length).toBe(1)
-    expect(fetched.filter(url => url.includes('typesafe'))).toEqual([])
-  })
+    return fetched
+  }
+  const send = ($: Engine, text = 'refactor the sync engine end to end') => $.prompt.submit({ text, wait: false, origin: { kind: 'composer' } })
 
-  test('records that are not ones are passed over', async ($, on) => {
-    const stored: Record<string, unknown> = { setupDone: true, savedSettings: ['x'], 'setting.judge': 'y', 'setting.hide': { value: 3, over: '' } }
-    const before = JSON.stringify(stored)
-    engine(on, {}, 'claude-opus-5-5', [], stored, true)
-    await start($, on)
-    const { setupDone, savedSettings, 'setting.judge': judge, 'setting.hide': hide } = stored
-    expect(JSON.stringify({ setupDone, savedSettings, 'setting.judge': judge, 'setting.hide': hide })).toBe(before)
-  })
-
-  test('a store that cannot be read is not written over', { options: { judge: 'jev' } } as never, async ($, on) => {
-    const stored: Record<string, unknown> = { setupDone: true }
-    const reads: string[] = []
-    const written: string[] = []
-    for (const key of ['savedSettings', 'setting.autoHandoff'])
-      Object.defineProperty(stored, key, {
-        enumerable: true,
-        get: () => {
-          reads.push(key)
-          throw new Error('store unreadable')
-        },
-        set: () => written.push(key),
-      })
-    engine(on, {}, 'claude-opus-5-5', [], stored, true)
-    await start($, on)
-    expect(reads).toContain('savedSettings')
-    expect(written).toEqual([])
-    expect(stored['setting.judge']).toBeUndefined()
-  })
-
-  test('a write the app takes: the choice is kept before it, and over at the next start with the app\'s new value', { options: { judge: 'jev' } } as never, async ($, on) => {
-    const stored: Record<string, unknown> = { setupDone: true, 'setting.autoHandoff': { value: '80', over: 'off' } }
-    engine(on, {}, 'claude-opus-5-5', [], stored, true)
+  test('a kept judge is the one asked', { options: { judge: 'jev' } } as never, async ($, on) => {
+    engine(on, { TYPESAFE_API_KEY: 'k' }, 'claude-opus-5-5', [], { setupDone: true, savedSettings: { judge: 'haiku' } }, true)
     mock.clock(on)
-    const during: unknown[] = []
-    on('config.set', (_$, e) => {
-      if (e.key === 'effortless.judge') during.push(stored['setting.judge'])
-      return { value: e.value } as never
+    const fetched = jevAsked(on)
+    const asked = judgeSays(on, '{"effort":"low","why":"x"}')
+    await start($, on)
+    await send($)
+    expect(asked.length).toBe(1)
+    expect(fetched).toEqual([])
+  })
+
+  test('Haiku alone picked in another chat holds in this one from its next message', { options: { judge: 'jev' } } as never, async ($, on) => {
+    const stored: Record<string, unknown> = { setupDone: true }
+    engine(on, { TYPESAFE_API_KEY: 'k' }, 'claude-opus-5-5', [], stored, true)
+    mock.clock(on)
+    const fetched = jevAsked(on)
+    judgeSays(on, '{"effort":"low","why":"x"}')
+    await start($, on)
+    await send($)
+    expect(fetched.length).toBe(1)
+    stored.savedSettings = { judge: 'haiku' }
+    await send($, 'now split the relay into two modules')
+    expect(fetched.length).toBe(1)
+  })
+
+  test('nothing goes to Jev while the kept settings cannot be read', { options: { judge: 'jev' } } as never, async ($, on) => {
+    const stored: Record<string, unknown> = { setupDone: true }
+    Object.defineProperty(stored, 'savedSettings', { enumerable: true, get: () => { throw new Error('store unreadable') } })
+    engine(on, { TYPESAFE_API_KEY: 'k' }, 'claude-opus-5-5', [], stored, true)
+    mock.clock(on)
+    const fetched = jevAsked(on)
+    const asked = judgeSays(on, '{"effort":"low","why":"x"}')
+    await start($, on)
+    await send($)
+    expect(fetched).toEqual([])
+    expect(asked.length).toBe(1)
+  })
+
+  test('records that are not ones are passed over, and only the panel\'s own settings are used', () => {
+    expect(savedOnly(['x'])).toEqual({})
+    expect(savedOnly('y')).toEqual({})
+    expect(savedOnly(null)).toEqual({})
+    expect(savedOnly({ judge: 'haiku', hide: 3, typesafeKey: 'secret', autoHandoff: '80' })).toEqual({ judge: 'haiku', autoHandoff: '80' })
+  })
+
+  test('two chats that save different settings at once keep both', { options: { judge: 'jev' } } as never, async ($, on) => {
+    const stored: Record<string, unknown> = { setupDone: true, savedSettings: { hide: 'swamp' } }
+    let meanwhile = true
+    // Another chat's save lands between this one's read and write, once.
+    engine(on, {}, 'claude-opus-5-5', [], stored, (e, set) => {
+      if (e.key === 'savedSettings' && meanwhile) {
+        meanwhile = false
+        set({ key: 'savedSettings', value: { hide: 'swamp', theme: 'rose' } })
+      }
+      return set(e)
+    })
+    mock.clock(on)
+    await start($, on)
+    await pickJudge($, 'haiku')
+    expect(stored.savedSettings).toEqual({ hide: 'swamp', theme: 'rose', judge: 'haiku' })
+  })
+
+  test('settings that cannot be kept are said, and stay in the open panel', { options: { judge: 'jev' } } as never, async ($, on) => {
+    const stored: Record<string, unknown> = { setupDone: true }
+    let refused = true
+    engine(on, {}, 'claude-opus-5-5', [], stored, (e, set) => {
+      if (e.key === 'savedSettings' && refused) throw new Error('store unwritable')
+      return set(e)
+    })
+    mock.clock(on)
+    const said: string[] = []
+    on('ui.toast', (_$, e) => {
+      said.push(String((e as { text?: string }).text ?? e))
+      return { value: undefined } as never
     })
     await start($, on)
     await pickJudge($, 'haiku')
-    expect(during).toEqual([{ value: 'haiku', over: 'jev' }])
-    await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
-    expect(stored['setting.judge']).toBe(false)
-    expect(stored['setting.autoHandoff']).toEqual({ value: '80', over: 'off' })
+    expect(said.join(' ')).toContain('設定を保存できませんでした')
+    const panel = await $.ui.mount(DESK_BAND)
+    expect(await drawn(panel)).not.toContain('設定を保存しました')
+    refused = false
+    await panel.press({ key: 'settings-save' })
+    expect(stored.savedSettings).toEqual({ judge: 'haiku' })
+    expect(await drawn(panel)).toContain('設定を保存しました')
+    await panel.unmount()
   })
 
-  test('a write the app refuses is kept, and still in force at the next start', { options: { judge: 'jev' } } as never, async ($, on) => {
-    const stored: Record<string, unknown> = { setupDone: true, 'setting.autoHandoff': { value: '80', over: 'off' } }
+  test('a setting changed and set back is not saved: another chat may have changed it', { options: { judge: 'jev' } } as never, async ($, on) => {
+    const stored: Record<string, unknown> = { setupDone: true }
     engine(on, {}, 'claude-opus-5-5', [], stored, true)
     mock.clock(on)
-    on('config.set', () => ({ deny: 'no /config row' }) as never)
     await start($, on)
-    await pickJudge($, 'haiku')
-    await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
-    expect(stored['setting.judge']).toEqual({ value: 'haiku', over: 'jev' })
-    expect(stored['setting.autoHandoff']).toEqual({ value: '80', over: 'off' })
+    await $.command.run({ command: 'effortless', args: '' })
+    const panel = await $.ui.mount(DESK_BAND)
+    await panel.press({ key: 'settings-card-handoff' })
+    await panel.select({ key: 'settings-swamp', value: '40' })
+    await panel.select({ key: 'settings-swamp', value: '70' })
+    await panel.select({ key: 'settings-compact-with', value: 'session' })
+    await panel.press({ key: 'settings-save' })
+    await panel.unmount()
+    expect(stored.savedSettings).toEqual({ compactWith: 'session' })
   })
 
   test('/effortless alone opens the settings', async ($, on) => {
@@ -1770,13 +1910,11 @@ describe('setup guide', () => {
     on('command.register', () => ({ value: undefined }) as never)
     await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
   }
-  const settings = (on: On) => {
-    const set: { key: string; value: unknown }[] = []
-    on('config.set', (_$, e) => {
-      set.push({ key: e.key, value: e.value })
-      return { value: e.value } as never
-    })
-    return set
+  /** An engine whose store the test reads: what the guide saved. */
+  const kept = (on: On, env: Record<string, string> = {}) => {
+    const stored: Record<string, unknown> = {}
+    engine(on, env, 'claude-opus-5-5', [], stored, true)
+    return stored
   }
   const toasts = (on: On) => {
     const said: string[] = []
@@ -1787,10 +1925,9 @@ describe('setup guide', () => {
     return said
   }
 
-  test('an app with no /config row for the plugin: the choices are kept in the store and come back next session', async ($, on) => {
+  test('Haiku picked in the guide is Haiku alone, at the next session too', async ($, on) => {
     engine(on)
     const mocked = mock.clock(on)
-    on('config.set', () => ({ deny: 'no /config row with key effortless.judge ($.config.list names them)' }) as never)
     const said = toasts(on)
     await start($, on)
     const band = await $.ui.mount(DESK)
@@ -1831,9 +1968,8 @@ describe('setup guide', () => {
   })
 
   test('opens by itself the first time; the choices are saved together at Done, which closes it for good', async ($, on) => {
-    engine(on)
+    const stored = kept(on)
     mock.clock(on)
-    const set = settings(on)
     const said = toasts(on)
     await start($, on)
     const band = await $.ui.mount(DESK)
@@ -1851,8 +1987,8 @@ describe('setup guide', () => {
     expect(first).not.toContain('"isInteractive":true')
     expect(first).toContain('linearGradient')
     await band.press({ key: 'setup-haiku' })
-    // Nothing is saved yet: each saved setting reloads the plugin and puts a notice in the chat.
-    expect(set).toEqual([])
+    // Nothing is saved yet: the choices are kept together.
+    expect(stored.savedSettings).toBeUndefined()
     expect(said.join(' ')).toContain('Haiku 5.5 が判定します')
 
     // 2/4 the lean: each stop is named and says what it does; the track lights toward the marker.
@@ -1883,13 +2019,9 @@ describe('setup guide', () => {
     await band.press({ key: 'setup-back' })
     expect(await drawn(band)).toContain('4/4')
     await band.press({ key: 'setup-next' })
-    expect(set).toEqual([])
+    expect(stored.savedSettings).toBeUndefined()
     await band.press({ key: 'setup-done' })
-    expect(set).toEqual([
-      { key: 'effortless.effortBias', value: '2' },
-      { key: 'effortless.handoffSkill', value: 'session-handoff' },
-      { key: 'effortless.appearance', value: 'light' },
-    ])
+    expect(stored.savedSettings).toEqual({ judge: 'haiku', effortBias: '2', handoffSkill: 'session-handoff', appearance: 'light' })
     await band.unmount()
     await drawsNothing($, DESK)
 
@@ -1903,13 +2035,12 @@ describe('setup guide', () => {
   })
 
   test('Jev without a key asks for it in the band; Skip goes on to the lean, Back returns to the pick', async ($, on) => {
-    engine(on)
+    const stored = kept(on)
     mock.clock(on)
-    const set = settings(on)
     await start($, on)
     const band = await $.ui.mount(DESK)
     await band.press({ key: 'setup-jev' })
-    expect(set).toEqual([])
+    expect(stored.savedSettings).toBeUndefined()
     expect(await drawn(band)).toContain('typesafe.ai')
     expect(await drawn(band)).toContain('typesafe.ai')
     expect(await band.find({ key: 'setup-key' })).toBeDefined()
@@ -1920,18 +2051,17 @@ describe('setup guide', () => {
     expect(await band.find({ key: 'setup-jev' })).toBeDefined()
     // The cross keeps what was picked so far.
     await band.press({ key: 'setup-close' })
-    expect(set).toEqual([{ key: 'effortless.judge', value: 'jev' }])
+    expect(stored.savedSettings).toEqual({ judge: 'jev' })
     await band.unmount()
   })
 
   test('Skip on the judge keeps the default judge and moves on; the footer then shows the gear', async ($, on) => {
-    engine(on)
+    const stored = kept(on)
     mock.clock(on)
-    const set = settings(on)
     await start($, on)
     const band = await $.ui.mount(DESK)
     await band.press({ key: 'setup-skip' })
-    expect(set).toEqual([])
+    expect(stored.savedSettings).toBeUndefined()
     expect(await drawn(band)).toContain('2/4')
     await band.press({ key: 'setup-close' })
     await band.unmount()
@@ -1944,7 +2074,6 @@ describe('setup guide', () => {
   test('Jev with a key already in the environment needs no second step', async ($, on) => {
     engine(on, { TYPESAFE_API_KEY: 'k' })
     mock.clock(on)
-    settings(on)
     const said = toasts(on)
     await start($, on)
     const band = await $.ui.mount(DESK)
@@ -1960,7 +2089,7 @@ describe('setup guide', () => {
 describe('judge failures are said', () => {
   test('judgeFailure names the cause', () => {
     expect(judgeFailure('Jev', 402)).toContain('残高がありません')
-    expect(judgeFailure('Jev', 429)).toContain('利用回数の上限に達しました')
+    expect(judgeFailure('Jev', 429)).toContain('利用頻度が制限されています')
     expect(judgeFailure('Jev', 401)).toContain('キーを受け付けませんでした')
     expect(judgeFailure('Jev', 'timeout')).toContain('時間内に応答しませんでした')
   })
@@ -2007,8 +2136,10 @@ describe('judge failures are said', () => {
   })
 
   test('failureKind is the failure without the server words', () => {
-    expect(failureKind('Jev がエラーを返しました (400): Unknown model: jev-latest')).toBe('Jev がエラーを返しました (400)')
-    expect(failureKind('Jev の利用回数の上限に達しました (429)')).toBe('Jev の利用回数の上限に達しました (429)')
+    expect(failureKind('Jev がエラーを返しました (400): Unknown model: jev-latest')).toBe('Jev 400')
+    // A band closed under a version that said it in English stays closed; the same code from the other judge is news.
+    expect(failureKind('Jev is rate limited (429)')).toBe(failureKind('Jev の利用頻度が制限されています (429)'))
+    expect(failureKind('Haiku の利用頻度が制限されています (429)')).not.toBe(failureKind('Jev の利用頻度が制限されています (429)'))
     expect(failureKind('Jev に接続できませんでした')).toBe('Jev に接続できませんでした')
   })
 
@@ -2232,7 +2363,7 @@ describe('judge benchmark', () => {
     const res = await $.command.run({ command: 'effortless', args: 'bench' })
     expect(asked.length).toBe(1)
     expect(res.text).toContain('| haiku | 100% |')
-    expect(res.text).toContain('| always medium |')
+    expect(res.text).toContain('| 常に medium |')
     expect(Object.keys(written).some(p => p.endsWith('.md'))).toBe(true)
   })
 })
@@ -2251,8 +2382,13 @@ describe('short answers to a question', () => {
 
   test('a question in Japanese counts, with a full-width mark or none', () => {
     const after = (reply: string) => endsOnQuestion(`user: 整理して\nassistant: ${reply}`)
-    for (const r of ['古い方を消しますか？', '古い方を消しますか。', 'どちらですか', '先に試験を流しましょうか？', 'これでよいでしょうか。', 'まだ直っていませんか。', '先に試験を流しましょうか。', '再現しましたか。', '「消しますか」', '次の案でよいですか。\n- A\n- B']) expect(after(r)).toBe(true)
-    for (const r of ['消しました。', '確かめてから進めます。', '試験が通ったので次に進みます。', '時間がかかりますから、先に進めます。']) expect(after(r)).toBe(false)
+    for (const r of ['古い方を消しますか？', '古い方を消しますか。', 'どちらですか', '先に試験を流しましょうか？', 'これでよいでしょうか。', 'まだ直っていませんか。', '先に試験を流しましょうか。', '再現しましたか。', '「消しますか」', '次の案でよいですか。\n- A\n- B',
+      '**続けますか**', '続けますか（対象 50 件）', '消しますか？（はい／いいえ）', '消しますか？古い方です。', 'どれにしますか？\n\n1. A\n2. B\n', 'Should I archive it? I would.', 'Which one?\nA) keep\nB) drop', '直しました。どうしましょう。', '次から選んでください:\n- A\n- B', '決めること:\n- 古い方を消しますか？',
+    ]) expect([r, after(r)]).toEqual([r, true])
+    for (const r of ['消しました。', '確かめてから進めます。', '試験が通ったので次に進みます。', '時間がかかりますから、先に進めます。',
+      '結果は明らか。', '原因は確か', '進めるかどうか。', '「続けますか？」を削除しました。', '消しますか？と出る画面を直しました。次に進みます。', '直すか\nどうか。', '確かめた点:\n- 変更が正しいか\n- 漏れが無いか',
+      'どこが原因か？\n調べた結果、設定でした。\n次に試験を流します。', 'I asked "should I?" and went on. Next I wire it up.',
+    ]) expect([r, after(r)]).toEqual([r, false])
   })
 
   test('"go" to "should I archive it?" is judged, not kept', async ($, on) => {
@@ -2400,6 +2536,20 @@ describe('compaction by Haiku', () => {
     expect(asked[0].model).toBe('claude-haiku-5-5')
     expect(asked[0].prompt).toContain('keep the API decisions')
     expect(out.messages?.[0].text).toContain('rename userId across the app')
+  })
+
+  test('a chat that cannot be read is not summed up as empty: Claude Code compacts, and Haiku is not asked', async ($, on) => {
+    // Neither the event nor $.session.messages() gives a message.
+    engine(on)
+    const ran = core(on)
+    let asked = 0
+    on('model.complete', () => {
+      asked++
+      return { value: { isAnswered: true as const, text: SUMMARY, usage: USAGE } }
+    })
+    await $.session.compact({})
+    expect(ran.core).toBe(1)
+    expect(asked).toBe(0)
   })
 
   test('when Haiku fails, Claude Code compacts as usual and a toast says why', async ($, on) => {
@@ -2590,10 +2740,11 @@ describe('handoff', () => {
    * prompt. What it is given is still counted. */
   function handoffEngine(on: On, said: { role: string; text: string }[] = [], over: { fork?: () => unknown; run?: (command: string) => unknown; submit?: (text: string) => unknown; chat?: () => string; stored?: Record<string, unknown> } = {}) {
     mock.store(on, over.stored)
+    asTheApp(on)
     // A /clear moves the chat to a new session id, as in the app.
     let chatId = 'chat-a'
     let clears = 0
-    on('session.id', () => ({ value: over.chat ? over.chat() : chatId }) as never)
+    answers(on, 'session.id', () => ({ value: over.chat ? over.chat() : chatId }) as never)
     mock.env(on, {})
     on('ui.status', () => ({ value: undefined }))
     on('session.messages', () => ({ value: said }) as never)
@@ -2604,7 +2755,7 @@ describe('handoff', () => {
     const forked: string[] = []
     on('model.fork', (_$, e) => {
       forked.push(e.prompt)
-      return (over.fork ? over.fork() : { value: { isAnswered: true, text: 'Goal: quick.', usage: USAGE } }) as never
+      return (over.fork ? over.fork() : { value: { isAnswered: true, text: long('Goal: quick.'), usage: USAGE } }) as never
     })
     const ran: string[] = []
     on('command.run', async (_$, e) => {
@@ -2640,7 +2791,7 @@ describe('handoff', () => {
   /** A subagent in the background, as $.agent.list() reports it: its status can be changed as the test goes. */
   function oneAgent(on: On) {
     const agent = { status: 'running' }
-    on('agent.list', () => ({ value: [{ id: 'bg1', description: 'review the diff', type: 'general-purpose', status: agent.status }] }) as never)
+    answers(on, 'agent.list', () => ({ value: [{ id: 'bg1', description: 'review the diff', type: 'general-purpose', status: agent.status }] }) as never)
     return agent
   }
 
@@ -2715,7 +2866,7 @@ describe('handoff', () => {
      * false where the test answers $.agent.list itself; else no subagents, read fine. */
     function autoWorld(on: On, percent = 45, agents = true) {
       const world = { percent, draft: '' as string | null, chat: 'chat-a', usageFails: false }
-      if (agents) on('agent.list', () => ({ value: [] }) as never)
+      if (agents) answers(on, 'agent.list', () => ({ value: [] }) as never)
       on('session.usage', () => {
         if (world.usageFails) throw new Error('no usage')
         return { value: { context: { tokens: world.percent * 4_000, window: 400_000, percent: world.percent } } } as never
@@ -2886,7 +3037,7 @@ describe('handoff', () => {
 
     test('a usage or a subagent list that cannot be read asks nothing', AUTO, async ($, on) => {
       const agents = { fails: false }
-      on('agent.list', () => {
+      answers(on, 'agent.list', () => {
         if (agents.fails) throw new Error('no list')
         return { value: [] } as never
       })
@@ -3029,7 +3180,7 @@ describe('handoff', () => {
     function heldFork(on: On, over: { chat?: () => string } = {}) {
       let go: () => void = () => undefined
       const gate = new Promise<void>(resolve => (go = resolve))
-      const engine = handoffEngine(on, [], { ...over, fork: () => gate.then(() => ({ value: { isAnswered: true, text: 'Goal: quick.', usage: USAGE } })) })
+      const engine = handoffEngine(on, [], { ...over, fork: () => gate.then(() => ({ value: { isAnswered: true, text: long('Goal: quick.'), usage: USAGE } })) })
       return { ...engine, go: () => go() }
     }
     async function untilForked(mocked: { advance: (ms: number) => Promise<unknown> }, forked: string[]) {
@@ -3072,7 +3223,7 @@ describe('handoff', () => {
 
     test('a subagent begun while the auto handoff is written: it is called off and not shown', AUTO, async ($, on) => {
       const agent = { status: 'completed' }
-      on('agent.list', () => ({ value: [{ id: 'bg1', description: 'review', type: 'general-purpose', status: agent.status }] }) as never)
+      answers(on, 'agent.list', () => ({ value: [{ id: 'bg1', description: 'review', type: 'general-purpose', status: agent.status }] }) as never)
       const { forked, go } = heldFork(on)
       autoWorld(on, 45, false)
       const mocked = await autoStart($, on)
@@ -3108,7 +3259,7 @@ describe('handoff', () => {
       const line = async () => String((await $.command.run({ command: 'effortless', args: 'debug' })).text).split(' | ').find(l => l.startsWith('自動の引き継ぎ:')) ?? ''
       expect(await line()).toContain('止めている理由 なし')
       w.draft = 'half a thought'
-      expect(await line()).toContain('止めている理由 draft')
+      expect(await line()).toContain('止めている理由 入力欄に文字がある')
     })
 
     test('a draft in the prompt box, a box that cannot be read, a share under the setting or an open bar holds it', AUTO, async ($, on) => {
@@ -3206,7 +3357,7 @@ describe('handoff', () => {
 
   test('subagents seen at work and then a list that cannot be read: the handoff still waits', async ($, on) => {
     const agent = { status: 'running', fails: false }
-    on('agent.list', () => {
+    answers(on, 'agent.list', () => {
       if (agent.fails) throw new Error('no agents here')
       return { value: [{ id: 'bg1', description: 'review the diff', type: 'general-purpose', status: agent.status }] } as never
     })
@@ -3226,7 +3377,7 @@ describe('handoff', () => {
   test('a Full handoff written to copy stays on its band when another chat is open, and its Copy still copies it', async ($, on) => {
     const chat = { id: 'chat-a' }
     const { ran } = handoffEngine(on, [], { chat: () => chat.id })
-    on('agent.list', () => ({ value: [] }) as never)
+    answers(on, 'agent.list', () => ({ value: [] }) as never)
     on('ui.toast', () => ({ value: undefined }) as never)
     const copied: string[] = []
     on('ui.copy', (_$, e) => {
@@ -3400,7 +3551,7 @@ describe('handoff', () => {
     await handOff($, footer, ['handoff-quick'])
     await mocked.advance(1000)
     chat.id = 'chat-b'
-    release({ value: { isAnswered: true, text: 'Goal: chat a.', usage: USAGE } })
+    release({ value: { isAnswered: true, text: long('Goal: chat a.'), usage: USAGE } })
     await mocked.advance(2500)
     expect(ran).not.toContain('clear')
     await footer.unmount()
@@ -3441,22 +3592,29 @@ describe('handoff', () => {
     await mocked.advance(1000)
     await $.prompt.submit({ text: 'meanwhile', wait: false, origin: { kind: 'composer' } })
     await startTurn($, 't1', 'meanwhile')
-    release({ value: { isAnswered: true, text: 'Goal: copy me.', usage: USAGE } })
+    release({ value: { isAnswered: true, text: long('Goal: copy me.'), usage: USAGE } })
     await mocked.advance(1500)
     expect(copied.some(t => t.includes('Goal: copy me.'))).toBe(true)
     expect(ran).not.toContain('clear')
     await footer.unmount()
   })
 
-  test('a list of agents that cannot be read does not hold the handoff', async ($, on) => {
-    on('agent.list', () => {
-      throw new Error('no agents here')
+  test('a list of agents that cannot be read holds a handoff that clears, says so once, and lets it go once it is read', async ($, on) => {
+    const list = { fails: true }
+    answers(on, 'agent.list', () => {
+      if (list.fails) throw new Error('no agents here')
+      return { value: [] } as never
     })
     const { ran } = handoffEngine(on)
+    const said = toastsOf(on)
     const mocked = mock.clock(on)
     await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
     const footer = await $.ui.mount(FOOTER)
     await handOff($, footer, ['handoff-quick'])
+    await mocked.advance(2500)
+    expect(ran).not.toContain('clear')
+    expect(said.filter(s => s.includes('サブエージェントの状況を確認できない'))).toHaveLength(1)
+    list.fails = false
     await mocked.advance(2500)
     expect(ran).toContain('clear')
     await footer.unmount()
@@ -3735,6 +3893,7 @@ describe('handoff', () => {
     'refused once more right after the dialog was closed, then swapped': { answers: ['no', 'no', 'swapped'], dialogTill: 1, loads: 3, to: 'filled', toast: '引き継ぎを入力欄に入れました。Enter で続きから進めます（' },
     'refused under the /resume list, where another chat is then picked': { answers: ['no', 'swapped'], then: 'other chat', loads: 1, to: 'copied', toast: '引き継ぎは送らずにコピーしました。新しい会話に貼り付けてください（先に別の会話が開かれました）' },
     'refused, and a message is sent meanwhile': { answers: ['no', 'swapped'], then: 'turn', loads: 1, to: 'copied', toast: '引き継ぎは送らずにコピーしました。新しい会話に貼り付けてください（会話を消去できませんでした: 先に別の作業が始まりました）' },
+    'refused, and a subagent begins meanwhile': { answers: ['no', 'swapped'], then: 'subagent', loads: 1, to: 'copied', toast: 'サブエージェント 1 件が作業中のため' },
     'refused under a dialog that stays open': { answers: ['no'], loads: 61, to: 'copied', toast: '引き継ぎは送らずにコピーしました。新しい会話に貼り付けてください（会話を消去できませんでした: ' },
     'refused with no dialog open': { answers: ['no'], dialogTill: 0, loads: 2, to: 'copied', toast: '引き継ぎは送らずにコピーしました。新しい会話に貼り付けてください（会話を消去できませんでした: ' },
     'refused, and the chat is then another whose opening went unheard': { answers: ['no', 'swapped'], then: 'other chat unheard', loads: 1, to: 'copied', toast: '引き継ぎは送らずにコピーしました。新しい会話に貼り付けてください（先に別の会話が開かれました）' },
@@ -3744,6 +3903,8 @@ describe('handoff', () => {
     test(`a handoff's clear in the terminal, ${what}: the handoff is ${c.to}`, { timeoutMs: 30_000 } as never, async ($, on) => {
       const chat = { id: 'chat-a' }
       const { ran, submitted } = handoffEngine(on, [], { chat: () => chat.id })
+      const agent = oneAgent(on)
+      agent.status = 'completed'
       let loads = 0
       on('session.info', () => ({ value: { state: loads > 0 && loads <= (c.dialogTill ?? 99) ? { status: 'waiting', waitingFor: 'dialog open' } : { status: 'idle' } } }) as never)
       on('session.load', async (_$, e) => {
@@ -3778,6 +3939,7 @@ describe('handoff', () => {
       }
       if (c.then === 'other chat unheard') chat.id = 'chat-b'
       if (c.then === 'turn') await startTurn($, 't1', 'one more thing')
+      if (c.then === 'subagent') agent.status = 'running'
       await mocked.advance(70_000)
       expect(loads).toBe(c.loads)
       // Never queued: a queued /clear would clear whichever chat is open once it runs.
@@ -3906,7 +4068,7 @@ describe('handoff', () => {
     const { ran } = handoffEngine(on, [], {
       fork: async () => {
         await startTurn($, 't1', 'one more thing')
-        return { value: { isAnswered: true, text: 'Goal: quick.', usage: USAGE } }
+        return { value: { isAnswered: true, text: long('Goal: quick.'), usage: USAGE } }
       },
     })
     on('ui.copy', () => ({ value: { isCopied: false } }) as never)
@@ -4154,7 +4316,7 @@ describe('handoff', () => {
     await handOff($, footer, ['handoff-quick'])
     await mocked.advance(1000)
     await $.turn.complete({ turnId: 'unheard', answer: 'Work.', durationMs: 1, isAborted: false, reason: 'answer' } as never)
-    release({ value: { isAnswered: true, text: 'Goal: missed the end.', usage: USAGE } })
+    release({ value: { isAnswered: true, text: long('Goal: missed the end.'), usage: USAGE } })
     await mocked.advance(1500)
     expect(ran).not.toContain('clear')
     expect(submitted.some(t => t.includes('Goal: missed the end.'))).toBe(false)
@@ -4482,15 +4644,36 @@ describe('handoff', () => {
     expect(filled.join('')).toContain('Goal: quick.')
     expect(ran).not.toContain('clear')
     await footer.unmount()
+    // The card says copied only of a copy that was made.
+    const guide = await $.ui.mount(DESK_BAND)
+    await guide.press({ key: 'setup-close' })
+    await guide.unmount()
+    const band = await $.ui.mount(DESK_BAND).catch(() => null)
+    expect(band ? await drawn(band) : '').not.toContain('引き継ぎをコピーしました')
+    await band?.unmount()
+  })
+
+  test('a reply too short to be a handoff ("I cannot do that") does not take the place of the chat', async ($, on) => {
+    const { ran, submitted } = handoffEngine(on, [], { fork: () => ({ value: { isAnswered: true, text: 'I cannot do that.', usage: USAGE } }) })
+    toastsOf(on)
+    const mocked = mock.clock(on)
+    await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
+    const footer = await $.ui.mount(FOOTER)
+    await handOff($, footer, ['handoff-quick'])
+    await mocked.advance(2500)
+    expect(ran).not.toContain('clear')
+    expect(submitted.join(' ')).not.toContain('I cannot do that.')
+    await footer.unmount()
   })
 
   test('the handoff is written by a fork: no turn in the chat, then cleared and sent', async ($, on) => {
     mock.store(on)
+    asTheApp(on)
     mock.env(on, {})
     on('ui.status', () => ({ value: undefined }))
     on('session.messages', () => ({ value: [] }) as never)
     let chatId = 'chat-a'
-    on('session.id', () => ({ value: chatId }) as never)
+    answers(on, 'session.id', () => ({ value: chatId }) as never)
     on('session.model', () => ({ value: 'claude-opus-5-5' }))
     on('command.list', () => ({ value: [{ name: 'model' }, { name: 'effort' }] as never }))
     on('session.start', (_$, e) => ({ cwd: e.cwd }) as never)
@@ -4498,7 +4681,7 @@ describe('handoff', () => {
     const forked: string[] = []
     on('model.fork', (_$, e) => {
       forked.push(e.prompt)
-      return { value: { isAnswered: true, text: 'Goal: fork it. Next: ship.', usage: USAGE } } as never
+      return { value: { isAnswered: true, text: long('Goal: fork it. Next: ship.'), usage: USAGE } } as never
     })
     const ran: string[] = []
     on('session.end', (_$, e) => ({ sessionId: e.sessionId }) as never)
@@ -4531,11 +4714,12 @@ describe('handoff', () => {
   test('without a fork (no reply yet, or it failed) the handoff is written as a turn, then cleared and sent', async ($, on) => {
     // engine() without its prompt.submit, so this test can see what the mod sends.
     mock.store(on)
+    asTheApp(on)
     mock.env(on, {})
     on('ui.status', () => ({ value: undefined }))
     on('session.messages', () => ({ value: [] }) as never)
     let chatId = 'chat-a'
-    on('session.id', () => ({ value: chatId }) as never)
+    answers(on, 'session.id', () => ({ value: chatId }) as never)
     on('session.model', () => ({ value: 'claude-opus-5-5' }))
     on('command.list', () => ({ value: [{ name: 'model' }, { name: 'effort' }] as never }))
     on('session.start', (_$, e) => ({ cwd: e.cwd }) as never)
@@ -4585,7 +4769,7 @@ describe('handoff', () => {
     await mocked.advance(1000)
     await $.prompt.submit({ text: 'meanwhile', wait: false, origin: { kind: 'composer' } })
     await startTurn($, 't1', 'meanwhile')
-    release({ value: { isAnswered: true, text: 'Goal: stale.', usage: USAGE } })
+    release({ value: { isAnswered: true, text: long('Goal: stale.'), usage: USAGE } })
     await mocked.advance(2500)
     await $.turn.complete({ turnId: 't1', answer: 'Done meanwhile.', durationMs: 1, isAborted: false, reason: 'answer' } as never)
     await mocked.advance(2500)
@@ -4679,10 +4863,11 @@ describe('handoff', () => {
 
   test('a fork that writes nothing says why: in a toast and in /effortless debug, and the turn takes over', async ($, on) => {
     mock.store(on)
+    asTheApp(on)
     mock.env(on, {})
     on('ui.status', () => ({ value: undefined }))
     on('session.messages', () => ({ value: [] }) as never)
-    on('session.id', () => ({ value: 'chat-a' }) as never)
+    answers(on, 'session.id', () => ({ value: 'chat-a' }) as never)
     on('session.model', () => ({ value: 'claude-opus-5-5' }))
     on('command.list', () => ({ value: [{ name: 'model' }, { name: 'effort' }] as never }))
     on('session.start', (_$, e) => ({ cwd: e.cwd }) as never)
@@ -4884,7 +5069,7 @@ describe('swamp band and setup entry', () => {
     engine(on)
     const mocked = mock.clock(on)
     const agent = { status: 'running' }
-    on('agent.list', () => ({ value: [{ id: 'bg1', description: 'review the diff', type: 'general-purpose', status: agent.status }] }) as never)
+    answers(on, 'agent.list', () => ({ value: [{ id: 'bg1', description: 'review the diff', type: 'general-purpose', status: agent.status }] }) as never)
     on('session.usage', () => ({ value: { context: { tokens: 200_000, window: 250_000, percent: 80 } } }) as never)
     await start($, on)
     const guide = await $.ui.mount(DESK_BAND)
@@ -4994,7 +5179,7 @@ describe('swamp band and setup entry', () => {
     await $.turn.complete({ turnId: 't1', answer: 'First answer.', durationMs: 1, isAborted: false, reason: 'answer' } as never)
     const reply = await $.ui.mount({ plugin: 'effortless', surface: 'desktop', component: 'AssistantMessage', props: { text: 'First answer.', isFirstOfReply: true } } as never)
     expect(await reply.find({ key: 'reply-warn' })).toBeUndefined()
-    expect(await drawn(reply)).not.toContain('swamped')
+    expect(await drawn(reply)).not.toContain('コンテキストが増えています')
     await reply.unmount()
     const band = await $.ui.mount(DESK_BAND)
     expect(await drawn(band)).toContain('コンテキストが増えています')
@@ -5013,16 +5198,17 @@ describe('swamp band and setup entry', () => {
     const cfg = { floor: 'low', ceiling: 'medium', fableCeiling: 'xhigh' } as const
     const v = { effort: 'high', why: 'big refactor' } as const
     // On Opus the Max is Medium anyway: save mode changed nothing there.
-    expect(judgedWhy(v, 'high', true, 'claude-opus-5-5', cfg)).toBe('設定の範囲に調整')
+    expect(judgedWhy(v, 'high', true, 'claude-opus-5-5', cfg)).toBe('設定により調整')
     // On Fable High goes out unless save mode brings it down.
     expect(judgedWhy(v, 'high', true, 'claude-fable-5-2', cfg)).toBe('節約モード')
     expect(judgedWhy(v, 'high', false, 'claude-fable-5-2', cfg)).toBe('big refactor')
-    expect(judgedWhy(v, 'medium', false, 'claude-fable-5-2', cfg)).toBe('設定の範囲に調整')
+    expect(judgedWhy(v, 'medium', false, 'claude-fable-5-2', cfg)).toBe('設定により調整')
   })
 
   test('the judge is told the effort that runs now, held to Fable max', { options: { fableEffortCeiling: 'medium' } } as never, async ($, on) => {
     let model = 'claude-opus-5-5'
     mock.store(on)
+    asTheApp(on)
     mock.env(on, {})
     on('prompt.submit', (_$, e) => ({ text: e.text }))
     on('ui.status', () => ({ value: undefined }))
@@ -5183,9 +5369,9 @@ describe('running hot and judge down', () => {
         return new Promise(resolve => (answer = () => resolve(sample))) as never
       return { value: { status: 429, ok: false, headers: {}, text: 'no' } }
     })
-    on('config.set', (_$, e) => ({ value: e.value }) as never)
     const files: Record<string, string> = {}
     const at = (path: string) => path.split('\\').join('/')
+    on('fs.exists', (_$, e) => ({ value: at(e.path) in files }) as never)
     on('fs.read', (_$, e) => ({ value: files[at(e.path)] ?? '' }) as never)
     on('fs.write', (_$, e) => {
       files[at(e.path)] = e.text
@@ -5244,7 +5430,6 @@ describe('running hot and judge down', () => {
     engine(on, { TYPESAFE_API_KEY: 'k', USERPROFILE: 'C:/Users/x' })
     const mocked = mock.clock(on)
     judgeSays(on, '{"model":"sonnet","effort":"low","why":"x"}')
-    on('config.set', (_$, e) => ({ value: e.value }) as never)
     on('http.fetch', (_$, e) => ({ value: e.url.includes('typesafe') ? { status: 429, ok: false, headers: {}, text: 'no' } : { status: 404, ok: false, headers: {}, text: '' } }))
     on('ui.toast', () => ({ value: undefined }) as never)
     await start($, on)
@@ -5318,7 +5503,7 @@ describe('running hot and judge down', () => {
     status = 429
     const slow = await runTest(4200, () => $.prompt.submit({ text: 'now write tests for the queue module', wait: false, origin: { kind: 'composer' } }))
     expect(slow).toBe('✗ Jev の応答に 4.2 秒かかりました。判定で待つのは 3 秒までです')
-    expect(said.some(t => t.includes('利用回数の上限に達しました (429)'))).toBe(true)
+    expect(said.some(t => t.includes('利用頻度が制限されています (429)'))).toBe(true)
     const band = await $.ui.mount(DESK_BAND)
     expect(await drawn(band)).toContain('Jev で判定できません')
     await band.unmount()
@@ -5394,21 +5579,13 @@ describe('running hot and judge down', () => {
 
   // The judge's key is rejected; a panel opened from the band, then `act` and Save. Says what was toasted and whether
   // the band still shows.
-  // With `judgeWriteHangs`, writing the judge setting never comes back, as when the write reloads the plugin and cuts
-  // off the save.
-  const failingJudgeThenSave = async ($: Engine, on: On, act: (panel: Awaited<ReturnType<Engine['ui']['mount']>>) => Promise<void>, judgeWriteHangs = false) => {
+  const failingJudgeThenSave = async ($: Engine, on: On, act: (panel: Awaited<ReturnType<Engine['ui']['mount']>>) => Promise<void>) => {
     engine(on, { TYPESAFE_API_KEY: 'k', USERPROFILE: 'C:/Users/x' })
     mock.clock(on)
     judgeSays(on, '{"model":"sonnet","effort":"low","why":"x"}')
-    let judgeWritten = () => {}
-    const judgeWrite = new Promise<void>(resolve => (judgeWritten = resolve))
-    on('config.set', (_$, e) => {
-      if (!judgeWriteHangs || !String(e.key).endsWith('.judge')) return { value: e.value } as never
-      judgeWritten()
-      return new Promise(() => undefined) as never
-    })
     const files: Record<string, string> = {}
     const at = (path: string) => path.split('\\').join('/')
+    on('fs.exists', (_$, e) => ({ value: at(e.path) in files }) as never)
     on('fs.read', (_$, e) => ({ value: files[at(e.path)] ?? '' }) as never)
     on('fs.write', (_$, e) => {
       files[at(e.path)] = e.text
@@ -5431,10 +5608,7 @@ describe('running hot and judge down', () => {
     await panel.press({ key: 'down-settings' })
     await panel.press({ key: 'settings-card-judge' })
     await act(panel)
-    if (judgeWriteHangs) {
-      void panel.press({ key: 'settings-save' })
-      await judgeWrite
-    } else await panel.press({ key: 'settings-save' })
+    await panel.press({ key: 'settings-save' })
     await panel.unmount()
     const after = await $.ui.mount(DESK_BAND)
     const shows = (await drawn(after)).includes('Jev で判定できません')
@@ -5455,8 +5629,46 @@ describe('running hot and judge down', () => {
     expect(r.shows).toBe(false)
   })
 
-  test('the band goes before the judge setting is written, as the write may reload the plugin and end the save', { options: { layout: 'default' } } as never, async ($, on) => {
-    const r = await failingJudgeThenSave($, on, panel => panel.select({ key: 'settings-judge-pick', value: 'haiku' }), true)
+  test('a key file that is there and cannot be read is not written over, and the key stays in the panel', { options: { layout: 'default' } } as never, async ($, on) => {
+    engine(on, { USERPROFILE: 'C:/Users/x' }, 'claude-opus-5-5', [], { setupDone: true })
+    mock.clock(on)
+    let locked = true
+    const written: string[] = []
+    on('fs.exists', () => ({ value: true }) as never)
+    on('fs.read', () => {
+      if (locked) throw new Error('failed: EBUSY')
+      return { value: 'OTHER=1\n' } as never
+    })
+    on('fs.write', (_$, e) => {
+      written.push(e.text)
+      return { value: undefined } as never
+    })
+    const said: string[] = []
+    on('ui.toast', (_$, e) => {
+      said.push(String((e as { text?: string }).text ?? e))
+      return { value: undefined } as never
+    })
+    await start($, on)
+    const panel = await $.ui.mount(DESK_BAND)
+    await panel.press({ key: 'dash-settings' })
+    await panel.press({ key: 'settings-card-judge' })
+    await panel.input({ key: 'settings-key', text: 'tk-new' })
+    await panel.press({ key: 'settings-save' })
+    expect(written).toEqual([])
+    expect(said.join(' ')).toContain('キーを保存できませんでした')
+    expect(await drawn(panel)).not.toContain('設定を保存しました')
+    locked = false
+    await panel.press({ key: 'settings-save' })
+    expect(written).toEqual(['OTHER=1\nTYPESAFE_API_KEY=tk-new\n'])
+    await panel.unmount()
+  })
+
+  test('a key pasted before Haiku alone was picked is not saved', { options: { layout: 'default' } } as never, async ($, on) => {
+    const r = await failingJudgeThenSave($, on, async panel => {
+      await panel.input({ key: 'settings-key', text: 'tk-new' })
+      await panel.select({ key: 'settings-judge-pick', value: 'haiku' })
+    })
+    expect(r.envFile).toBeUndefined()
     expect(r.shows).toBe(false)
   })
 
@@ -5608,17 +5820,17 @@ describe('settings panel', () => {
         gate = new Promise<void>(resolve => (opened = resolve))
       },
     }
+    const versions = versionsOf(w.held)
     on('store.get', ((_$: unknown, e: { key: string }) => {
       w.reads[e.key] = (w.reads[e.key] ?? 0) + 1
       if (w.hangs.has(e.key)) return new Promise(() => undefined)
       if (w.fails.has(e.key)) throw new Error('store unreadable')
-      const value = w.held[e.key]
-      return w.gated.has(e.key) ? gate.then(() => ({ value })) : { value }
+      const said = { value: w.held[e.key], version: versions.of(e.key) }
+      return w.gated.has(e.key) ? gate.then(() => said) : said
     }) as never)
-    on('store.set', ((_$: unknown, e: { key: string; value: unknown }) => {
+    on('store.set', ((_$: unknown, e: { key: string; value: unknown; ifVersion?: number }) => {
       if (w.refused.has(e.key)) throw new Error('store unwritable')
-      w.held[e.key] = e.value
-      return { value: undefined }
+      return versions.set(e)
     }) as never)
     on('store.keys', (() => ({ value: Object.keys(w.held) })) as never)
     mock.env(on, {})
@@ -5701,7 +5913,8 @@ describe('settings panel', () => {
     from = asks()
     expect(await panelShown($)).toBe(true)
     expect(await panelShown($)).toBe(true)
-    expect(asks() - from).toBe(1)
+    // The look, and the read that clears the request it found only while it is still that one.
+    expect(asks() - from).toBe(2)
     expect(w.held.openSettingsAt).toBe(null)
   })
 
@@ -5710,13 +5923,11 @@ describe('settings panel', () => {
     mock.clock(on)
     await start($, on)
     w.hangs.add('openSettingsAt')
-    w.hangs.add('settingsSavedAt')
-    const from = { request: w.reads.openSettingsAt ?? 0, saved: w.reads.settingsSavedAt ?? 0 }
+    const from = { request: w.reads.openSettingsAt ?? 0 }
     // Each draw comes back (a draw that waited for the store would never end here).
     for (let i = 0; i < 3; i += 1) expect(await panelShown($)).toBe(false)
     // One read at a time: the draws after it do not pile more on the unanswered one.
     expect((w.reads.openSettingsAt ?? 0) - from.request).toBe(1)
-    expect((w.reads.settingsSavedAt ?? 0) - from.saved).toBe(1)
     // The footer's button still opens the panel.
     await pressFooter($, 'settings')
     expect(await panelShown($)).toBe(true)
@@ -5763,7 +5974,8 @@ describe('settings panel', () => {
     w.open()
     await clock.advance(1)
     await clock.advance(1)
-    expect(w.reads.openSettingsAt ?? 0).toBe(from + 1)
+    // It, and the read that clears the request it found only while it is still that one.
+    expect(w.reads.openSettingsAt ?? 0).toBe(from + 2)
     expect(w.held.openSettingsAt).toBe(null)
     expect(await panelShown($)).toBe(true)
   })
@@ -5795,149 +6007,6 @@ describe('settings panel', () => {
     await (await drawn).unmount()
   })
 
-  test('the queue of setup changes is read until it is read once, not at every draw', { options: { layout: 'minimal' }, timeoutMs: 20_000 } as never, async ($, on) => {
-    const w = watched(on)
-    const clock = mock.clock(on)
-    w.fails.add('setupSave')
-    await start($, on)
-    await panelShown($)
-    await clock.advance(1)
-    const failed = w.reads.setupSave ?? 0
-    expect(failed).toBeGreaterThan(0)
-    // Refused: looked at again.
-    w.fails.delete('setupSave')
-    await panelShown($)
-    await clock.advance(1)
-    expect(w.reads.setupSave ?? 0).toBeGreaterThan(failed)
-    // Read: the draws stop looking.
-    const read = w.reads.setupSave ?? 0
-    for (let i = 0; i < 3; i += 1) await panelShown($)
-    expect(w.reads.setupSave ?? 0).toBe(read)
-  })
-
-  test('draws during a slow read of the queue of setup changes do not keep the drain reading', { options: { layout: 'minimal' }, timeoutMs: 20_000 } as never, async ($, on) => {
-    const w = watched(on)
-    const clock = mock.clock(on)
-    // The session's start reads the queue, and holds what it said then: nothing.
-    w.gated.add('setupSave')
-    await start($, on)
-    const from = w.reads.setupSave ?? 0
-    expect(from).toBe(1)
-    // Draws come while the read is under way; they leave it alone.
-    for (let i = 0; i < 3; i += 1) await panelShown($)
-    expect(w.reads.setupSave ?? 0).toBe(from)
-    // The read ends empty, and the drain ends with it: no read more.
-    w.gated.delete('setupSave')
-    w.open()
-    await clock.advance(1)
-    await clock.advance(1)
-    expect(w.reads.setupSave ?? 0).toBe(from)
-    for (let i = 0; i < 2; i += 1) await panelShown($)
-    expect(w.reads.setupSave ?? 0).toBe(from)
-  })
-
-  test('a save made while the queue of setup changes was being read is read again before the drain ends', { options: { layout: 'minimal' }, timeoutMs: 20_000 } as never, async ($, on) => {
-    const w = watched(on)
-    const clock = mock.clock(on)
-    const set: { key: string; value: unknown }[] = []
-    on('config.set', (_$, e) => {
-      set.push({ key: e.key, value: e.value })
-      return { value: e.value } as never
-    })
-    // The session's start reads the queue, and holds what it said then: nothing.
-    w.gated.add('setupSave')
-    await start($, on)
-    const from = w.reads.setupSave ?? 0
-    expect(from).toBe(1)
-    // A setting is changed and saved while that read is under way.
-    await pressFooter($, 'settings')
-    const panel = await $.ui.mount(DESK_BAND)
-    await panel.press({ key: 'settings-card-show' })
-    await panel.press({ key: 'show-box-timer' })
-    await panel.press({ key: 'settings-back' })
-    await panel.press({ key: 'settings-save' })
-    await panel.unmount()
-    const queued = w.held.setupSave as { hide?: string }
-    expect(queued.hide?.split(',')).toContain('timer')
-    // The read ends empty; the drain reads once more, finds the change and saves it.
-    w.gated.delete('setupSave')
-    w.open()
-    for (let i = 0; i < 4; i += 1) await clock.advance(1)
-    expect(w.held.setupSave).toBe(null)
-    expect(set).toContainEqual({ key: 'effortless.hide', value: queued.hide })
-  })
-
-  test('a queue of setup changes whose write fails is looked at again by the next draw', { options: { layout: 'minimal' }, timeoutMs: 20_000 } as never, async ($, on) => {
-    const w = watched(on)
-    const clock = mock.clock(on)
-    w.held.setupSave = { unknownField: 'x' }
-    w.refused.add('setupSave')
-    await start($, on)
-    await panelShown($)
-    await clock.advance(1)
-    expect(w.held.setupSave).toEqual({ unknownField: 'x' })
-    w.refused.delete('setupSave')
-    await panelShown($)
-    await clock.advance(1)
-    expect(w.held.setupSave).toBe(null)
-  })
-
-  test('a drain that fails after the queue was read through once still has the draws look again', { options: { layout: 'minimal' }, timeoutMs: 20_000 } as never, async ($, on) => {
-    const w = watched(on)
-    const clock = mock.clock(on)
-    // Read through at the start: the draws stop looking.
-    await start($, on)
-    const read = w.reads.setupSave ?? 0
-    await panelShown($)
-    expect(w.reads.setupSave ?? 0).toBe(read)
-    // A change comes, and the drain called for it cannot write the queue.
-    w.held.setupSave = { unknownField: 'x' }
-    w.refused.add('setupSave')
-    await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
-    await clock.advance(1)
-    expect(w.held.setupSave).toEqual({ unknownField: 'x' })
-    // The next draw looks again and carries it through.
-    w.refused.delete('setupSave')
-    await panelShown($)
-    await clock.advance(1)
-    expect(w.held.setupSave).toBe(null)
-  })
-
-  test('the saved card is looked for in the store only shortly after a load or a save', { options: { layout: 'minimal' }, timeoutMs: 20_000 } as never, async ($, on) => {
-    const w = watched(on)
-    mock.clock(on)
-    const asks = () => w.reads.settingsSavedAt ?? 0
-    await start($, on)
-    // Right after the load: looked for.
-    const from = asks()
-    await panelShown($)
-    expect(asks() - from).toBe(1)
-  })
-
-  test('the saved card shows once the store says the settings were just saved, without the draw waiting for it', { options: { layout: 'minimal' }, timeoutMs: 20_000 } as never, async ($, on) => {
-    const w = watched(on)
-    const clock = mock.clock(on)
-    const cardShown = async () => {
-      const ui = await $.ui.mount(DESK_BAND)
-      try {
-        return (await drawn(ui)).includes('設定を保存しました')
-      } finally {
-        await ui.unmount()
-      }
-    }
-    // Saved by the load before this one (each saved setting reloads the plugin).
-    w.held.settingsSavedAt = clock.now()
-    await start($, on)
-    await cardShown()
-    await clock.advance(1)
-    expect(await cardShown()).toBe(true)
-    // An older time read later does not take the card's place back.
-    w.held.settingsSavedAt = clock.now() - 60_000
-    await cardShown()
-    await clock.advance(1)
-    expect(await cardShown()).toBe(true)
-  })
-
   test('the slider tips only close calls; floor and ceiling clamp; the key line is set in place', () => {
     expect(tipped('medium', 0.6, 1)).toBe('high')
     expect(tipped('medium', 0.9, 1)).toBe('medium')
@@ -5954,15 +6023,12 @@ describe('settings panel', () => {
   })
 
   test('Open settings opens the panel; the slider, range and key are saved from it', async ($, on) => {
-    engine(on, { USERPROFILE: 'C:/Users/x' })
+    const stored: Record<string, unknown> = {}
+    engine(on, { USERPROFILE: 'C:/Users/x' }, 'claude-opus-5-5', [], stored, true)
     const mocked = mock.clock(on)
-    const set: { key: string; value: unknown }[] = []
-    on('config.set', (_$, e) => {
-      set.push({ key: e.key, value: e.value })
-      return { value: e.value } as never
-    })
     const files: Record<string, string> = { 'C:/Users/x/.config/jev/.env': 'OTHER=1\n' }
     const at = (path: string) => path.split('\\').join('/')
+    on('fs.exists', (_$, e) => ({ value: at(e.path) in files }) as never)
     on('fs.read', (_$, e) => ({ value: files[at(e.path)] ?? '' }) as never)
     on('fs.write', (_$, e) => {
       files[at(e.path)] = e.text
@@ -6013,14 +6079,9 @@ describe('settings panel', () => {
     // The judge line starts off, so its box switches it on; the cache timer goes off. No progress, sounds or alert.
     // The alerts are in the Handoff card, beside when the context alert shows.
     expect(await panel.find({ key: 'show-box-swamp' })).toBeUndefined()
-    expect(set).toEqual([])
+    expect(stored.savedSettings).toBeUndefined()
     await panel.press({ key: 'settings-save' })
-    expect(set).toContainEqual({ key: 'effortless.hide', value: 'timer' })
-    expect(set).toContainEqual({ key: 'effortless.handoffSkill', value: 'session-handoff' })
-    expect(set).toContainEqual({ key: 'effortless.effortBias', value: '1' })
-    expect(set).toContainEqual({ key: 'effortless.effortFloor', value: 'medium' })
-    expect(set).toContainEqual({ key: 'effortless.judge', value: 'jev' })
-    expect(set).toContainEqual({ key: 'effortless.helpers', value: 'on' })
+    expect(stored.savedSettings).toEqual({ hide: 'timer', handoffSkill: 'session-handoff', effortBias: '1', effortFloor: 'medium', judge: 'jev', helpers: 'on' })
     expect(said.join(' | ')).toContain('キーを保存しました')
     expect(files['C:/Users/x/.config/jev/.env']).toBe('OTHER=1\nTYPESAFE_API_KEY=tk-new\n')
     await panel.unmount()
@@ -6139,7 +6200,7 @@ describe('terminal bands', () => {
     expect(text).not.toMatch(/"key":"settings-(title|actions)"[^}]*"position":"absolute"/)
     expect(text).not.toContain('"href"')
     await panel.press({ key: 'settings-bug' })
-    expect(copied[0]).toContain('heycubit.github.io/effortless/report/')
+    expect(copied[0]).toBe('https://github.com/AyumuIshihara/effortless/issues/new')
     await panel.press({ key: 'settings-card-effort' })
     expect(await drawn(panel)).toContain('サブエージェント')
     expect(await drawn(panel)).not.toContain(' '.repeat(40))
@@ -6374,19 +6435,18 @@ describe('dashboard', () => {
     expect((await debug()).split(String.fromCharCode(10)).at(-1)).toBe('使用したモデル: claude-opus-5-5 / xhigh')
   })
 
-  test('the bench report says whether low confidence predicts a miss, and which models the judges picked', () => {
+  test('the bench report says whether low confidence predicts a miss', () => {
     const cases = [
       { id: 'a', kind: 'k', current: { model: 'sonnet', effort: 'medium', why: '', by: 'manual' }, message: 'x', ok: ['low'] },
       { id: 'b', kind: 'k', current: { model: 'sonnet', effort: 'medium', why: '', by: 'manual' }, message: 'y', ok: ['high'] },
       { id: 'c', kind: 'k', current: { model: 'sonnet', effort: 'medium', why: '', by: 'manual' }, message: 'z', ok: ['medium'] },
     ] as never
     const report = benchReport(cases, [
-      { id: 'a', judge: 'haiku', effort: 'low', sure: 0.95, model: 'haiku', ms: 1, tokens: 1 },
-      { id: 'b', judge: 'haiku', effort: 'low', sure: 0.5, model: 'sonnet', ms: 1, tokens: 1 },
-      { id: 'c', judge: 'haiku', effort: 'medium', sure: 0.9, model: 'sonnet', ms: 1, tokens: 1 },
+      { id: 'a', judge: 'haiku', effort: 'low', sure: 0.95, ms: 1, tokens: 1 },
+      { id: 'b', judge: 'haiku', effort: 'low', sure: 0.5, ms: 1, tokens: 1 },
+      { id: 'c', judge: 'haiku', effort: 'medium', sure: 0.9, ms: 1, tokens: 1 },
     ] as never)
     expect(report).toContain('| haiku（確信度あり 3 件） | 93% | 50% | 1 件中 1 件 | 1 件中 1 件 | 1 | 1 |')
-    expect(report).toContain('| haiku | 1 | 2 | 0 | 0 |')
   })
 
   test("its lines: the effort, cache and context; the judge's reason and the last reply", () => {
@@ -6637,14 +6697,6 @@ describe('dashboard', () => {
     expect(parseHandoffAnswer('maybe')).toBeNull()
   })
 
-  test('parseVerdict keeps only a real handoff reason', () => {
-    const base = '"model":"opus","effort":"high","why":"x"'
-    expect(parseVerdict(`{${base},"handoff":"Task done"}`)?.handoff).toBe('Task done')
-    expect(parseVerdict(`{${base},"handoff":"   "}`)?.handoff).toBeUndefined()
-    expect(parseVerdict(`{${base},"handoff":false}`)?.handoff).toBeUndefined()
-    expect(parseVerdict(`{${base}}`)?.handoff).toBeUndefined()
-  })
-
   test('the Handoff glow steps up every 10% from 30%', () => {
     expect([0, 29, 30, 39, 40, 55, 69, 70, 95].map(handoffGlowStep)).toEqual([0, 0, 1, 1, 2, 3, 4, 5, 5])
   })
@@ -6810,6 +6862,7 @@ describe('a message typed while a turn runs', () => {
   test('a verdict held until the turn ends keeps to Fable max once the chat has switched to Fable', { options: { fableEffortCeiling: 'medium' } } as never, async ($, on) => {
     let model = 'claude-opus-5-5'
     mock.store(on)
+    asTheApp(on)
     mock.env(on, {})
     on('prompt.submit', (_$, e) => ({ text: e.text }))
     on('ui.status', () => ({ value: undefined }))
@@ -7142,7 +7195,7 @@ describe('updates', () => {
   /** The timing log the mod writes, read back after a second has passed on the clock. */
   async function renderLogAfter(w: { clock: { advance: (ms: number) => Promise<unknown> } }, on: On) {
     const written: Record<string, string> = {}
-    on('session.id', () => ({ value: 'abcdef12-3456-7890-abcd-ef1234567890' }) as never)
+    answers(on, 'session.id', () => ({ value: 'abcdef12-3456-7890-abcd-ef1234567890' }) as never)
     on('ui.toast', () => ({ value: undefined }) as never)
     on('fs.write', (_$, e) => {
       written[String(e.path).split('\\').join('/')] = String(e.text)
@@ -7194,6 +7247,15 @@ describe('updates', () => {
     await start($)
     await settle()
     expect(await read()).toContain(copy)
+  })
+
+  test('word of an update that another chat installed is left for that chat', DESK, async ($, on) => {
+    const updatedTo = { version: '1.0.1', note: '', at: 0, session: 'another-chat' }
+    const held: Record<string, unknown> = { updatedTo }
+    world(on, { installed: '1.0.1', latest: '1.0.1', env: { USERPROFILE: 'C:/Users/x' }, stored: held })
+    await start($)
+    await settle()
+    expect(held.updatedTo).toEqual(updatedTo)
   })
 
   test('the update check says web when git fails and the web answers', DESK, async ($, on) => {
@@ -7800,7 +7862,7 @@ describe('updates', () => {
     expect(text).toContain('GitHub で開く')
     await ui.press({ key: 'update-share-go' })
     await settle()
-    expect(w.copied).toEqual(['https://heycubit.github.io/effortless/'])
+    expect(w.copied).toEqual(['https://github.com/AyumuIshihara/effortless'])
     expect(text).toContain('github.com/AyumuIshihara/effortless')
     await ui.unmount()
   })
@@ -8092,6 +8154,7 @@ describe('subagents', () => {
     const asked = judgeSays(on, '{"model":"opus","effort":"low","why":"quick search"}')
     on('agent.spawn', () => ({ agentId: 'h1', model: 'claude-opus-5-5' }) as never)
     on('turn.complete', () => ({ text: '' }))
+    listsAgents(on, 'h1')
     const sent = recordSteps(on)
     await start($, on)
     await $.agent.spawn({ prompt: 'list the files under hooks', description: 'find files', subagentType: 'Explore' } as never)
@@ -8110,6 +8173,7 @@ describe('subagents', () => {
     let spawned = 0
     const ids = ['claude-opus-5-6', 'claude-sonnet-5-6']
     on('agent.spawn', () => ({ agentId: `n${spawned}`, model: ids[spawned++] }) as never)
+    listsAgents(on, 'n0', 'n1')
     const sent = recordSteps(on)
     await start($, on)
     for (const [i, model] of ids.entries()) {
@@ -8126,6 +8190,7 @@ describe('subagents', () => {
     let spawned = 0
     on('agent.spawn', () => ({ agentId: `f${++spawned}`, model: spawned === 1 ? 'claude-fable-5-2' : 'claude-opus-5-5' }) as never)
     on('turn.complete', () => ({ text: '' }))
+    listsAgents(on, 'f1', 'f2')
     const sent = recordSteps(on)
     await start($, on)
     await $.agent.spawn({ prompt: 'prove the scheduler never starves', description: 'proof', subagentType: 'general-purpose' } as never)
@@ -8142,6 +8207,7 @@ describe('subagents', () => {
     judgeSays(on, '{"model":"opus","effort":"high","why":"careful check"}')
     on('agent.spawn', () => ({ agentId: 'g1', model: 'claude-fable-5-2' }) as never)
     on('turn.complete', () => ({ text: '' }))
+    listsAgents(on, 'g1')
     const sent = recordSteps(on)
     await start($, on)
     await $.agent.spawn({ prompt: 'check every caller of the parser', description: 'check', subagentType: 'general-purpose' } as never)
@@ -8155,6 +8221,7 @@ describe('subagents', () => {
     judgeSays(on, '{"model":"opus","effort":"high","why":"careful check"}')
     on('agent.spawn', () => ({ agentId: 'k1', model: 'claude-fable-5-2' }) as never)
     on('turn.complete', () => ({ text: '' }))
+    listsAgents(on, 'k1')
     const sent = recordSteps(on)
     await start($, on)
     await $.agent.spawn({ prompt: 'check every caller of the parser', description: 'check', subagentType: 'general-purpose' } as never)
@@ -8169,7 +8236,7 @@ describe('subagents', () => {
   test('a subagent\'s first request before its spawn resolves still gets the picked effort', { options: { helpers: 'on' } } as never, async ($, on) => {
     judgeSays(on, '{"model":"opus","effort":"low","why":"quick search"}')
     const sent = recordSteps(on)
-    on('agent.list', () => ({ value: [{ id: 'h2', description: 'find files', type: 'Explore', status: 'running' }] }) as never)
+    answers(on, 'agent.list', () => ({ value: [{ id: 'h2', description: 'find files', type: 'Explore', status: 'running' }] }) as never)
     // The engine's own spawn: the subagent's first request goes out before the spawn answers with its id.
     let early: Promise<void> | null = null
     on('agent.spawn', async () => {
@@ -8190,7 +8257,7 @@ describe('subagents', () => {
     judgeSays(on, '{"model":"opus","effort":"low","why":"quick search"}')
     let spawned = 0
     on('agent.spawn', () => ({ agentId: `r${++spawned}`, model: 'claude-opus-5-5' }) as never)
-    on('agent.list', () => ({ value: [
+    answers(on, 'agent.list', () => ({ value: [
       { id: 'r1', description: 'review', type: 'general-purpose', status: 'running', effort: 'xhigh' },
       { id: 'r2', description: 'find files', type: 'Explore', status: 'running' },
     ] }) as never)
@@ -8207,11 +8274,11 @@ describe('subagents', () => {
     expect(sent.map(s => s.effort)).toEqual(['xhigh', 'xhigh', 'medium'])
   })
 
-  test('a subagent not listed yet is steered as before, and its effort of its own is asked for again', async ($, on) => {
+  test('a subagent not listed yet goes out as the app sent it, and is steered or kept once it is listed', async ($, on) => {
     engine(on)
     judgeSays(on, '{"model":"opus","effort":"xhigh","why":"hard"}')
     let listed = false
-    on('agent.list', () => ({ value: listed ? [{ id: 'u1', description: 'review', type: 'general-purpose', status: 'running', effort: 'low' }] : [] }) as never)
+    answers(on, 'agent.list', () => ({ value: listed ? [{ id: 'u1', description: 'review', type: 'general-purpose', status: 'running', effort: 'low' }] : [] }) as never)
     const sent = recordSteps(on)
     await $.prompt.submit({ text: 'find why the relay drops messages', wait: false, origin: { kind: 'composer' } })
     await step($, 'medium')
@@ -8221,15 +8288,15 @@ describe('subagents', () => {
       }
       listed = true
     }
-    // Not listed at its first request: the turn's effort. Listed at the next: its own.
-    expect(sent.map(s => s.effort)).toEqual(['xhigh', 'xhigh', 'low'])
+    // Not listed at its first request: it may have an effort of its own, so the app's goes out. Listed at the next: its own.
+    expect(sent.map(s => s.effort)).toEqual(['xhigh', 'low', 'low'])
   })
 
   test('with Helpers off, a subagent given its own effort keeps it instead of the turn\'s', async ($, on) => {
     engine(on)
     judgeSays(on, '{"model":"opus","effort":"high","why":"hard"}')
     on('agent.spawn', () => ({ agentId: 's1', model: 'claude-opus-5-5' }) as never)
-    on('agent.list', () => ({ value: [{ id: 's1', description: 'review', type: 'general-purpose', status: 'running', effort: 'low' }] }) as never)
+    answers(on, 'agent.list', () => ({ value: [{ id: 's1', description: 'review', type: 'general-purpose', status: 'running', effort: 'low' }] }) as never)
     const sent = recordSteps(on)
     await $.prompt.submit({ text: 'find why the relay drops messages', wait: false, origin: { kind: 'composer' } })
     await step($, 'medium')
@@ -8263,6 +8330,7 @@ describe('subagents', () => {
     engine(on)
     judgeSays(on, '{"model":"opus","effort":"low","why":"small"}')
     on('agent.spawn', () => ({ agentId: 'm1', model: 'claude-opus-5-5' }) as never)
+    listsAgents(on, 'm1')
     const sent = recordSteps(on)
     await $.prompt.submit({ text: 'find why the relay drops messages', wait: false, origin: { kind: 'composer' } })
     await step($, 'medium')
@@ -8282,6 +8350,7 @@ describe('subagents', () => {
       return { value: { isAnswered: true as const, text: verdict, usage: USAGE } }
     })
     on('agent.spawn', () => ({ agentId: 'h4', model: 'claude-opus-5-5' }) as never)
+    listsAgents(on, 'h4')
     const sent = recordSteps(on)
     const sub = async () => {
       for await (const _ of $.turn.step({ turnId: 't1', index: 0, model: 'claude-opus-5-5', effort: 'medium', messageCount: 1, agentId: 'h4' } as never)) {
@@ -8390,7 +8459,7 @@ describe('timing log', () => {
    * timing log are counted apart from the render log's: each log has one write at a time. */
   function files(on: On, opts: { failFirst?: number; gate?: Promise<void>; noId?: boolean } = {}) {
     // A chat the app names, for the file.
-    on('session.id', async () => {
+    answers(on, 'session.id', async () => {
       return opts.noId ? ({ deny: 'no session' } as never) : ({ value: 'abcdef12-3456-7890-abcd-ef1234567890' } as never)
     })
     const written: Record<string, string> = {}
@@ -8596,28 +8665,33 @@ describe('timing log', () => {
     expect(lines.length).toBeGreaterThanOrEqual(10)
   })
 
-  /** The settings panel opened, with the key file read 260 ms late while the returned `ms` is set: the panel's draw reads
-   * it each time (no key in the settings or the environment), so that draw is slow then. */
+  /** The settings panel opened with Jev picked. After `slow(ms)`, the panel opened again, the first draw waits that long
+   * for the key's file, which each opening reads afresh; so do draws asked for beside it. */
   const slowPanel = async ($: Engine, on: On) => {
-    const slow = { ms: 0 }
+    const wait = { ms: 0 }
     on('fs.read', (async () => {
-      if (slow.ms) await new Promise(resolve => setTimeout(resolve, slow.ms))
+      if (wait.ms) await new Promise(resolve => setTimeout(resolve, wait.ms))
       return { value: '' }
     }) as never)
     await start($, on)
-    await $.command.run({ command: 'effortless', args: 'settings' } as never)
-    return slow
+    const open = () => $.command.run({ command: 'effortless', args: 'settings' } as never)
+    await open()
+    return {
+      slow: async (ms: number) => {
+        wait.ms = ms
+        await open()
+      },
+    }
   }
 
-  test('a slow draw (200 ms) ends with its steps and a ping, and a quick one has none', async ($, on) => {
+  test('a slow draw (200 ms) ends with its steps and a ping, and a quick one has none', { options: { judge: 'jev' } } as never, async ($, on) => {
     engine(on, { USERPROFILE: 'C:/Users/x' })
     const mocked = mock.clock(on)
     const f = files(on)
     const slowKey = await slowPanel($, on)
     await drawOn($, 'desktop', 1)
-    slowKey.ms = 260
+    await slowKey.slow(260)
     await drawOn($, 'desktop', 1)
-    slowKey.ms = 0
     await seconds(mocked, 1)
     const lines = timed(allLines(f.written))
     const slow = lines.filter(l => Number(DRAW.exec(l)![2]) >= 200)
@@ -8657,15 +8731,14 @@ describe('timing log', () => {
     expect(Number(said[2])).toBeLessThan(200)
   })
 
-  test('two slow draws that run at once each say one other draw ran beside it', async ($, on) => {
+  test('two slow draws that run at once each say one other draw ran beside it', { options: { judge: 'jev' } } as never, async ($, on) => {
     engine(on, { USERPROFILE: 'C:/Users/x' })
     const mocked = mock.clock(on)
     const f = files(on)
     const slowKey = await slowPanel($, on)
     await drawOn($, 'desktop', 1)
-    slowKey.ms = 260
+    await slowKey.slow(260)
     await Promise.all([drawOn($, 'desktop', 1), drawOn($, 'desktop', 1)])
-    slowKey.ms = 0
     await seconds(mocked, 1)
     const slow = timed(allLines(f.written)).filter(l => Number(DRAW.exec(l)![2]) >= 200)
     expect(slow).toHaveLength(2)

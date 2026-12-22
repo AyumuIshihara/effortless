@@ -2,4 +2,8 @@
 node_modules/
 *.log
 .jev-runs/
-.jev-runs/
+# 前の版の公開用の道具が置いた秘密。道具は消したが、ファイルは各 PC に残りうる
+report-worker/.dev.vars
+report-worker/.wrangler/
+# 作業ツリーから直接読み込んだときに、新しい版の確認が作る
+/data/

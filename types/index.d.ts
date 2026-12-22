@@ -22,12 +22,10 @@ export type Pick = {
   effort: Effort
   /** A few words on why, shown dim in the band. */
   why: string
-  /** named: the person said the level in the prompt ("max effort"). */
-  by: 'jev' | 'haiku' | 'manual' | 'named'
+  /** named: the person said the level in the prompt ("max effort: ..."). kept: the one before, no judge having answered. */
+  by: 'jev' | 'haiku' | 'manual' | 'named' | 'kept'
   /** How sure the judge was of the effort, 0-1, when it said. */
   sure?: number
-  /** Haiku only: why a handoff would suit now (a few words), when it said it would. */
-  handoff?: string
 }
 
 /** What follows a handoff: clear and carry on, clear and wait, or keep the chat and copy it. */
@@ -46,9 +44,7 @@ export type SettingsDraft = {
   judge?: string
   handoffAfter?: string
   handoffSkill?: string
-  customUrl?: string
-  customModel?: string
-  /** Comma-separated parts switched off: handoff, cold, swamp, hot, down. */
+  /** Comma-separated parts switched off: handoff, timer, reason, swamp, hot, cold. */
   hide?: string
   key?: string
   swampAt?: string
@@ -103,8 +99,8 @@ declare module 'claude-code' {
       installedSkills: string[]
       /** The fullest usage window once past 80%, or null. */
       hot: { kind: string; percent: number; resetsAt: string | null } | null
-      /** Percent at which the running-hot band was closed. */
-      hotHidden: number | null
+      /** In which window and at how many percent the running-hot band was closed. */
+      hotHidden: { window: string; percent: number } | null
       /** Save mode until this time (ms), or null. */
       saveUntil: number | null
       /** Context tokens read per request once the chat is swamped, else null. */
@@ -134,7 +130,7 @@ declare module 'claude-code' {
       /** The chat's project root when it started, before any /cd: the install it runs was picked for this one. */
       startRoot: string | null
       /** The setup guide's step, or null when it is closed. */
-      setupStep: 'pick' | 'jev' | 'lean' | 'handoff' | 'done' | null
+      setupStep: 'pick' | 'jev' | 'lean' | 'handoff' | 'look' | 'done' | null
       /** Choices made in the setup guide, saved together at Done or the cross. */
       setupDraft: SettingsDraft
       pick: Pick | null

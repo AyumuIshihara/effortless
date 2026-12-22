@@ -1,6 +1,6 @@
 ---
-description: effortless の設定・引き継ぎ・統計など（settings, handoff, setup, bench, auto, stats, update）
-argument-hint: settings | debug | handoff [full|go|off] | setup | bench | auto | stats | update
+description: effortless の設定・引き継ぎ・統計など（settings, handoff, setup, bench, auto, save, stats, update, debug）
+argument-hint: settings | debug | handoff [full|go|off] | setup | bench | auto | save | stats | update
 ---
 
 The effortless mod answers this command itself, so this text is only read when the mod did not load.

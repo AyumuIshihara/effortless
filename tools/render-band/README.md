@@ -43,7 +43,7 @@ in `render.mjs`). After an app update it either keeps working or exits and says 
 | `--command C`, `--press k1,k2` | | run an `/effortless` subcommand first (`--command settings` opens the settings panel), then press band buttons by key, in order (`--press settings-card-effort`) |
 | `--hit k1,k2` | | click-target check: for each key (a Button key, or a Box key such as `settings-helpers` or `card-judge`, found around its buttons, texts and images), takes the visible box, sends points at left+2, 25%, center, 75%, right-2 on its top+2, middle and bottom-2 lines through the shadow root's `elementFromPoint` and prints which button key each one hits (a dead zone shows as `(no button: ...)`), with the full and visible boxes of the key's own buttons. Also written to the JSON as `hit` |
 | `--cache M` / `--cache off` | 59 | minutes left on a 1 h cache |
-| `--effort E`, `--reason "..."`, `--model M` | medium, opus | the judge's verdict (Haiku judge); `--model haiku` puts the prompt on a cheaper model |
+| `--effort E`, `--reason "..."` | medium | the judge's verdict (Haiku judge) |
 | `--handoff "..."` | | the Haiku judge's reason that a fresh chat would suit now; Handoff lights up with it |
 | `--auto off`, `--fresh`, `--judging`, `--working` | | other states |
 | `--columns N` | 100 | cells across the band body (props.bodyColumns); under 80 the Compact button is hidden |

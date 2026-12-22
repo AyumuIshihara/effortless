@@ -5,7 +5,7 @@
 <p align="center">
   <a href="#install"><b>Install</b></a> ·
   <a href="#what-the-bar-shows"><b>What it shows</b></a> ·
-  <a href="#pick-your-judge"><b>Judges</b></a>
+  <a href="#haiku-and-jev-if-you-add-it"><b>Judges</b></a>
 </p>
 
 https://github.com/user-attachments/assets/9b5af48e-2ad8-4826-9443-4aeea1306664
@@ -28,6 +28,7 @@ it is built for. effortless uses it in three places:
 | | |
 |---|---|
 | **The judge** | reads each prompt and picks the effort, in about a second, on your own Claude login |
+| **The handoff call** | says when a fresh chat would suit, and writes the handoff itself once the prompt cache has gone cold |
 | **Compaction** | every compaction, `/compact` and the automatic one included, is summarized by Haiku 5.5. If Haiku fails, Claude Code compacts as usual |
 
 Compaction is switched in Settings → Handoff & alerts → Compact with.
@@ -181,7 +182,7 @@ Haiku also picks the effort, unless you add Jev, TypeSafe's faster judge (about 
 
 A key set with `/plugin configure` is kept in Claude Code's secure storage. A key pasted in the setup guide or the Judge card is written in plain text to `~/.config/jev/.env` (the file the jev skills read), never to a file of this repo. If Jev fails or takes longer than 3 seconds, Haiku judges that prompt. Once Jev has failed on two prompts in a row, effortless tells you why once per session for each kind of failure (out of credits, key rejected, no answer), with the reason the server gave when it sent one (a key echoed in it is masked). Test on the Judge card waits up to 15 seconds for Jev and says how long it took and, when the reply names it, which Jev version answered; an answer slower than 3 seconds counts as a failure there, since the judge would not have waited for it. A Test clears the Judge down band only when it answered with the key the judge itself uses; when the judge uses another key (this one is pasted and not saved, or TYPESAFE_API_KEY overrides it) the line ends with "not the key the judge uses" and the band stays.
 
-A bare "go on" ("go", "continue", 「続けて」) keeps the effort already picked and asks no judge, unless the last reply ended on a question or the message carries a file. An approval such as "yes" or 「はい」 is judged, since it can start a big job. Start a message with a level ("max effort: ...", 「エフォートは high で、...」) and it runs at that level without a judge.
+A bare "go on" ("go", "continue", 「続けて」) keeps the effort already picked and asks no judge, unless the last reply ended on a question or the message carries a file. An approval such as "yes" or 「はい」 is judged, since it can start a big job. Start a message with `max effort: ...`, or put `effort: high` (or 「エフォート: high」) alone on its first line, and it runs at that level without a judge. A level named in any other way (「エフォートは high で」) is left to the judge, which is told to follow it.
 
 ## Keys and trust
 
@@ -217,8 +218,8 @@ all numbers and limits are in [bench/RESULTS.md](bench/RESULTS.md).
 
 Only the effort changes; every prompt runs on the model you picked. Moving a simple prompt to Haiku looks cheap on a
 single prompt: the cheaper answers were good enough in 27 of 30 and cost 60 to 77% less. But each model keeps its own
-prompt cache, so a prompt moved mid-chat has to write the whole chat into the other model's cache first. Measured on an
-80k-token chat, that cost about 5 times what staying on a warm Opus did (10 times for Sonnet). The option to do it, and
+prompt cache, so a prompt moved mid-chat has to write the whole chat into the other model's cache first. Measured on
+2026-10-10, at the prices of that day, on an 80k-token chat, that cost about 5 times what staying on a warm Opus did (10 times for Sonnet). The option to do it, and
 the offer to switch the chat to another model, were taken out in 1.73.1.
 [Details](bench/RESULTS.md#3-why-model-switching-is-off-node-benchquality-mjs).
 
@@ -291,8 +292,9 @@ Tested on Claude Code 2.1.285 (stable), 2.1.286 and 2.1.288 at 80 and 120 column
 | `/effortless setup` | runs the setup again |
 | `/effortless auto` | Auto on or off |
 | `/effortless handoff` / `handoff full` | hands off without the bar, with your last choice of what follows |
-| `/effortless handoff go` | clears the chat and sends a handoff waiting on its band (written as a turn, or by an auto handoff), as the band's button does |
+| `/effortless handoff go` | goes on with a handoff waiting on its band (written as a turn, or by an auto handoff), as the band's button does: clears the chat and sends it, or copies it if that was your last choice |
 | `/effortless handoff off` | calls off a handoff that has not cleared the chat yet; with auto handoff on, also holds this chat off |
+| `/effortless save` | Save mode on or off: Auto stays at medium or below until the usage limit resets |
 | `/effortless stats` | what the prompts Auto steered cost this session, per effort, and what the judge took |
 | `/effortless bench` | scores each judge you have on the labelled prompts in [`bench/judge-cases.json`](bench/judge-cases.json) |
 | `/effortless debug` | what the mod sees, and on its last line the model and effort the last request ran on |
