@@ -176,6 +176,22 @@ async function drawn(ui: { drawn: () => Promise<unknown> }): Promise<string> {
   return JSON.stringify(await ui.drawn())
 }
 
+/** The box right around the text `said`: one that shrinks lets a long line beside it cut that text to an ellipsis too. */
+async function boxAround(ui: { drawn: () => Promise<unknown> }, said: string): Promise<Record<string, unknown> | undefined> {
+  type Node = { type?: string; props?: Record<string, unknown>; children?: unknown[] }
+  const look = (node: unknown, box?: Record<string, unknown>): Record<string, unknown> | undefined => {
+    if (!node || typeof node !== 'object') return undefined
+    const { type, props = {}, children = [] } = node as Node
+    if (type === 'Text') return children.join('').trim() === said ? box : undefined
+    for (const child of children) {
+      const found = look(child, type === 'Box' ? props : box)
+      if (found) return found
+    }
+    return undefined
+  }
+  return look(await ui.drawn())
+}
+
 /** The plugin drew nothing there: the mount holds only the app's own node (Claude Code 2.1.321 and later mount an
  * undrawn surface instead of throwing). */
 async function drawsNothing($: Engine, at: never) {
@@ -2631,6 +2647,7 @@ describe('setup guide', () => {
     expect(await drawn(band)).toContain('標準: ')
     await band.press({ key: 'setup-bias4' })
     expect(await drawn(band)).toContain('品質（強）: ')
+    expect((await boxAround(band, '品質（強）:'))?.flexShrink).toBe(0)
     expect(await drawn(band)).toContain('{"color":"#a79cf7"},"children":["──"]')
     await band.press({ key: 'setup-next' })
 
@@ -5132,6 +5149,10 @@ describe('handoff', () => {
       expect(await bandSays($)).toContain(READY)
       expect(await bandSays($)).toContain('コマンドが実行された')
       expect(ran).not.toContain('clear')
+      // The reason and the handoff's start are longer than the band: they are cut, never its name.
+      const band = await $.ui.mount(DESK_BAND)
+      expect((await boxAround(band, '⇥ 引き継ぎ'))?.flexShrink).toBe(0)
+      await band.unmount()
     })
 
     test('/effortless debug typed during the countdown: the person is there, so nothing is written', AUTO, async ($, on) => {
@@ -8884,6 +8905,7 @@ describe('handoff', () => {
     const bar = await $.ui.mount(DESK_BAND)
     await bar.press({ key: 'handoff-full' })
     expect(await drawn(bar)).toContain('HANDOFF.md に保存')
+    expect((await boxAround(bar, '⇥ 引き継ぎ'))?.flexShrink).toBe(0)
     await bar.press({ key: 'handoff-go' })
     await mocked.advance(2500)
     expect(forked).toEqual([])

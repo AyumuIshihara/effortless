@@ -7809,7 +7809,8 @@ ${text}` : text
         <Button key="handoff-ready-go" variant="primary" label={goLabel} onPress={() => { $.ui.toast(`effortless: ${goReadyHandoff($, copies)}`) }} />,
         <Button key="handoff-ready-off" plain role="dismiss" label="✕" onPress={async () => { if (!(await callOffHandoff($)) && handoffPhase === 'clearing') $.ui.toast(`effortless: ${offSaid()}`) }} />,
       ]
-      // What comes next first: the line is cut at the band's width.
+      // What comes next first: the line is cut at the band's width. The band's name is in a box that does not shrink, or
+      // the long line would cut it as well.
       const then = copies ? 'コピーします' : `会話を消去して${handoffThen === 'confirm' ? '指示を待ちます' : '続けます'}`
       const secs = handoffReadyAt === undefined ? undefined : Math.max(1, Math.ceil((HANDOFF_GRACE_MS - ((await $.clock.now().catch(() => Date.now())) - handoffReadyAt)) / 1000))
       const says =
@@ -7825,9 +7826,11 @@ ${text}` : text
         <Box key="handoff-ready" position="relative" flexDirection="row" alignItems="center" paddingX={1} overflow="hidden"
           backgroundColor={BRAND_BG} borderStyle="round" borderColor={BRAND_EDGE}>
           <Box key="handoff-ready-words" position="relative" flexDirection="row" gap={1} flexShrink={1} minWidth={0}>
-            <Text color={ACCENT} bold wrap="truncate">
-              ⇥ 引き継ぎ
-            </Text>
+            <Box flexShrink={0}>
+              <Text color={ACCENT} bold wrap="truncate">
+                ⇥ 引き継ぎ
+              </Text>
+            </Box>
             <Text key="handoff-ready-what" dimColor wrap="truncate">
               {words}
             </Text>
@@ -8047,9 +8050,11 @@ ${text}` : text
           {introLayer({ Box, Svg }, 'handoff', await introShows($, 'handoff'))}
           {/* One line: the name, then what the picked kind does, dim. */}
           <Box key="handoff-words" position="relative" flexDirection="row" gap={1} flexShrink={1} minWidth={0}>
-            <Text color={ACCENT} bold wrap="truncate">
-              ⇥ 引き継ぎ
-            </Text>
+            <Box flexShrink={0}>
+              <Text color={ACCENT} bold wrap="truncate">
+                ⇥ 引き継ぎ
+              </Text>
+            </Box>
             <Text key="handoff-what" dimColor wrap="truncate">
               {line}
             </Text>
@@ -8151,7 +8156,9 @@ ${text}` : text
           lit ? <Text key={label} color={ACCENT}>{label}</Text> : <Text key={label} dimColor>{label}</Text>
         return band(
           <Box key="setup-what" flexDirection="row" flexShrink={1} minWidth={0}>
-            <Text color={ACCENT} bold wrap="truncate">{`${name}: `}</Text>
+            <Box flexShrink={0}>
+              <Text color={ACCENT} bold wrap="truncate">{`${name}: `}</Text>
+            </Box>
             <Text wrap="truncate">{does}</Text>
           </Box>,
           62,
