@@ -150,8 +150,19 @@ advice wait for subagents too. A handoff you ask for waits 15 minutes at most fo
 the chat takes over a minute, the handoff is copied (one written by auto handoff goes back on its band, to copy from) and the chat may still be
 cleared later; until that clear comes back, only **Copy** can be used, in any chat. Should it never come back, open the app again.
 
-A handoff tells the next chat to check dated facts and git before it uses them, and lists what was skipped and what
-waits on you as "needs user", never as a step to run.
+A handoff tells the next chat to check dated facts and git before it uses them, and lists what was skipped and what waits
+on you as "needs user", never as a step to run. Your own messages and your answers in question dialogs go with it in your
+own words, and on into the handoffs after it, so that what you said once is not lost in a summary of a summary. What you
+say in a voice call is not among them. A message of more than 4,000 characters keeps its start and its end, a paste
+within one its start; past 12,000 characters in all, the long ones are shortened, then the oldest left out, and the
+handoff says so. They are kept in the plugin's store on this computer, in every chat, and go once a chat has had no
+message for 30 days (at the next message in any chat), or sooner past 400,000 characters in all: the chats that were
+handed off first, then the oldest. Paste a handoff into a chat, and the messages in it are kept for that chat as well.
+What you take back with `/rewind` in a terminal is not carried on, but a command, or a message sent while an answer ran,
+may stay. A chat forked or rewound in the desktop app keeps the messages from before that which it still shows; the
+answers in question dialogs are missing, and its handoffs say that some are. A key or password that Claude Code itself
+recognises, of eight characters or more with letters and digits, is taken out. One written in a sentence, named in
+Japanese or broken up by brackets or quotes is not, nor is any where Claude Code gives no answer in 5 seconds.
 
 **Auto handoff** (Settings → Handoff, off by default) writes a handoff by itself once a chat's context reaches the
 share you set (40% to 80% of the compaction window) and it has sat idle for 3 minutes: no answer running, no subagent
