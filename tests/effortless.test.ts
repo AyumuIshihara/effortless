@@ -4788,9 +4788,22 @@ describe('handoff', () => {
       await at.unmount()
       turn()
       await mocked.advance(5_000)
-      expect(skipped).toContain('引き継ぎの消去を取りやめました（先に別の操作がありました）')
+      expect(skipped).toContain('引き継ぎの消去を取りやめました（先に別の操作か応答がありました）')
       expect(submitted).toEqual([])
       expect(await bandSays($)).toContain('冒頭を確認してください')
+    })
+
+    test('an answer begun just as the countdown ended: called off, and that is what is said', AUTO, async ($, on) => {
+      const { forked } = handoffEngine(on)
+      const toasts = toastsOf(on)
+      autoWorld(on)
+      const mocked = await autoStart($, on)
+      expect(await untilAsked($, mocked, 200_000)).toBe(true)
+      for (let i = 0; i < 12 && (await bandSays($)).includes('自動の引き継ぎ'); i++) await mocked.advance(1_000)
+      await startTurn($, 't1', 'something else')
+      await mocked.advance(3_000)
+      expect(forked).toEqual([])
+      expect(toasts.join(' ')).toContain('自動の引き継ぎの表示後に別の操作か応答がありました')
     })
 
     test('a prompt box that does not answer just as the countdown ended: called off, and that is what is said', AUTO, async ($, on) => {
@@ -5005,7 +5018,7 @@ describe('handoff', () => {
       await mocked.advance(70_000)
       expect(ran).toContain('clear')
       expect(await untilAsked($, mocked, 300_000)).toBe(false)
-      expect(String((await $.command.run({ command: 'effortless', args: 'debug' } as never)).text)).toContain('止めている理由 前の消去がまだ終わっていない')
+      expect(String((await $.command.run({ command: 'effortless', args: 'debug' } as never)).text)).toContain('止めている理由 前の引き継ぎの消去がまだ終わっていない')
     })
 
     test('kept settings that cannot be read right before the clear: the band says so with no countdown, and goes on once they are', AUTO, async ($, on) => {
@@ -6216,7 +6229,7 @@ describe('handoff', () => {
     await startTurn($, 't1', 'something else')
     await mocked.advance(65_000)
     expect(filled).toHaveLength(1)
-    expect(toasts.join(' ')).toContain('送信が終わらないうちに別の操作がありました')
+    expect(toasts.join(' ')).toContain('送信が終わらないうちに別の操作か応答がありました')
     await footer.unmount()
   })
 
@@ -7374,7 +7387,7 @@ describe('handoff', () => {
       await mocked.advance(5000)
       expect(cleared).toBe(true)
       expect(submitted.some(x => x.includes('Goal: quick.'))).toBe(false)
-      expect(toasts.join(' ')).toContain(what === 'a message' ? '会話の消去の後に別の操作がありました' : '別の会話が開かれました')
+      expect(toasts.join(' ')).toContain(what === 'a message' ? '会話の消去の後に別の操作か応答がありました' : '別の会話が開かれました')
       // Kept where it can be sent on by hand: this chat's prompt box, or the clipboard where the chat is another.
       expect(filled).toHaveLength(what === 'a message' ? 1 : 0)
       expect(copied).toHaveLength(what === 'a message' ? 0 : 1)
@@ -7886,7 +7899,7 @@ describe('handoff', () => {
   for (const [what, c] of Object.entries({
     'nothing happened': { clears: true, toast: '' },
     'another chat was opened': { clears: false, toast: '先に別の会話が開かれました' },
-    'a message was sent and answered': { clears: false, toast: '先に別の操作がありました' },
+    'a message was sent and answered': { clears: false, toast: '先に別の操作か応答がありました' },
     'a subagent began': { clears: false, toast: 'サブエージェント 1 件が作業中のため' },
   })) {
     test(`a /clear that waited while ${what}: ${c.clears ? 'the chat is cleared' : 'no chat is cleared, and the handoff is copied'}`, async ($, on) => {
@@ -7961,7 +7974,7 @@ describe('handoff', () => {
     'refused while a dialog is open, then swapped': { answers: ['no', 'no', 'swapped'], loads: 3, to: 'filled', toast: '開いているダイアログが閉じたら会話を消去します' },
     'refused once more right after the dialog was closed, then swapped': { answers: ['no', 'no', 'swapped'], dialogTill: 1, loads: 3, to: 'filled', toast: '引き継ぎを入力欄に入れました。Enter で続きから進めます（' },
     'refused under the /resume list, where another chat is then picked': { answers: ['no', 'swapped'], then: 'other chat', loads: 1, to: 'copied', toast: '引き継ぎは送らずにコピーしました。新しい会話に貼り付けてください（先に別の会話が開かれました）' },
-    'refused, and a message is sent meanwhile': { answers: ['no', 'swapped'], then: 'turn', loads: 1, to: 'copied', toast: '引き継ぎは送らずにコピーしました。新しい会話に貼り付けてください（会話を消去できませんでした: 先に別の操作がありました）' },
+    'refused, and a message is sent meanwhile': { answers: ['no', 'swapped'], then: 'turn', loads: 1, to: 'copied', toast: '引き継ぎは送らずにコピーしました。新しい会話に貼り付けてください（会話を消去できませんでした: 先に別の操作か応答がありました）' },
     'refused, and a subagent begins meanwhile': { answers: ['no', 'swapped'], then: 'subagent', loads: 1, to: 'copied', toast: 'サブエージェント 1 件が作業中のため' },
     'refused under a dialog that stays open': { answers: ['no'], loads: 61, to: 'copied', toast: '引き継ぎは送らずにコピーしました。新しい会話に貼り付けてください（会話を消去できませんでした: ' },
     'refused with no dialog open': { answers: ['no'], dialogTill: 0, loads: 2, to: 'copied', toast: '引き継ぎは送らずにコピーしました。新しい会話に貼り付けてください（会話を消去できませんでした: ' },
@@ -8208,6 +8221,28 @@ describe('handoff', () => {
     expect(ran).not.toContain('clear')
     expect(String((await $.command.run({ command: 'effortless', args: 'debug' } as never)).text)).toContain('、idle')
     await footer.unmount()
+  })
+
+  test('a chat whose id cannot be read holds a Full handoff, and the band says so', async ($, on) => {
+    const chat = { id: 'chat-a' }
+    const { ran, submitted } = handoffEngine(on, [], { chat: () => chat.id })
+    const mocked = mock.clock(on)
+    await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
+    const footer = await $.ui.mount(FOOTER)
+    await handOff($, footer, ['handoff-full'])
+    await mocked.advance(2_500)
+    await footer.unmount()
+    await startTurn($, 't1', submitted.at(-1))
+    await answer($, 't1', whole('Goal: full.'))
+    chat.id = ''
+    await mocked.advance(10_000)
+    expect(ran).not.toContain('clear')
+    const band = await $.ui.mount(DESK_BAND)
+    expect(await drawn(band)).toContain('会話を確認できないため待っています')
+    await band.unmount()
+    chat.id = 'chat-a'
+    await mocked.advance(8_000)
+    expect(ran.filter(c => c === 'clear')).toHaveLength(1)
   })
 
   test('looks that take over 5 s each hold a Full handoff, and the band says so', { timeoutMs: 30_000 } as never, async ($, on) => {
