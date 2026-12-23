@@ -146,7 +146,9 @@ very short), when a turn that wrote it was sent
 something else or left work in the background, and when you run a command, compact or rewind the chat while it is up. A turn
 begun meanwhile calls it off. A chat of greetings and answered
 general questions only gets no Quick or auto handoff, and is not cleared. The bars, Compact and the handoff
-advice wait for subagents too.
+advice wait for subagents too. A handoff you ask for waits 15 minutes at most for a compaction whose end is not heard. If clearing
+the chat takes over a minute, the handoff is copied (one written by auto handoff goes back on its band, to copy from) and the chat may still be
+cleared later; until that clear comes back, only **Copy** can be used, in any chat. Should it never come back, open the app again.
 
 A handoff tells the next chat to check dated facts and git before it uses them, and lists what was skipped and what
 waits on you as "needs user", never as a step to run.
@@ -160,7 +162,7 @@ seen). The chat before it can be opened again with `/resume`. It also waits whil
 runs in the background (a long test, a dev server) or a `/loop` is set, and after an answer you stopped, that was refused or that failed,
 until the next one is done; a handoff you ask for does not. A chat you only opened again is left alone until Claude answers in
 it, and so is one whose last answer asks you something. One already handed off is not handed off again until it has grown 10
-points more. After 3 in a row with no message from you it waits for one. It
+points more. After 3 in a row with no message from you it waits for one, and a band says so. It
 always clears and carries on, whatever you picked to follow a handoff. **Not now**, ⇥, a handoff written, nothing found to carry over and `/effortless handoff off` keep
 that chat quiet until its context grows 10 points or it is compacted; so do three that could not be written, and the fresh chat starts out
 quiet the same way. The automatic compaction still runs if the chat reaches it first.

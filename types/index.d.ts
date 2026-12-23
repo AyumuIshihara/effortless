@@ -109,8 +109,9 @@ declare module 'claude-code' {
       swampHiddenAt: number | null
       /** Why Haiku thinks a handoff would suit now, shown with Handoff lit; null when it has no advice. */
       handoffAdvice: string | null
-      /** An auto handoff about to begin: the context share it starts at and when its countdown ends (ms), or null. */
-      autoHandoffAsk: { percent: number; until: number } | null
+      /** An auto handoff about to begin: the context share it starts at and when its countdown ends (ms), or null. An
+       * `until` of null: none begins, as too many went on with nobody there. */
+      autoHandoffAsk: { percent: number; until: number | null } | null
       /** The first-run setup is not done yet. */
       setupPending: boolean
       /** Where a handoff is: null idle, writing, or clearing and resending. */
