@@ -2374,9 +2374,9 @@ async function openHandoffBar($: EngineInterface) {
     await callOffAutoHandoff($)
     return
   }
-  // Its chat is gone and its text is nowhere else: only Copy or its own ✕ takes it away.
+  // Its text is nowhere else: only Copy or its own ✕ takes it away.
   if (handoffPhase === 'ready' && handoffOutlived) {
-    $.ui.toast('effortless: 前の会話の引き継ぎが帯に残っています。先に「コピー」か ✕ を押してください。')
+    $.ui.toast('effortless: 引き継ぎが帯に残っています。先に「コピー」か ✕ を押してください。')
     return
   }
   if (await callOffHandoff($)) return
@@ -2559,7 +2559,8 @@ async function writeHandoff($: EngineInterface, gen: number) {
       // prompt cache, no tools and no turn in the chat. Much quicker than a turn that may go exploring first.
       const startedAt = Date.now()
       // A fork reads the chat as last sent to the model, which may leave out the reply that came of it.
-      const reply = lastChars(lastAssistantText((await within($, MESSAGES_WAIT_MS, $.session.messages()).catch(() => undefined))?.got ?? []).trim(), FORK_REPLY_CHARS)
+      const messages = (await within($, MESSAGES_WAIT_MS, $.session.messages()).catch(() => undefined))?.got
+      const reply = lastChars(lastAssistantText(messages ?? []).trim(), FORK_REPLY_CHARS)
       if (gen !== handoffGen) return
       const prompt = reply ? `The last reply in this chat, in case it is not above:\n\n${reply}\n\n---\n\n${HANDOFF_PROMPT}` : HANDOFF_PROMPT
       const cut = new AbortController()
@@ -2574,7 +2575,7 @@ async function writeHandoff($: EngineInterface, gen: number) {
       )
       const answered = forked as ModelForkResult
       const none = answered?.isAnswered === true && saidNone(answered.text)
-      outcome = `${none ? '引き継ぐ内容なし: ' : ''}${forkOutcome(forked, Date.now() - startedAt)}`
+      outcome = `${none ? '引き継ぐ内容なし: ' : ''}${forkOutcome(forked, Date.now() - startedAt)}${messages ? '' : '（最後の応答は読み取れず、渡していない）'}`
       // Kept in the store: before a chat's first message the mod's session may start afresh, and its variables with it.
       void $.store.set('lastFork', { at: Date.now(), outcome: haikuFail === undefined ? outcome : `キャッシュ切れ: Haiku が失敗（${haikuFail}）、会話のモデルで作成: ${outcome}` }).catch(() => undefined)
       // Nothing to hand off: a turn asked the same would only say so in the chat.
@@ -2773,10 +2774,11 @@ export async function finishHandoff($: EngineInterface) {
     if (handoffAuto !== undefined) {
       const agents = await agentsHold($)
       if (gen !== handoffGen) return
-      const held = agents !== '' || turnRunsOrWaits() || chatMoves !== handoffAutoMoves || !(await sameChat($)) || (await barsOpen($)) || (await dialogOpen($)) || (await boxHolds($)) !== ''
+      const held = agents || (await barsOpen($)) || ((await dialogOpen($)) ? 'ダイアログを表示中の' : await boxHolds($))
+      const isMoved = !(await sameChat($)) || turnRunsOrWaits() || chatMoves !== handoffAutoMoves
       if (gen !== handoffGen) return
-      if (held) {
-        await callOffHandoff($, agents ? `取り消しました: ${agents}ため、自動の引き継ぎを取りやめました` : '取り消しました: 自動の引き継ぎの表示後に別の作業が始まりました')
+      if (held || isMoved) {
+        await callOffHandoff($, held ? `取り消しました: ${held}ため、自動の引き継ぎを取りやめました` : '取り消しました: 自動の引き継ぎの表示後に別の操作がありました')
         return
       }
     }
@@ -2890,9 +2892,16 @@ async function goOnByItself($: EngineInterface) {
     handoffReadsKept = false
     const now = await $.clock.now().catch(() => Date.now())
     if (gen !== handoffGen) return
-    // Slept or paused since the last look, or during this one: nobody saw the band meanwhile.
-    if (now - began > AUTO_GAP_MS || (handoffLookedAt !== undefined && began - handoffLookedAt > AUTO_GAP_MS)) handoffReadyAt = undefined
+    // Slept or paused since the last look, or during this one: nobody saw the band meanwhile. The band says so where the
+    // look itself took that long, or it would start its seconds over with no reason where each look does.
+    const isSlow = now - began > AUTO_GAP_MS
+    if (isSlow || (handoffLookedAt !== undefined && began - handoffLookedAt > AUTO_GAP_MS)) handoffReadyAt = undefined
     handoffLookedAt = now
+    if (isSlow) {
+      handoffHeldWhy = '状態の確認に時間がかかっている'
+      $.ui.invalidate('ui.render')
+      return
+    }
     handoffReadyAt ??= now
     if (now - handoffReadyAt < HANDOFF_GRACE_MS) {
       // The band's seconds count down.
@@ -3401,10 +3410,11 @@ const KEPT_IN = { copied: 'コピーした', box: '入力欄に入れた', lost:
 // `share`: the chat's then, for keepHandedOff. `where`: where its text went as it was given up, for debug.
 type ClearAsked = { chat: string; moves: number; by: PressedBy; share?: number; where?: string; why?: string; isOn?: true; isLate?: true; isSwap?: true }
 let clearAsked: ClearAsked | undefined
-// The chat a written handoff waiting on the band was written in is cleared: the band goes on into the next chat, to copy
-// from till that or its ✕, as its text is nowhere else.
+// The chat a written handoff waiting on the band was written in is cleared, or a copy of it was taken nowhere: the band
+// goes on, into the next chat too, to copy from till that or its ✕, as its text is nowhere else.
 let handoffOutlived = false
-const NO_CLEAR_TILL = '終わるかアプリを開き直すまで、会話を消去する引き継ぎはできません'
+const NO_CLEAR = '会話を消去する引き継ぎはできません'
+const NO_CLEAR_TILL = `終わるかアプリを開き直すまで、${NO_CLEAR}`
 const CLEAR_LATE = `消去が ${HANDOFF_CLEAR_WAIT_MS / 1000} 秒たっても終わっていません。後から消去されることがあります。${NO_CLEAR_TILL}`
 const CLEAR_PENDING = '前の引き継ぎの消去がまだ終わっていないため、後からこの会話が消去されることがあります'
 const PENDING_BAND = '消去がまだ終わらず、後から消去されることがある'
@@ -3461,7 +3471,7 @@ async function clearIsOver($: EngineInterface, moves: number, left: string, by: 
     return left
   }
   if (handoffOffAsked === handoffGen) return '取り消しの指示がありました'
-  if (chatMoves !== moves || turnRunsOrWaits()) return '先に別の作業が始まりました'
+  if (chatMoves !== moves || turnRunsOrWaits()) return '先に別の操作がありました'
   return held ? `${held}ため` : undefined
 }
 
@@ -3521,7 +3531,7 @@ async function clearForHandoff($: EngineInterface, moves: number, by: PressedBy,
       if (isLate || isLeft) {
         asked.isLate = true
         asked.why ??= isLeft ? '取り消しの指示がありました' : `${HANDOFF_CLEAR_WAIT_MS / 1000} 秒待っても消去が始まりませんでした`
-        return { why: isLeft ? asked.why : `${asked.why}。${NO_CLEAR_TILL}`, isRefused: true }
+        return { why: isLeft ? asked.why : `${asked.why}。取りやめた /clear の順番が来るかアプリを開き直すまで、${NO_CLEAR}`, isRefused: true }
       }
       const isTimed = await Promise.race([ran.then(() => true), $.clock.sleep(1000).then(() => true, () => false)])
       if (isDone || !isTimed) return ran
@@ -3655,12 +3665,12 @@ async function deliverHandoff($: EngineInterface, gen: number, moves: number, is
       const kept = await copyHandoff($, message)
       // Under the reply already there, so the next reply takes it away. Only for a copy made: the card says so.
       await (kept === 'copied' ? setHandoffCard($, 'copied', handoffFull, true) : update($, handoffCard, () => null)).catch(() => undefined)
-      $.ui.toast(kept === 'copied' ? 'effortless: 引き継ぎをコピーしました。新しい会話に貼り付けてください。' : `effortless: ${keptWhere(kept)}`, WHERE_TOAST)
-      // Its chat is gone, or it was written with nobody there: back on the band, to copy again, rather than lost.
-      if (kept === 'lost' && handoffOffAsked !== gen && (handoffOutlived || handoffAutoWritten !== undefined)) {
+      const isBack = kept === 'lost' && handoffOffAsked !== gen
+      $.ui.toast(kept === 'copied' ? 'effortless: 引き継ぎをコピーしました。新しい会話に貼り付けてください。' : `effortless: ${isBack ? 'コピーできませんでした。引き継ぎは帯に残しています' : keptWhere(kept)}`, WHERE_TOAST)
+      // Its text is nowhere else, whatever became of its chat meanwhile: back on the band, to copy again.
+      if (isBack) {
         handoffThen = 'copy'
-        // Cleared while it was being copied, which the end of the chat left to this (session.end).
-        if (handoffClearHeard) handoffOutlived = true
+        handoffOutlived = true
         await backToBand('コピーできなかった')
       }
       return

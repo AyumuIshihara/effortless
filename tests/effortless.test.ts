@@ -3642,7 +3642,7 @@ describe('handoff', () => {
       state = { status: 'waiting', waitingFor: 'dialog open' }
       await mocked.advance(3_000)
       expect(forked).toEqual([])
-      expect(toasts.join(' ')).toContain('自動の引き継ぎの表示後に別の作業が始まりました')
+      expect(toasts.join(' ')).toContain('ダイアログを表示中のため、自動の引き継ぎを取りやめました')
     })
 
     test('a list of subagents that cannot be read as the countdown ends calls it off, and that is what is said', AUTO, async ($, on) => {
@@ -4411,15 +4411,19 @@ describe('handoff', () => {
         await answer($, turn, 'Done.')
         w.percent = 60
       }
-      for (let i = 1; i <= 3; i++) {
-        for (let gone = 0; gone < 260_000 && cleared < i; gone += 5_000) await mocked.advance(5_000)
-        await mocked.advance(1_000)
-        await work(`t${i}`, submitted.at(-1) ?? '')
+      const threeMore = async () => {
+        for (let i = 1; i <= 3; i++) {
+          const before = cleared
+          for (let gone = 0; gone < 260_000 && cleared === before; gone += 5_000) await mocked.advance(5_000)
+          await mocked.advance(1_000)
+          await work(`t${cleared}`, submitted.at(-1) ?? '')
+        }
       }
-      if (!isMet) return { mocked, work, ran, w }
+      await threeMore()
+      if (!isMet) return { mocked, work, ran, w, threeMore }
       expect(await untilAsked($, mocked, 400_000)).toBe(true)
       expect(await bandSays($)).toContain('停止中です')
-      return { mocked, work, ran, w }
+      return { mocked, work, ran, w, threeMore }
     }
     /** `on`, with the clock ahead by `slept.ms`: a computer that slept between two looks. */
     const sleepy = (on: On, slept: { ms: number }) => ((event: string, answer: (...given: unknown[]) => unknown) =>
@@ -4694,7 +4698,7 @@ describe('handoff', () => {
       over.isKept = false
       await pressReady($)
       await mocked.advance(3_000)
-      expect(toasts.at(-1)).toContain('引き継ぎを残せませんでした')
+      expect(toasts.at(-1)).toContain('コピーできませんでした。引き継ぎは帯に残しています')
       expect(await bandSays($)).toContain('コピーできなかった')
       over.isKept = true
       await mocked.advance(20_000)
@@ -4759,7 +4763,8 @@ describe('handoff', () => {
       expect(ran).not.toContain('clear')
     })
 
-    test('Auto switched by its button while the /clear of an auto handoff waits its turn: it is turned down, and the band stays', AUTO, async ($, on) => {
+    for (const [key, layout] of [['auto', 'minimal'], ['dash-auto', 'default']] as const)
+    test(`Auto switched by its button (${key}) while the /clear of an auto handoff waits its turn: it is turned down, and the band stays`, { options: { autoHandoff: '40', layout, hide: 'swamp' }, timeoutMs: 30_000 } as never, async ($, on) => {
       let turn: () => void = () => undefined
       const gate = new Promise<void>(resolve => (turn = resolve))
       on('session.load', () => ({ skip: 'seen' }) as never)
@@ -4778,14 +4783,27 @@ describe('handoff', () => {
       const mocked = await autoStart($, on)
       for (let gone = 0; gone < 260_000 && !ran.includes('clear'); gone += 1_000) await mocked.advance(1_000)
       expect(ran).toContain('clear')
-      const footer = await $.ui.mount(FOOTER)
-      await footer.press({ key: 'auto' })
-      await footer.unmount()
+      const at = await $.ui.mount(key === 'auto' ? FOOTER : DESK_BAND)
+      await at.press({ key })
+      await at.unmount()
       turn()
       await mocked.advance(5_000)
-      expect(skipped).toContain('引き継ぎの消去を取りやめました（先に別の作業が始まりました）')
+      expect(skipped).toContain('引き継ぎの消去を取りやめました（先に別の操作がありました）')
       expect(submitted).toEqual([])
-      expect(await bandSays($)).not.toContain('秒後に')
+      expect(await bandSays($)).toContain('冒頭を確認してください')
+    })
+
+    test('a prompt box that does not answer just as the countdown ended: called off, and that is what is said', AUTO, async ($, on) => {
+      const { forked } = handoffEngine(on)
+      const toasts = toastsOf(on)
+      const w = autoWorld(on)
+      const mocked = await autoStart($, on)
+      expect(await untilAsked($, mocked, 200_000)).toBe(true)
+      for (let i = 0; i < 12 && (await bandSays($)).includes('自動の引き継ぎ'); i++) await mocked.advance(1_000)
+      w.isBoxStuck = true
+      await mocked.advance(10_000)
+      expect(forked).toEqual([])
+      expect(toasts.join(' ')).toContain('入力欄を確認できないため、自動の引き継ぎを取りやめました')
     })
 
     test('the saving mode pressed while an auto handoff is written: the person is there, so it waits for the press', AUTO, async ($, on) => {
@@ -4812,6 +4830,17 @@ describe('handoff', () => {
       await pausedChat($, on, undefined, false)
       await $.prompt.submit({ text: 'go on', wait: false, origin: { kind: 'composer' } })
       expect(toasts.join(' ')).not.toContain('止めていました')
+    })
+
+    test('a person back after a pause and again after three more, before the next was held back: said once only', { options: { autoHandoff: '40' }, timeoutMs: 120_000 } as never, async ($, on) => {
+      const toasts = toastsOf(on)
+      const { work, ran, threeMore } = await pausedChat($, on)
+      await $.prompt.submit({ text: 'go on', wait: false, origin: { kind: 'composer' } })
+      await work('t-person', 'go on')
+      await threeMore()
+      expect(ran.filter(c => c === 'clear')).toHaveLength(6)
+      await $.prompt.submit({ text: 'go on', wait: false, origin: { kind: 'composer' } })
+      expect(toasts.filter(t => t.includes('止めていました'))).toHaveLength(1)
     })
 
     test('auto handoffs switched off while they are paused: a message does not say that they start again', LONG, async ($, on) => {
@@ -5882,6 +5911,7 @@ describe('handoff', () => {
     await footer.unmount()
     expect(ran.filter(c => c === 'clear')).toHaveLength(1)
     expect(toasts.join(' ')).toContain('前に取りやめた /clear がまだ実行の順番を待っているため、会話を消去する引き継ぎはできません。「残してコピー」を選ぶと、今でもできます')
+    expect(toasts.join(' ')).toContain('60 秒待っても消去が始まりませんでした。取りやめた /clear の順番が来るかアプリを開き直すまで、会話を消去する引き継ぎはできません')
     expect(filled).toEqual([])
     turn()
     await mocked.advance(1_000)
@@ -7856,7 +7886,7 @@ describe('handoff', () => {
   for (const [what, c] of Object.entries({
     'nothing happened': { clears: true, toast: '' },
     'another chat was opened': { clears: false, toast: '先に別の会話が開かれました' },
-    'a message was sent and answered': { clears: false, toast: '先に別の作業が始まりました' },
+    'a message was sent and answered': { clears: false, toast: '先に別の操作がありました' },
     'a subagent began': { clears: false, toast: 'サブエージェント 1 件が作業中のため' },
   })) {
     test(`a /clear that waited while ${what}: ${c.clears ? 'the chat is cleared' : 'no chat is cleared, and the handoff is copied'}`, async ($, on) => {
@@ -7931,7 +7961,7 @@ describe('handoff', () => {
     'refused while a dialog is open, then swapped': { answers: ['no', 'no', 'swapped'], loads: 3, to: 'filled', toast: '開いているダイアログが閉じたら会話を消去します' },
     'refused once more right after the dialog was closed, then swapped': { answers: ['no', 'no', 'swapped'], dialogTill: 1, loads: 3, to: 'filled', toast: '引き継ぎを入力欄に入れました。Enter で続きから進めます（' },
     'refused under the /resume list, where another chat is then picked': { answers: ['no', 'swapped'], then: 'other chat', loads: 1, to: 'copied', toast: '引き継ぎは送らずにコピーしました。新しい会話に貼り付けてください（先に別の会話が開かれました）' },
-    'refused, and a message is sent meanwhile': { answers: ['no', 'swapped'], then: 'turn', loads: 1, to: 'copied', toast: '引き継ぎは送らずにコピーしました。新しい会話に貼り付けてください（会話を消去できませんでした: 先に別の作業が始まりました）' },
+    'refused, and a message is sent meanwhile': { answers: ['no', 'swapped'], then: 'turn', loads: 1, to: 'copied', toast: '引き継ぎは送らずにコピーしました。新しい会話に貼り付けてください（会話を消去できませんでした: 先に別の操作がありました）' },
     'refused, and a subagent begins meanwhile': { answers: ['no', 'swapped'], then: 'subagent', loads: 1, to: 'copied', toast: 'サブエージェント 1 件が作業中のため' },
     'refused under a dialog that stays open': { answers: ['no'], loads: 61, to: 'copied', toast: '引き継ぎは送らずにコピーしました。新しい会話に貼り付けてください（会話を消去できませんでした: ' },
     'refused with no dialog open': { answers: ['no'], dialogTill: 0, loads: 2, to: 'copied', toast: '引き継ぎは送らずにコピーしました。新しい会話に貼り付けてください（会話を消去できませんでした: ' },
@@ -8114,7 +8144,102 @@ describe('handoff', () => {
     expect(forked).toEqual([])
     await mocked.advance(10_000)
     expect(forked).toHaveLength(1)
+    expect(String((await $.command.run({ command: 'effortless', args: 'debug' } as never)).text)).toContain('最後の応答は読み取れず、渡していない')
     await footer.unmount()
+  })
+
+  test('messages of the chat that never come back over a cold cache: the chat\'s model writes the handoff', async ($, on) => {
+    const { forked } = handoffEngine(on, { then: () => undefined } as never)
+    toastsOf(on)
+    const mocked = mock.clock(on)
+    await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
+    await $.command.run({ command: 'effortless', args: 'cold' } as never)
+    const footer = await $.ui.mount(FOOTER)
+    await handOff($, footer, ['handoff-quick'])
+    await mocked.advance(35_000)
+    expect(forked).toHaveLength(1)
+    expect(String((await $.command.run({ command: 'effortless', args: 'debug' } as never)).text)).toContain('Haiku が失敗（会話を読み取れませんでした）')
+    await footer.unmount()
+  })
+
+  test('a handoff sent late with a prompt box that never answers: it is said all the same', async ($, on) => {
+    let settle: (value: unknown) => void = () => undefined
+    let isStuck = false
+    on('prompt.read', () => (isStuck ? new Promise(() => undefined) : { value: { text: '', cursor: 0 } }) as never)
+    const { submitted } = handoffEngine(on, [], { submit: () => new Promise(resolve => (settle = resolve)) })
+    on('prompt.fill', () => ({ isFilled: true }) as never)
+    const toasts = toastsOf(on)
+    const mocked = mock.clock(on)
+    await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
+    const footer = await $.ui.mount(FOOTER)
+    await handOff($, footer, ['handoff-quick'])
+    await mocked.advance(65_000)
+    isStuck = true
+    settle({ text: submitted[0] })
+    await mocked.advance(7_000)
+    expect(toasts.join(' ')).toContain('引き継ぎは遅れて送られました')
+    await footer.unmount()
+  })
+
+  test('a copy asked for that nothing takes: on the band, through what is done in the chat, till it is copied', async ($, on) => {
+    let isKept = false
+    const copied: string[] = []
+    const { ran } = handoffEngine(on)
+    on('ui.copy', (_$, e) => {
+      if (isKept) copied.push(e.text)
+      return { value: { isCopied: isKept } } as never
+    })
+    on('prompt.fill', () => ({ isFilled: false }) as never)
+    const toasts = toastsOf(on)
+    const mocked = mock.clock(on)
+    await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
+    const footer = await $.ui.mount(FOOTER)
+    await handOff($, footer, ['handoff-quick'], 'copy')
+    await mocked.advance(5_000)
+    expect(toasts.at(-1)).toContain('コピーできませんでした。引き継ぎは帯に残しています')
+    await startTurn($, 't1', 'something else')
+    await answer($, 't1', 'Done.')
+    await mocked.advance(10_000)
+    isKept = true
+    await pressReady($)
+    await mocked.advance(3_000)
+    expect(copied).toHaveLength(1)
+    expect(copied[0]).toContain('Goal: quick.')
+    expect(ran).not.toContain('clear')
+    expect(String((await $.command.run({ command: 'effortless', args: 'debug' } as never)).text)).toContain('、idle')
+    await footer.unmount()
+  })
+
+  test('looks that take over 5 s each hold a Full handoff, and the band says so', { timeoutMs: 30_000 } as never, async ($, on) => {
+    let isSlow = false
+    let now = 0
+    const waiting = new Set<{ till: number; go: () => void }>()
+    // Each answer comes 2.7 s after it was asked for: in time for its own read, too late for two in one look.
+    const after = async (value: unknown) => {
+      if (isSlow) await new Promise<void>(go => waiting.add({ till: now + 2_700, go }))
+      return { value }
+    }
+    on('prompt.read', () => after({ text: '', cursor: 0 }) as never)
+    answers(on, 'agent.list', () => after([]) as never)
+    const { ran, submitted, mocked } = await fullBegun($, on)
+    const passes = async (ms: number) => {
+      for (const end = now + ms; now < end; ) {
+        await mocked.advance(100)
+        now += 100
+        for (const w of [...waiting]) if (w.till <= now && waiting.delete(w)) w.go()
+      }
+    }
+    await startTurn($, 't1', submitted.at(-1))
+    isSlow = true
+    await answer($, 't1', whole('Goal: full.'))
+    await passes(20_000)
+    expect(ran).not.toContain('clear')
+    const band = await $.ui.mount(DESK_BAND)
+    expect(await drawn(band)).toContain('状態の確認に時間がかかっているため待っています')
+    await band.unmount()
+    isSlow = false
+    await passes(15_000)
+    expect(ran.filter(c => c === 'clear')).toHaveLength(1)
   })
 
   test('a terminal joined to a chat on another machine, where session.load is refused: /clear clears it', async ($, on) => {
