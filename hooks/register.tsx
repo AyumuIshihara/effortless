@@ -1300,6 +1300,9 @@ async function proof($: EngineInterface, line: string) {
 let engineEffort: string | undefined
 // The pick was carried over from the last chat (the store), not made in this one: the app's effort may overrule it.
 let pickCarried = false
+/** What goes on past the end of a chat in this window. Claude Code starts the next chat's state over (seen on 2.1.358), and
+ * Auto switched off, an effort picked by hand and Save mode are the person's, not that chat's. */
+let pastChat: { isAuto: boolean; pick: Pick | null; saveUntil: number | null } | undefined
 // The last main-chat request, for /effortless debug: what the app asked for and what the mod sent instead, if anything.
 let lastRequest: { index: number; appModel: string; appEffort: unknown; model: string; effort: unknown; at: number } | null = null
 // The slash command this mod last typed into the prompt box.
@@ -2149,8 +2152,8 @@ let handoffRunGen: number | undefined
 // The written handoff the person pressed to go on with (its handoffGen): the timer clears and sends it, as a press or a
 // command may hold the turn and the app refuses a prompt sent from there.
 let handoffGoAsked: number | undefined
-// The chat the handoff was asked in (its session id): a /clear, /resume or /branch keeps this module and its state but
-// moves to another chat, which must not be cleared for it. '' when it could not be read: then nothing is cleared.
+// The chat the handoff was asked in (its session id): a /clear, /resume or /branch keeps this module's variables but moves
+// to another chat, which must not be cleared for it. '' when it could not be read: then nothing is cleared.
 let handoffChat = ''
 // Ends of chats heard since the handoff went on to its clear: that chat's own by a clear (what the handoff asked
 // for), any other (the person opened another chat meanwhile), and whether such another chat was cleared.
@@ -6918,6 +6921,8 @@ export const register: Register = (on, options) => {
     }
     if (isKept && !handoffOutlived) handoffOutlives($)
     if (e.reason !== 'unload') {
+      const [auto, held, until] = await Promise.all([read($, isAuto), read($, pick), read($, saveUntil)])
+      pastChat = { isAuto: auto, pick: held, saveUntil: until }
       // The next chat's own answers tell of its work, and its own compactions hold it.
       backgroundWork = undefined
       compactsLive.clear()
@@ -6983,6 +6988,16 @@ export const register: Register = (on, options) => {
     }
     // Here from its beginning: nothing was said before.
     if (r.source === 'startup') wordsBegun = true
+    // Another chat in the same window (/clear, /resume in a terminal): before its first message, which reads these.
+    const past = pastChat
+    pastChat = undefined
+    if (past) {
+      await Promise.all([
+        update($, isAuto, () => past.isAuto),
+        update($, saveUntil, () => past.saveUntil),
+        past.isAuto ? null : update($, pick, () => past.pick),
+      ]).catch(() => undefined)
+    }
     const result = await next(e)
     classicStart = { at: Date.now(), said: `${r.source ?? '?'}、前の応答から ${r.seconds_since_last_response ?? '?'} 秒、キャッシュ切れの見込み ${r.prompt_cache_likely_expired ?? '?'}` }
     if ((r.source === 'resume' || r.source === 'fork') && typeof r.seconds_since_last_response === 'number' && cacheExpires === 0) {

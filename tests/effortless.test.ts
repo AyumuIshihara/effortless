@@ -12038,6 +12038,35 @@ describe('dashboard', () => {
     })
   }
 
+  // Seen on 2.1.358: a /clear starts the mod's state over, between the end of the old chat and the start of the new one.
+  test('a /clear leaves Auto off, and the effort picked by hand in force', async ($, on) => {
+    engine(on)
+    mock.clock(on)
+    on('session.end', (_$, e) => ({ sessionId: e.sessionId }) as never)
+    on('classic.SessionStart', () => ({}) as never)
+    const written = new Set<string>()
+    on('state.get', { plugin: 'effortless' } as never, (async (_$: unknown, e: { key: string }, next: (e: unknown) => Promise<{ value: object }>) => {
+      const held = await next(e)
+      return written.has(e.key) ? held : { value: { ...held.value, value: undefined } }
+    }) as never)
+    on('state.set', { plugin: 'effortless' } as never, ((_$: unknown, e: { key: string }, next: (e: unknown) => unknown) => {
+      written.add(e.key)
+      return next(e)
+    }) as never)
+    const sent = recordSteps(on)
+    await step($, 'high')
+    const rows = await $.ui.mount({ plugin: 'effortless', surface: 'terminal', ...BAND } as never)
+    await rows.press({ key: 'e-max' })
+    await rows.unmount()
+    await $.session.end({ reason: 'clear', sessionId: 'chat-a' } as never)
+    written.clear()
+    await $.classic.SessionStart({ hook_event_name: 'SessionStart', source: 'clear', session_id: 'chat-b' } as never)
+    await $.prompt.submit({ text: 'rename this variable to userId', wait: false, origin: { kind: 'composer' } })
+    await step($, 'high')
+    expect(sent.at(-1)!.effort).toBe('max')
+    expect(String((await $.command.run({ command: 'effortless', args: 'auto' })).text)).toContain('自動をオンにしました')
+  })
+
   test('picking an effort in the app turns Auto off and says so', async ($, on) => {
     engine(on)
     const said: string[] = []
