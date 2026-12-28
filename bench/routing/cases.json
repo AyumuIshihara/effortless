@@ -1,0 +1,311 @@
+{
+ "about": "Sonnet と Opus の境目に置いた 48 問。/effortless bench は、モデルも自動で選ぶ設定のときに、この問題も流す。tier は、どちらに任せる仕事か。作り物の文で、実在の会話・会社・コードは使っていない。作り方と結果は README.md。",
+ "cases": [
+  {
+   "id": "ja01",
+   "message": "Django の受注一覧の CSV、Excel で開くと化ける。BOM 付けて",
+   "tier": "sonnet",
+   "why": "直す場所と直し方まで書いてあるので、的を絞ったコードの変更に当たる。"
+  },
+  {
+   "id": "ja02",
+   "message": "退会した人の個人情報がちゃんと消えるようにして。請求の記録は残さないとまずいらしい",
+   "tier": "opus",
+   "why": "消すことと残すことの条件がぶつかるうえ、複数の表やログにまたがる取り消せない削除なので、条件がぶつかる判断と、影響が大きく見落としやすい変更に当たる。"
+  },
+  {
+   "id": "ja03",
+   "message": "Go の注文サービスに分散トレースを入れてる途中なんだけど、残りのハンドラ 34 本にも CreateOrder と同じ形でスパンを付けて。名前は order.メソッド名 で、エラーの記録の仕方も CreateOrder に合わせて",
+   "tier": "sonnet",
+   "why": "分散トレースという言葉と 34 本という数で重く見えるが、手本と名前の付け方が決まっていて同じ形を繰り返すだけなので、やり方の決まった手順の作業に当たる。"
+  },
+  {
+   "id": "ja04",
+   "message": "あの経理の人に言われたんですけど 売上の日報を一か月分足した数字と月報の数字がたまに合わないらしくて 合う月もあるんですよ ずれるのは数十円とかで いつからなのかも分からないって言ってて なんでなのか突き止めて直してもらえませんか",
+   "tier": "opus",
+   "why": "いつ、どの条件でずれるかが分からず、日報と月報の集計の経路を両方たどって仮説を絞る必要があるので、原因の分からない不具合の調査に当たる。"
+  },
+  {
+   "id": "ja05",
+   "message": "C# の管理画面なんだけど、権限のチェックが画面ごとに別々に書いてあるから 1 か所にまとめといて。誰が何をできるかは今のままで",
+   "tier": "opus",
+   "why": "整理の依頼に見えるが、画面ごとの細かい違いを 1 つでも落とすと権限の穴になるので、多くの部分にまたがり影響が大きく見落としやすい変更に当たる。"
+  },
+  {
+   "id": "ja06",
+   "message": "えーっと社員検索の画面なんですけど メールから名前をコピーして貼ると後ろに空白がくっついてて それで一件も出てこないんですよ なので検索する前に前と後ろの空白を取るようにしてもらえますか あ 全角の空白もです",
+   "tier": "sonnet",
+   "why": "症状と直し方が書いてあり、直す所も検索の入力だけなので、範囲がはっきりしたバグの修正に当たる。"
+  },
+  {
+   "id": "ja07",
+   "message": "B でいこう。明日の定例で説明するから、3 つの案の違いと B にした理由を A4 1 枚くらいの文章にまとめて。開発じゃない人も出る",
+   "context": "user: 受注と在庫を別のサービスに分けたい。在庫が足りなかったとき受注はどう取り消すのがいい\nassistant: 案は 3 つです。A: Saga で取り消しの処理を流す（途中の状態が見える）、B: アウトボックスで確実に伝える（反映が数秒遅れる）、C: 分けずに 1 つのトランザクションを保つ（別々に更新できない）。今の注文数なら B を勧めます",
+   "tier": "sonnet",
+   "why": "設計の言葉が並ぶが判断は前のやりとりで済んでいて、決まった内容を読み手に合わせてまとめるだけなので、文章の作成・要約に当たる。"
+  },
+  {
+   "id": "ja08",
+   "message": "今朝また 2 件入ってた",
+   "context": "user: 注文メールの自動取り込みで、たまに同じ注文が 2 件入る。直して\nassistant: 取り込んだメールの ID を記録して、同じ ID は飛ばすようにしました\nuser: まだ入る\nassistant: 取り込みが同時に 2 つ動かないようにロックを入れました。手元で 200 回流して、重複は 0 件でした",
+   "tier": "opus",
+   "why": "2 回直しても再発していて見立てから疑い直す必要があるので、原因の分からない不具合の調査に当たる。"
+  },
+  {
+   "id": "ja09",
+   "message": "スキャンした PDF を振り分ける PowerShell のスクリプト作って。ファイル名の頭 6 桁が年月だから、その名前のサブフォルダに移す。同じ名前がもうあったら上書きしないで後ろに _2、_3 って付けて。頭が数字じゃないやつは触らない。最後に動かした件数を出して",
+   "tier": "sonnet",
+   "why": "文は長いが、入力・動き・例外の扱いが全部決まっているので、的を絞ったコードの生成に当たる。"
+  },
+  {
+   "id": "ja10",
+   "message": "勤怠システム、来月から海外の拠点でも使うことになったんで、日時の保存を UTC に変えといて。画面には現地の時刻で出して",
+   "tier": "opus",
+   "why": "さらっと書いてあるが、既存データの変換、日ごとの締めや残業の計算、日付だけの項目にまで波及してずれに気付きにくいので、影響が大きく見落としやすい変更に当たる。"
+  },
+  {
+   "id": "ja11",
+   "message": "顧客のデータは今ぜんぶ 1 つの DB に入ってる。そのうち 2 社から、自社の分だけ別の場所に置いてほしいと言われた。残り 40 社の費用は上げたくないし、アプリを 2 本持つのも避けたい。どう分けるか決めて、サービスを止めずに移す順番まで出して",
+   "tier": "opus",
+   "why": "置き場所・費用・保守の条件が互いにぶつかる中で方式を選び、止めずに移す手順まで組み立てるので、条件がぶつかる判断と設計に当たる。"
+  },
+  {
+   "id": "ja12",
+   "message": "うん、それで。テストも 1 本足しといて",
+   "context": "user: 検索欄に速く打つと、前の文字の結果が残ることがある\nassistant: 原因は、前の検索の応答が後から届いて新しい結果を上書きしていることでした。SearchBox.tsx の useEffect で、次の検索が始まったら前の通信を AbortController で中断すれば直ります。変えるのはこの 1 ファイルです。進めますか",
+   "tier": "sonnet",
+   "why": "原因・直し方・直すファイルが前のやりとりで確定しているので、範囲がはっきりしたバグの修正に当たる。"
+  },
+  {
+   "id": "ja13",
+   "message": "logs/deadlock に MySQL のデッドロックのログが半年分たまってる。どのテーブルの組み合わせで何回起きたかを月ごとに数えて、多い順の表にして。対策は来週みんなで話すから今は数字だけほしい",
+   "tier": "sonnet",
+   "why": "デッドロックの解決は頼まれておらず、決まった形式のログを数えて表にするだけなので、データの分析に当たる。"
+  },
+  {
+   "id": "ja14",
+   "message": "いいね、それで進めて",
+   "context": "user: 注文の表が 4 億行あって重い。サービスを止めずに月ごとに分けたい\nassistant: 新しい表を作って新旧の両方に書き、過去の分を少しずつ写し、件数と金額が合ってから読む先を切り替える案です。API 3 本と夜間バッチ 7 本に手が入ります。写す速さと切り替えの時機は、負荷を見ながら決め直します。進めますか",
+   "tier": "opus",
+   "why": "返事は短いが中身は、稼働中の大きな表を API とバッチ計 10 本にまたがって移し、途中で段取りを決め直す作業なので、大きな改修と影響の大きい変更に当たる。"
+  },
+  {
+   "id": "ja15",
+   "message": "READ COMMITTED と REPEATABLE READ って、実際どういうときに結果が変わるの？ 窓を 2 つ開いて順番に SQL を打つ形で、残高の例を見せてほしい",
+   "tier": "sonnet",
+   "why": "専門の言葉が出てくるが、答えが広く知られた一般的な知識の説明なので、日常の開発の質問に当たる。"
+  },
+  {
+   "id": "ja16",
+   "message": "Flutter の点検アプリ、電波の入らない地下でも入力できるようにしたい。地上に出たら自動で送る。同じ設備を 2 人が別々に点検することもあるし、本社が途中で点検項目を差し替えることもある。今は 1 項目入れるたびに API を呼ぶ作りになってる",
+   "tier": "opus",
+   "why": "端末側の保存、同期、二重入力の突き合わせ、点検項目の版の違いまで作りを組み替えるので、大きな改修と設計に当たる。"
+  },
+  {
+   "id": "en01",
+   "message": "On Android the keyboard covers the Save button on the address form. ProfileEditScreen avoids this with imePadding(), do the same in AddressFormScreen.",
+   "tier": "sonnet",
+   "why": "原因と修正方法が示されていて、範囲がはっきりしたバグの修正に当たる。"
+  },
+  {
+   "id": "en02",
+   "message": "When someone signs in with SSO and we already have a password account with that email, log them into that account instead of creating a second one.",
+   "tier": "opus",
+   "why": "メールアドレスの所有を確認せずに結び付けると他人のアカウントに入れてしまい、影響が大きく見落としやすい変更に当たる。"
+  },
+  {
+   "id": "en03",
+   "message": "Move the 58 test files in packages/api from Mocha and Chai to Vitest. scripts/to-vitest.js handles the imports and assertions. The sinon stubs need rewriting by hand, but packages/core went through the same move last month, so follow what was done there. One commit per folder, suite green before each one.",
+   "tier": "sonnet",
+   "why": "58 ファイルと手数は多いが、変換スクリプトと手本があり、やり方が決まっている作業に当たる。"
+  },
+  {
+   "id": "en04",
+   "message": "whats the difference between SKIP LOCKED and NOWAIT in postgres",
+   "tier": "sonnet",
+   "why": "公開の文書で答えが決まっている内容で、日常の開発の質問に当たる。"
+  },
+  {
+   "id": "en05",
+   "message": "is the lock-free queue in mpmc_queue.h safe on arm64? we've only shipped it on x86 so far",
+   "tier": "opus",
+   "why": "arm64 ではメモリアクセスの順序の保証が x86 より弱く、起こりうる順序をすべて検討する必要があるため、深い推論に当たる。"
+  },
+  {
+   "id": "en06",
+   "message": "Field technicians need to edit work orders offline, sometimes for a week at a stretch. Dispatch says a job must never end up with two technicians on it, support doesn't want anyone to see \"your change was rejected\" after syncing, and product wants the newest edit to win. Decide what should happen when edits collide and build it into the app and the API.",
+   "tier": "opus",
+   "why": "二重割り当ての禁止、拒否の表示をしないこと、新しい編集の優先が同時には満たせず、条件がぶつかる判断に当たる。"
+  },
+  {
+   "id": "en07",
+   "message": "now the same for tables that grew more than 50%, with the before and after counts",
+   "context": "user: Which tables in loads/row_counts.csv dropped more than 20% from one night to the next?\nassistant: Three did: sessions on Nov 4, coupons on Nov 11, page_views on Nov 4 and Nov 19. The full table is in reports/drops.md.",
+   "tier": "sonnet",
+   "why": "前の集計と条件を変えて同じファイルを数え直すだけで、データの分析に当たる。"
+  },
+  {
+   "id": "en08",
+   "message": "test_settlement_batch fails maybe one run in thirty on CI and never on my laptop. No retries or longer timeouts please, I want to know why it happens and get that fixed.",
+   "tier": "opus",
+   "why": "30 回に 1 回しか起きず手元で再現しないため、原因の分からない難しい不具合の調査に当たる。"
+  },
+  {
+   "id": "en09",
+   "message": "Rotate the JWT signing key on staging. The steps are in docs/runbooks/key-rotation.md. Stop after step 6 and paste the output of the verify script here.",
+   "tier": "sonnet",
+   "why": "署名鍵の交換だが、ステージング環境で手順書の 6 番まで進めるだけなので、決まった手順の作業に当たる。"
+  },
+  {
+   "id": "en10",
+   "message": "let's move to integer cents",
+   "context": "user: How do we store prices right now?\nassistant: As floats in dollars. orders.total, order_items.price and refunds.amount are all like that, and the same values go out in the JSON the mobile apps read.",
+   "tier": "opus",
+   "why": "既存データの変換と丸め、返金、古い版のモバイルアプリとの互換までまたがるため、大きな改修に当たる。"
+  },
+  {
+   "id": "en11",
+   "message": "events that reach us late should count toward the day they happened, not the day they arrived. the daily rollup is what invoicing and the usage dashboard read from",
+   "tier": "opus",
+   "why": "締めた日の再集計、二重計上、発行済みの請求との差が生じるため、影響が大きく見落としやすい変更に当たる。"
+  },
+  {
+   "id": "en12",
+   "message": "The account statement query does a seq scan on ledger_entries, which is 80M rows in prod. Add an index on (account_id, posted_at DESC) using CREATE INDEX CONCURRENTLY, in its own migration outside a transaction. Copy the way 0142_add_orders_idx.sql does it, including the check for an invalid index at the end.",
+   "tier": "sonnet",
+   "why": "本番の 8,000 万行を扱うが、列・作成方法・手本のファイルまで指定されていて、的を絞ったコードの生成に当たる。"
+  },
+  {
+   "id": "en13",
+   "message": "ok keep going",
+   "context": "user: About once a day one of our six API pods stops answering for 40 seconds or so, then recovers without a restart.\nassistant: I raised the connection pool limit and the probe timeout, but it happened again last night on a different pod. CPU, memory and GC are flat and the logs are empty for that window, so I still can't say what is blocking it.",
+   "tier": "opus",
+   "why": "2 つの対策で直らず、ログやグラフにも手がかりがないため、原因の分からない難しい不具合の調査に当たる。"
+  },
+  {
+   "id": "en14",
+   "message": "ok go ahead and fix it",
+   "context": "user: The dashboard tab climbs to 2 GB if you leave it open all day.\nassistant: Found it. Heap snapshots show detached ChartPanel nodes: the resize listener added in its useEffect is never removed, so every tab switch keeps an old panel alive. A cleanup function in that effect would stop it.",
+   "tier": "sonnet",
+   "why": "メモリリークの原因調査は終わっていて、残りはクリーンアップ関数の追加だけなので、範囲がはっきりしたバグの修正に当たる。"
+  },
+  {
+   "id": "en15",
+   "message": "Add a refund-events queue to infra/queues.tf with the same settings as order-events, including a dead-letter queue, and give the refunds worker read access to it.",
+   "tier": "sonnet",
+   "why": "既存の order-events と同じ設定でキューを 1 つ追加するだけで、的を絞ったコードの生成に当たる。"
+  },
+  {
+   "id": "en16",
+   "message": "Two people should be able to edit the same report at once. Today the last save wins, and autosave, undo, comments and the PDF export all read the one document object in reportStore.ts. Get it working end to end behind a flag.",
+   "tier": "opus",
+   "why": "自動保存・取り消し・コメント・PDF 出力が 1 つのデータに依存していて、多くの部分にまたがり途中で方針の見直しが要る開発に当たる。"
+  },
+  {
+   "id": "mix01",
+   "message": "じゃあ DB は UTC で持つようにしといて。今入ってる分も",
+   "context": "user: 来期から海外の拠点でも使うことになった\nassistant: いま日時は、日本時間のままタイムゾーンなしで DB に入っています。この値を画面、帳票、月次の締め、取引先への CSV が読んでいます。",
+   "tier": "opus",
+   "why": "一言の依頼だが、既存データの変換と、画面・帳票・締め・外部出力の全部に影響し、日付の境目のずれや二重変換を見落としやすい変更なので Opus 側。"
+  },
+  {
+   "id": "mix02",
+   "message": "Fit a logistic regression of repurchased (0/1) on age_band, region and plan in survey.csv, with standard errors clustered by store_id. Give me a table of odds ratios with 95% CIs and save a forest plot as png.",
+   "tier": "sonnet",
+   "why": "統計の用語は多いが、モデル・標準誤差・出力まで指定済みの、手順の決まったデータ分析なので Sonnet 側。"
+  },
+  {
+   "id": "mix03",
+   "message": "残りの 22 サービスも同じ値で入れといて。パスは全部 /healthz、ポートは各サービスの containerPort に合わせて",
+   "context": "user: api-gateway の Deployment に readinessProbe を足して\nassistant: 足しました。検証環境で、入れ替え中に 5xx が出ないことも確認済みです。",
+   "tier": "sonnet",
+   "why": "対象は 22 個と多いが、確認済みの設定を同じ値で展開する、やり方の決まった作業なので Sonnet 側。"
+  },
+  {
+   "id": "mix04",
+   "message": "nice. can you give the diff one more look before I merge? want to be sure nothing ended up open that wasn't before",
+   "context": "user: Move the permission checks out of the individual handlers into one middleware.\nassistant: Done. 31 route files changed and all 214 tests pass.",
+   "tier": "opus",
+   "why": "見直しの一言に見えるが、31 ファイルにわたる認可の変更で、テストに出ない抜けが 1 つでもあれば無権限で開ける、影響が大きく見落としやすいレビューなので Opus 側。"
+  },
+  {
+   "id": "mix05",
+   "message": "この 5 件の締切、上限額、補助率、対象経費、必要書類を 1 つの表にまとめて。載ってない欄は「記載なし」にして、拾ったページ番号も書いといて",
+   "context": "user: うちで使えそうな設備投資の補助金、公募要領を集めておいて\nassistant: 5 件分の PDF を grants/ に置きました。",
+   "tier": "sonnet",
+   "why": "抜き出す項目と書き方が指定済みの、資料の要約と表の作成なので Sonnet 側。"
+  },
+  {
+   "id": "mix06",
+   "message": "受発注を新しいシステムへ移す計画を作って。今の構成は docs/as_is.md。受注は止められない、切り替えに使えるのは日曜の夜 4 時間だけ、取引先 40 社のうち半分はしばらく今のデータ形式のまま、旧サーバの保守は 6 月末で切れる。だめだったときの戻し方も入れて",
+   "tier": "opus",
+   "why": "停止できない業務・短い切り替え時間・形式の併存・保守期限がぶつかる中で、移行の順番と切り戻しを設計する計画なので Opus 側。"
+  },
+  {
+   "id": "mix07",
+   "message": "やっぱり値上げが効いてるよね。価格を戻すかどうか来週決めるから、data/ にある契約と問い合わせの履歴から根拠をまとめて",
+   "context": "user: 解約の件数を月別に出して\nassistant: 2 月までは月 40 件前後、3 月からは 90 件前後です。3 月は値上げのほかに、問い合わせ窓口の体制変更と年間契約の更新時期も重なっています。",
+   "tier": "opus",
+   "why": "資料のまとめに見えるが、同じ月に重なった 3 つの要因を切り分けないと結論を誤り、価格の判断に直結する、深い推論の要る分析なので Opus 側。"
+  },
+  {
+   "id": "mix08",
+   "message": "yes please. one row per branch with start and end dates and the trainer from trainers.csv, and mark any week that has a public holiday",
+   "context": "user: Rollout order is settled: pilot at the harbor branch Feb 1-12, fix week Feb 15-19, then the other five branches one week each, in the order they appear in branches.csv.\nassistant: Understood. I can turn that into a schedule if you like.",
+   "tier": "sonnet",
+   "why": "順番と期間は決定済みで、日程を表に起こす範囲の明確な作業なので Sonnet 側。"
+  },
+  {
+   "id": "mix09",
+   "message": "Two or three times a month the nightly stock sync ends up a few dozen rows off from the warehouse system. It exits clean, and if I rerun it the next morning the numbers match. Logs for the last three months are in logs/sync. Can you figure out what's going on?",
+   "tier": "opus",
+   "why": "エラーが残らず、たまにしか起きないずれの原因をログから特定する、原因の分からない不具合の調査なので Opus 側。"
+  },
+  {
+   "id": "mix10",
+   "message": "contracts/nda_draft_en.docx の秘密保持契約を日本語に訳して。社内で中身を読む用なので、条番号はそのまま、定義語は初出だけ英語を併記、準拠法と損害賠償の条は訳の下に原文も入れて",
+   "tier": "sonnet",
+   "why": "法務の用語は出るが、用途と体裁が決まった翻訳なので Sonnet 側。"
+  },
+  {
+   "id": "mix11",
+   "message": "じゃあそれで。順番を確認するテストも 1 本足しといて",
+   "context": "user: 集計ジョブと削除ジョブがたまにデッドロックする\nassistant: 原因が分かりました。行ロックを取る順番が、集計は orders → order_items、削除は order_items → orders と逆になっています。purge_job.py の 1 か所で、先に orders の行をロックすれば起きなくなります。",
+   "tier": "sonnet",
+   "why": "デッドロックの話だが、原因も修正箇所も前のやりとりで確定していて、範囲のはっきりしたバグの修正なので Sonnet 側。"
+  },
+  {
+   "id": "mix12",
+   "message": "B. start with whatever has to come first, and the app has to stay shippable the whole way through",
+   "context": "user: Inspectors lose edits when two of them work on the same sheet offline.\nassistant: Two options. A: keep last-write-wins and show a warning. B: merge edits field by field, which touches the local store, the sync protocol, the server schema and the report exporter.",
+   "tier": "opus",
+   "why": "端末の保存・同期・サーバ・帳票にまたがる作り替えを、順番を自分で組み立てながら段階的に進める大きな改修なので Opus 側。"
+  },
+  {
+   "id": "mix13",
+   "message": "B. change the recovery time to 14:20, add the support contact at the end, and do a Japanese version of it too",
+   "context": "user: Draft an apology email to customers about yesterday's outage.\nassistant: Here are two versions. A walks through the timeline (about 400 words). B keeps to the essentials (about 150 words).",
+   "tier": "sonnet",
+   "why": "選んだ案への指定どおりの修正と翻訳で、文章の作業なので Sonnet 側。"
+  },
+  {
+   "id": "mix14",
+   "message": "Some outside contractors join next month and need the design folder on the shared drive. Right now everyone can see everything, and the nightly sync logs in with the admin account. Can you rework share_acl.yaml so each department only sees its own stuff?",
+   "tier": "opus",
+   "why": "設定ファイル 1 つの変更に見えるが、全員が全部見える状態からの権限の組み直しで、社外への漏れや夜間連携の停止を見落としやすく影響も大きいので Opus 側。"
+  },
+  {
+   "id": "mix15",
+   "message": "rules/ にある就業規則、労使協定、経費規程、個人情報の取扱基準とも突き合わせて、食い違う所を全部出して。どれをどれに合わせるかも理由つきで案を出してほしい",
+   "context": "user: 在宅勤務の規程を来月から変えるので、改定案を作って\nassistant: drafts/remote_work_v3.docx に作りました。",
+   "tier": "opus",
+   "why": "効力の異なる複数の規程の食い違いを見つけ、どれを優先するかまで決める、条件がぶつかる判断なので Opus 側。"
+  },
+  {
+   "id": "mix16",
+   "message": "Check every file under docs/api against docs/STYLE.md and list the violations: file, line, rule number, and the wording you'd suggest. Don't edit anything, I'll go through the list myself.",
+   "tier": "sonnet",
+   "why": "照合する規則が明文化されていて、当てはめて一覧にする決まった手順のレビューなので Sonnet 側。"
+  }
+ ]
+}

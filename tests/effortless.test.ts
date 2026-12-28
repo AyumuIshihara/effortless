@@ -1649,6 +1649,8 @@ describe('judge choice (plugin settings)', () => {
       handoffButton: 'advised',
       autoHandoff: 'off',
       helpers: 'off',
+      autoPicks: 'effort',
+      mythos: 'off',
       theme: 'violet',
       appearance: 'auto',
     })

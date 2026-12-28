@@ -57,7 +57,7 @@ Every run: `bench/results/agentic-2026-10-10.md` and `.json`.
 
 Prompts and labels: `bench/judge-cases.json`.
 
-## 3. Why model switching is off (`node bench/quality.mjs`)
+## 3. What moving a prompt to another model costs (`node bench/quality.mjs`)
 
 An earlier version also moved simple prompts to Haiku or Sonnet. This benchmark measured the answers: 30 self-contained prompts, each answered on Opus and on the model and effort a router would pick (Haiku low for easy, Sonnet medium for normal, Opus high for hard), compared by a blind grader (Opus, high effort). Run 2026-10-09, one run each.
 
@@ -78,5 +78,7 @@ An earlier version also moved simple prompts to Haiku or Sonnet. This benchmark 
 Those prompts started with no chat history, and that is what made the switch look cheap. In a real chat the context sits in the chat model's prompt cache, and each model keeps its own. A prompt moved to another model has to write the whole chat into that model's cache first, at twice the input price (Claude Code writes the 1-hour cache). Measured on 2026-10-10 with an 80k-token chat: from a warm Opus chat, one prompt on Haiku costs about 5 times what staying on Opus does, and about 10 times on Sonnet. Switching only pays once the chat model's cache has gone cold, or for a long run of prompts on the cheaper model.
 
 So "Cheaper model when it can" was off by default from 1.68.9 and was taken out in 1.73.1. The saving that holds up in a real chat is effort: benchmark 1.
+
+Since 1.77.0 Auto can pick the model again, as a setting that is off by default, with rules drawn from the above: it picks between Sonnet 5.6 and Opus 5.6 only, goes up to Opus at once for work that needs it, and goes down to Sonnet only where the chat is read afresh in any case (a new or cleared chat, after a compaction, once the cache is cold). No prompt pays for a move down. The numbers behind the rules are in [routing/README.md](routing/README.md) (in Japanese).
 
 Details per case: `bench/results/quality-202610091528.md` (vs high) and `quality-202610091911-vs-opus-medium.md`, with the .json beside each.

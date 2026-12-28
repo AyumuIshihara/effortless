@@ -9,7 +9,7 @@
   "plugins": [
     {
       "name": "effortless",
-      "description": "メッセージごとにエフォートを自動で選び、プロンプトキャッシュの残り時間を表示する。会話の引き継ぎと圧縮もボタンで行える。",
+      "description": "メッセージごとにエフォートを自動で選び、プロンプトキャッシュの残り時間を表示する。設定で、Opus と Sonnet の切り替えも自動にできる。会話の引き継ぎと圧縮もボタンで行える。",
       "source": {
         "source": "url",
         "url": "https://github.com/AyumuIshihara/effortless.git",

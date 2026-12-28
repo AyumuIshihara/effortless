@@ -1,6 +1,15 @@
 export type ModelKey = 'haiku' | 'sonnet' | 'opus' | 'fable' | 'mythos'
 export type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max'
 
+/** A model Auto can send a prompt to while it picks the model too. */
+export type Lane = 'sonnet' | 'opus' | 'mythos'
+/** Why a prompt runs on its model. hard, easy: what the work takes. named: asked for in the message. failed: the last
+ * answer did not work. stays, long: the other model would have to read the chat afresh. saving: save mode. goesOn: the same
+ * work goes on. down: the model picked gave no answer. pinned: the person picked the model in the app, for this chat. */
+export type RouteWhy = 'hard' | 'easy' | 'named' | 'failed' | 'stays' | 'long' | 'saving' | 'goesOn' | 'down' | 'pinned'
+/** The model a chat's prompts go to, and why. */
+export type Route = { lane: Lane; why: RouteWhy }
+
 /** What the prompts Auto steered cost, measured: tokens by kind, and per effort the prompts and their weighted cost. */
 export type Spent = {
   prompts: number
@@ -14,6 +23,11 @@ export type Spent = {
   judge: { jev: number; haiku: number; ms: number; tokens: number }
   /** Subagents the judge picked an effort for: how many per effort, their requests, and what those cost (weighted). */
   helpers: { runs: Partial<Record<Effort, number>>; requests: number; cost: number }
+  /** While Auto picks the model too, per model: the prompts, those the person then said did not work, the requests and
+   * their cost in dollars at the public API prices. */
+  byLane?: Partial<Record<Lane, { prompts: number; failed: number; requests: number; cost: number }>>
+  /** The times the chat moved to another model while the last one's cache was warm, and what reading it afresh cost ($). */
+  moves?: { count: number; cost: number }
 }
 
 /** What the next turn runs with, and who decided it. */
@@ -58,6 +72,10 @@ export type SettingsDraft = {
   autoHandoff?: string
   /** on: each subagent gets an effort picked by the judge before it starts; off: it runs at the chat's effort. */
   helpers?: string
+  /** effort (Auto picks the effort alone) or model (the model too). */
+  autoPicks?: string
+  /** on: Auto may send a prompt to Mythos. */
+  mythos?: string
   /** violet (the brand), orange (Claude's) or rose (cherry blossom). */
   theme?: string
   appearance?: string
@@ -70,7 +88,8 @@ declare module 'claude-code' {
       isAuto: boolean
       /** The last change Auto made to the effort, shown for a moment as "Low → High". */
       /** fromAuto, toAuto: whether each end was Auto's pick (held to the model's Max when shown) or yours. */
-      switched: { from: Effort; to: Effort; fromAuto?: boolean; toAuto?: boolean } | null
+      /** fromLane, toLane: the models, where Auto picks the model too. */
+      switched: { from: Effort; to: Effort; fromAuto?: boolean; toAuto?: boolean; fromLane?: Lane; toLane?: Lane } | null
       /** What the prompts Auto steered cost this session, measured (see Spent). */
       saved: Spent
       /** The session runs a model where an effort change rewrites the prompt cache: Auto waits. */
@@ -78,7 +97,7 @@ declare module 'claude-code' {
       /** Whole minutes the prompt cache stays warm: null before the first response, 0 once cold. */
       cacheLeft: number | null
       /** What the cache countdown knows, kept here because a reload starts the module's own variables over. */
-      cacheMemo: { expires: number; ttl: '5m' | '1h'; last?: number } | null
+      cacheMemo: { expires: number; ttl: '5m' | '1h'; last?: number; lane?: Lane | null } | null
       /** A compaction started from the footer's Compact button is running. */
       isCompacting: boolean
       /** The compact bar is open, asking for an optional note. */
@@ -131,6 +150,9 @@ declare module 'claude-code' {
       /** The TypeSafe key being typed in the setup guide. */
       setupKey: string
       pick: Pick | null
+      /** The model this chat's prompts go to while Auto picks the model too, kept with the conversation. Null: the one
+       * the app is set to. */
+      route: Route | null
       isJudging: boolean
       /** The effort the person last set outside the mod (the app's control, their /effort): what the app shows. */
       appEffort: string | null
