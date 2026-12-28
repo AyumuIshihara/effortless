@@ -257,12 +257,12 @@ By default only the effort changes, and every prompt runs on the model you picke
 | a new chat, and right after a `/clear`, a handoff, a compaction you asked for or a cold cache | Opus for work that is hard to get right and for anything at xhigh or above, Sonnet for the rest |
 | a chat running on Sonnet | up to Opus at once for that same work; past 200k tokens only at xhigh or above |
 | a chat running on Opus | stays on Opus |
-| you say the last work failed | one effort level up, and Opus once that is High or above, past 200k tokens too. A small correction, one Haiku puts at Low, is taken as any other message |
-| you name a model ("do this one with Opus", 「Sonnet でやって」) | that one, in Save mode too |
+| you say the last work failed | one effort level up, to your **Max** at most, and Opus where it is hard to get right or that level is High or above, past 200k tokens too. A small correction, one Haiku puts at Low, is taken as any other message, and so is the first one in a chat opened again |
+| you name a model ("do this one with Opus", 「Sonnet でやって」) | that one, in Save mode too, but not in a chat held to the model you picked in the app |
 | a bare "go on" (「続けて」) | the same as the message before, also once the cache is cold |
 | Save mode | does not go up to Opus or Mythos; a chat on Opus stays there |
 
-With **Min** at XHigh or above, every message goes to Opus, except in Save mode or where you name another model.
+With **Min** at XHigh or above, Auto picks Sonnet only in Save mode, where you name it, or while Opus gives no answer.
 
 Unless you name Sonnet, Auto does not move a warm chat from Opus down to it, since each model keeps its own prompt cache:
 a prompt moved mid-chat has to write the whole chat into the other model's cache first. Thinking goes one way as well:
@@ -274,19 +274,22 @@ chat the move cost about 5 times what staying on a warm Opus did (10 times for S
 prices of that day), so it was taken out in 1.73.1.
 [Details](bench/RESULTS.md#3-what-moving-a-prompt-to-another-model-costs-node-benchqualitymjs).
 
-- **Your pick wins.** Pick another model in the app, and that chat stays on it, with the effort still picked for you. A
-  handoff keeps it there, a `/clear` does not. `/effortless auto model`, or Auto switched off and on again, hands the
-  model back to Auto. In the desktop app, a model picked between opening a chat, new or old, and the next message looks
-  the same as the app setting itself up, and does not hold the chat: name the model in the message instead.
+- **Your pick wins.** Pick another model in the app, and that chat stays on it, whatever model a message names, with the
+  effort still picked for you. A handoff keeps it there, a `/clear` does not. `/effortless auto model`, or Auto switched off
+  and on again, hands the model back to Auto. In the desktop app, a model picked between opening a chat, new or old, and the
+  next message looks the same as the app setting itself up, and does not hold the chat: name the model in the message
+  instead.
 - **With Auto off** the app's model answers, from the next request on. Setting the effort yourself switches Auto off too.
 - **A handoff** goes on with the work: at its effort, on the model a new chat would get for it, by the settings at that
   moment.
-- **Mythos** (Use Mythos too, off by default) answers only when you name it, or when work Opus did at xhigh or above
-  failed in a chat of up to 200k tokens. It then works at the effort Opus had. For the message after it, Auto picks as if
-  the chat had stayed on the model before. It needs an account that has Mythos 5.2. In the published benchmarks it cost
-  about 4 times Opus at xhigh and was ahead of it in one of seven.
-- **A model that gives no answer**, because your plan does not have it or its limit is reached, is left out for an hour,
-  and a notice says so. Opus answers in place of Mythos, and the app's model where that gives no answer either.
+- **Mythos** (Use Mythos too, off by default) answers only when you name it, or when work Opus did at max failed in a chat
+  of up to 200k tokens; with **Max** below that, only when you name it. In the published benchmarks Opus at max came out
+  ahead of Mythos at xhigh, for less. At the same level Mythos cost 2 to 4 times what Opus did, and was ahead of it in one
+  of the seven at best. For the message after it, Auto picks as if the chat had stayed on the model before; a background
+  task that reports before that message is still answered by Mythos. It needs an account that has Mythos 5.2.
+- **A model that gives no answer**, because your plan does not have it or its limit is reached, is left out for an hour
+  unless a message names it, and a notice says so. Opus answers in place of Mythos, and the app's model where that gives no
+  answer either.
 - **The app does not know.** Its model control and `/status` name the model you picked there. So does Claude when asked
   which model it is, except for a message that names one: Claude is told that it answers as that model. A subagent runs on
   the app's model, or on the one it was given; only a fork of the chat runs on the chat's model. A compaction runs on the

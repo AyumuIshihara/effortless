@@ -821,7 +821,7 @@ export type JudgeConfig = {
   helpers: 'on' | 'off'
   /** What Auto picks for each message: the effort alone, on the model the app is set to, or the model as well. */
   autoPicks: 'effort' | 'model'
-  /** on: Auto may send a message to Mythos too, when it is asked for by name or Opus failed near its best. */
+  /** on: Auto may send a message to Mythos too, when it is asked for by name or Opus failed at Max. */
   mythos: 'on' | 'off'
   /** The accent colour of everything effortless draws: the brand violet, Claude orange or cherry-blossom rose. */
   theme: ThemeName
@@ -1351,8 +1351,8 @@ async function sessionModel($: EngineInterface): Promise<ModelKey> {
 
 // Auto picks the model too (the setting autoPicks): each request to the chat's model is sent to the route's instead (see
 // turn.step). The app's own setting is never touched, and its model picker goes on naming the model it is set to.
-// Asked for by its plain id, also where the app's own ends on [1m]: Opus 5.6 and Sonnet 5.6 have the 1M window without it
-// (https://code.claude.com/docs/en/model-config).
+// Asked for by its plain id, also where the app's own ends on [1m]: Opus 5.6, Sonnet 5.6 and Fable 5.2 have the 1M window
+// without it (https://code.claude.com/docs/en/model-config), and Mythos 5.2 is Fable 5.2 for verified organizations.
 const laneModel = (lane: Lane) => MODELS.find(m => m.key === lane)!
 /** The lane a model id is, by the whole id: an older version, a platform's id or an alias is another model to the prices
  * and benchmarks the rules stand on. */
@@ -1386,10 +1386,11 @@ async function routeNow($: EngineInterface, modelId: string): Promise<Route | nu
 async function goTo($: EngineInterface, next: Route | null) {
   await update($, route, held => ((held?.lane === next?.lane && held?.why === next?.why) || (held?.why === 'pinned' && next && next.why !== 'pinned') ? held : next), { lasts: 'transcript' })
 }
-/** The app's model answers from the next request on, and no other waits for the turn to end. */
-async function leaveRoute($: EngineInterface) {
+/** The app's model answers from the next request on, and no other waits for the turn to end. `isElsewhere`: only since the app
+ * is on a model Auto does not pick between. It may be back by itself, so a chat held to the app's model stays held. */
+async function leaveRoute($: EngineInterface, isElsewhere = false) {
   heldRoute = null
-  if (config.autoPicks === 'model') await goTo($, null)
+  if (config.autoPicks === 'model') await update($, route, held => (isElsewhere && held?.why === 'pinned' ? held : null), { lasts: 'transcript' })
 }
 /** A model's name as the person knows it, its version too: what the app is on may be any. */
 const nameOf = (modelId: string) => bareId(modelId).replace(/^claude-([a-z])([a-z]*)-(\d+)-(\d+)$/, (_, first: string, rest: string, major: string, minor: string) => `${first.toUpperCase()}${rest} ${major}.${minor}`)
@@ -1412,11 +1413,19 @@ async function chatTokens($: EngineInterface): Promise<number> {
   return context.tokens ?? (await $.session.usage({ breakdown: 'summary' })).context.breakdown?.totalTokens ?? 0
 }
 
-/** Work done in this chat, and the model it was for where the judge or the person said: a handoff goes by it. */
-type Work = Done & { tier?: 'sonnet' | 'opus' }
-// The last the person gave, for a message that says it failed. A small ask in between ("thanks", a quick question) does
-// not take its place.
+/** Work done in this chat, and the model it was for where the judge or the person said: a handoff goes by it. `isPinned`: on
+ * the model picked in the app, where the stats count no answer. */
+type Work = Done & { tier?: 'sonnet' | 'opus'; isPinned?: boolean }
+// The last the person gave while Auto picked the level, for a message that says it failed.
 let lastWork: Work | undefined
+// The chat is at that work now, not at a small ask after it.
+let isAtWork = false
+/** What a message asks for begins, at the model and level it goes out at. A small ask ("thanks", a quick question) does not
+ * take the place of the work before it. */
+function workBegins(now: Work) {
+  isAtWork = !lastWork || EFFORTS.indexOf(now.effort) >= EFFORTS.indexOf('medium')
+  if (isAtWork) lastWork = now
+}
 
 /** The work the message says failed, if any. A correction the judge finds small is no reason to leave the model. */
 const failedWork = (verdict: Verdict | undefined): Work | undefined => (verdict?.redo && verdict.effort !== 'low' ? lastWork : undefined)
@@ -1424,12 +1433,15 @@ const failedWork = (verdict: Verdict | undefined): Work | undefined => (verdict?
 /** The model and level for a message: the rules' (route.ts), but for a model that just gave no answer. */
 async function routeFor($: EngineInterface, modelId: string, verdict: Verdict | undefined, need: Effort, saving: boolean): Promise<Work & { why: RouteWhy }> {
   const failed = failedWork(verdict)
+  // Asked for by name, one that gave no answer is tried once more.
+  if (verdict?.use) laneDownUntil.delete(verdict.use)
   const warm = await warmLane($, modelId)
-  const tokens = await chatTokens($).catch(() => 0)
+  // Not known, it may be long.
+  const tokens = await chatTokens($).catch(() => Infinity)
   const now = await $.clock.now()
   const to = routeTo({ need, tier: verdict?.tier, warm, tokens, use: verdict?.use, failed, saving, mythos: config.mythos === 'on' && !isResting('mythos', now) })
-  // After a failure the level alone tells which model the work is for.
-  const tier = isBetween(verdict?.use) ? verdict.use : failed ? undefined : verdict?.tier
+  // Work that went up for having failed is for Opus from then on, whatever its level; else after a failure the level tells.
+  const tier = isBetween(verdict?.use) ? verdict.use : !failed ? verdict?.tier : to.why === 'failed' ? 'opus' : undefined
   return isResting(to.lane, now) ? { ...to, lane: laneOf(modelId) ?? to.lane, why: 'down', tier } : { ...to, tier }
 }
 
@@ -1439,12 +1451,12 @@ async function routeFor($: EngineInterface, modelId: string, verdict: Verdict | 
 // when another is picked there.
 type Fork = { lane: Lane | null; app: string }
 const forkLanes = new Map<string, Fork>()
-async function forkLane($: EngineInterface, id: string, modelId: string): Promise<Fork | undefined> {
+async function forkLane($: EngineInterface, id: string, modelId: string): Promise<Fork> {
   const known = forkLanes.get(id)
-  if (known || config.autoPicks !== 'model') return known
-  const agent = (await $.agent.list()).find(a => a.id === id)
-  if (!agent) return undefined
-  const lane = agent.type === 'fork' && !agent.parentId ? ((await routeNow($, modelId))?.lane ?? null) : null
+  if (known) return known
+  // Begun while Auto picked the effort alone, or before the app lists it: on the app's to its end, as its first request.
+  const agent = config.autoPicks === 'model' ? (await $.agent.list()).find(a => a.id === id) : undefined
+  const lane = agent?.type === 'fork' && !agent.parentId ? ((await routeNow($, modelId))?.lane ?? null) : null
   const fork = { lane, app: await $.session.model() }
   keepRecent(forkLanes, id, fork)
   return fork
@@ -1483,7 +1495,7 @@ export async function* unlessRefused(stream: StepStream, stop: AbortSignal): Asy
 async function laneFailed($: EngineInterface, failed: Lane[], by: Done) {
   const until = (await $.clock.now()) + LANE_DOWN_MS
   for (const lane of failed) laneDownUntil.set(lane, until)
-  if (lastWork && failed.includes(lastWork.lane)) lastWork = { ...lastWork, ...by }
+  if (isAtWork && lastWork && failed.includes(lastWork.lane)) lastWork = { ...lastWork, ...by }
   // Not over what came while they were tried: a model picked in the app, Auto switched off, a newer message's.
   let goesOn = false
   await update($, route, (held): Route | null => {
@@ -1491,7 +1503,7 @@ async function laneFailed($: EngineInterface, failed: Lane[], by: Done) {
     return goesOn ? { lane: by.lane, why: 'down' } : held
   }, { lasts: 'transcript' })
   const names = failed.map(lane => laneModel(lane).long).join(' と ')
-  if (goesOn) $.ui.toast(`effortless: ${names} を使えなかったため、${laneModel(by.lane).long} で続けます。1 時間は ${names} を選びません。`)
+  if (goesOn) $.ui.toast(`effortless: ${names} を使えなかったため、${laneModel(by.lane).long} で続けます。1 時間は、メッセージで指定しない限り ${names} を選びません。`)
 }
 
 /** Counts one answer under the model that gave it, for /effortless stats: while Auto picks the model too. The first of a turn
@@ -1525,18 +1537,17 @@ async function tellRouted($: EngineInterface, lane: Lane, app: string) {
   $.ui.toast(`effortless: この会話は ${laneModel(lane).long} が答えています。アプリの選択欄の表示は ${nameOf(app)} のまま変わりません。`)
 }
 
-/** What follows from a message's verdict: the work it says failed, the work a later "still broken" is about, and what the
- * person is told. */
+/** What follows from a message's verdict: the work it says failed, the work it begins, and what the person is told. */
 async function tellRoute($: EngineInterface, verdict: Verdict | undefined, now: Work) {
-  const failedOn = failedWork(verdict)?.lane
-  if (failedOn) {
+  const failed = failedWork(verdict)
+  if (failed && !failed.isPinned) {
     await update($, saved, old => {
       const t = asSpent(old)
-      const held = t.byLane?.[failedOn] ?? NO_LANE_SPENT
-      return { ...t, byLane: { ...t.byLane, [failedOn]: { ...held, failed: held.failed + 1 } } }
+      const held = t.byLane?.[failed.lane] ?? NO_LANE_SPENT
+      return { ...t, byLane: { ...t.byLane, [failed.lane]: { ...held, failed: held.failed + 1 } } }
     })
   }
-  if (!lastWork || EFFORTS.indexOf(now.effort) >= EFFORTS.indexOf('medium')) lastWork = now
+  workBegins(now)
   if (verdict?.use === 'mythos' && config.mythos !== 'on') $.ui.toast('effortless: Mythos は、設定で「Mythos も使う」をオンにすると使えます。')
 }
 
@@ -4275,14 +4286,15 @@ async function deliverHandoff($: EngineInterface, gen: number, moves: number, is
     }
     // Under the first reply of the cleared chat, gone with the one after it. Its failure must not lose the handoff.
     await setHandoffCard($, 'done', handoffFull).catch(() => undefined)
-    // Ahead of the last look below, as it waits.
-    await workGoesOn($, work, isPinned).catch(() => undefined)
     // A prompt sent under a dialog opened since (the /resume list) would be held back and run in the chat picked there.
     const isUnderDialog = await dialogOpen($)
+    const isElsewhere = nowIn !== '' && (await $.session.id().catch(() => nowIn)) !== nowIn
+    // Only for a chat the handoff goes into, and ahead of the last look, as it waits.
+    if (!handoffChatLeft && !isUnderDialog && !isElsewhere && chatMoves === moves && handoffOffAsked !== gen) await workGoesOn($, work, isPinned).catch(() => undefined)
     if (handoffChatLeft) return await notSent('会話の消去の後に別の会話が開かれました')
     if (isUnderDialog) return await notSent('会話の消去の後にダイアログが開かれました')
     // The person went on in the fresh chat already, or left it unheard: the handoff would no longer be its first message.
-    if (nowIn !== '' && (await $.session.id().catch(() => nowIn)) !== nowIn) return await notSent('会話の消去の後に別の会話が開かれました')
+    if (isElsewhere) return await notSent('会話の消去の後に別の会話が開かれました')
     if (chatMoves !== moves) {
       await update($, handoffCard, () => null).catch(() => undefined)
       await keepHandoff($, message, '会話の消去の後に別の操作か応答がありました')
@@ -4378,17 +4390,18 @@ async function deliverHandoff($: EngineInterface, gen: number, moves: number, is
  * model, and so is this one. */
 async function workGoesOn($: EngineInterface, work: Work | undefined, isPinned: boolean) {
   const modelId = config.autoPicks === 'model' ? await $.session.model() : ''
-  if (!picksModel(modelId) || !(await update($, isAuto, asIs))) return
+  // Still there where the fresh chat's start, which is given them (classic.SessionStart), is not told yet.
+  const past = pastChat
+  if (!picksModel(modelId) || !(past?.isAuto ?? (await update($, isAuto, asIs)))) return
   const app = laneOf(modelId)!
-  if (isPinned) return goTo($, { lane: app, why: 'pinned' })
-  if (!work) return
-  const saving = (await update($, saveUntil, asIs)) !== null
-  const to = routeTo({ need: work.effort, tier: work.tier, warm: undefined, tokens: 0, saving, mythos: false }).lane
+  if (!work) return isPinned ? goTo($, { lane: app, why: 'pinned' }) : undefined
+  const saving = (past ? past.saveUntil : await update($, saveUntil, asIs)) !== null
+  const to = isPinned ? app : routeTo({ need: work.effort, tier: work.tier, warm: undefined, tokens: 0, saving, mythos: false }).lane
   const lane = isResting(to, await $.clock.now()) ? app : to
   const effort = capped(work.effort, saving)
   const kept: Pick = { model: keyOf(modelId)!, effort, why: effort === work.effort ? '前の会話と同じ水準' : '節約モード', by: 'kept' }
-  lastWork = { ...work, lane, effort: goesOut(kept, laneModel(lane).id) }
-  await goTo($, { lane, why: 'goesOn' })
+  workBegins({ ...work, lane, effort: goesOut(kept, laneModel(lane).id), isPinned })
+  await goTo($, { lane, why: isPinned ? 'pinned' : 'goesOn' })
   await choose($, kept)
 }
 
@@ -4857,7 +4870,7 @@ export function savedText(raw: Spent): string {
   if (lanes.length) {
     const per = lanes.map(lane => {
       const b = t.byLane![lane]!
-      return `${laneModel(lane).label} ${b.prompts} 件${b.failed ? `（うち ${b.failed} 件はやり直し）` : ''}、リクエスト ${b.requests} 件、${usd(b.cost)}`
+      return `${laneModel(lane).label} 応答 ${b.prompts} 件${b.failed ? `（うち ${b.failed} 件はやり直し）` : ''}、リクエスト ${b.requests} 件、${usd(b.cost)}`
     })
     lines.push(`モデルごと（API の公開単価で換算）: ${per.join(' / ')}`)
     if (t.moves?.count) lines.push(`会話の途中でのモデルの切り替え: ${t.moves.count} 回、そのときの読み込み（新しい入力も含む）に ${usd(t.moves.cost)}`)
@@ -7843,14 +7856,22 @@ ${out}.md と .json に保存しました` }
     const skill = slash && byPerson ? await typedSkill($, text) : undefined
     // What another chat saved since. The judge below waits for its own reading; where none is asked this one is all.
     if (byPerson) void syncSettings($)
-    if (!byPerson || (slash && !skill) || !wantsEffort) return next(e)
+    if (!byPerson || (slash && !skill)) return next(e)
     // Only the app's reminders, nothing the person wrote: the effort in force stays rather than the judge guessing.
     if (!text && !e.attachments?.length) return next(e)
+    if (!wantsEffort) {
+      // Not known as work of Auto's: a later "still broken" is not about what came before it.
+      lastWork = undefined
+      return next(e)
+    }
     // On a model where an effort change rewrites the cache, Auto waits instead of judging.
     let modelId = await $.session.model()
     await modelIs($, modelId)
     // Another model picked in the app than the two Auto picks between: that one answers.
-    if (!picksModel(modelId)) await leaveRoute($)
+    if (!picksModel(modelId)) {
+      lastWork = undefined
+      await leaveRoute($, true)
+    }
     const heldTo = await routeNow($, modelId)
     if (!cacheSafe(modelId) && keyOf(modelId) !== 'haiku') return next(e)
     // Auto picks the model of this message too, unless the person picked one in the app for this chat.
@@ -7899,6 +7920,7 @@ ${text}` : text
       const inUse = await sessionModel($)
       const applied: Pick = { model: inUse, effort: named, why: 'メッセージで指定', by: 'named' }
       await putInForce(applied)
+      if (heldTo) workBegins({ lane: heldTo.lane, effort: goesOut(applied, modelId), isPinned: true })
       await countPrompt($, inUse !== 'haiku' ? named : undefined, 'named', 0, 0)
       void proof($, `named level ${named} in "${text.slice(0, 50)}": no judge`)
       $.ui.invalidate('ui.render')
@@ -7940,6 +7962,8 @@ ${text}` : text
       if (isRouting) modelId = await $.session.model().catch(() => modelId)
       const routed = await routeNow($, modelId)
       const stillRouting = stillAuto && isRouting && picksModel(modelId) && routed?.why !== 'pinned'
+      // One that gave no answer before may give none again.
+      const isUnsure = verdict?.use === 'mythos' || (verdict?.use !== undefined && laneDownUntil.has(verdict.use))
       // With no verdict the chat stays on its model, but not on Mythos: that was called in for the message before alone.
       const isRouted = stillRouting && (verdict !== undefined || routed?.lane === 'mythos')
       let applied: Pick | null = null
@@ -7971,15 +7995,21 @@ ${text}` : text
       if (applied && (isNew || next)) await putInForce(applied, next)
       else if (next) await goTo($, next)
       // Claude goes by its environment, which names the app's model: asked for another, it answers that it cannot switch, or
-      // hands the work to a subagent on that one. Mythos may give no answer (see unlessRefused), after this has gone in.
-      if (to?.why === 'named' && to.lane !== laneOf(modelId) && !heldRoute)
-        note = `This message is answered by Claude ${laneModel(to.lane).long}${to.lane === 'mythos' ? ' (or by another model, where this account cannot use that one)' : ''}, as the person asks in it: the effortless plugin sends it to that model. The model your environment names is the one picked in the app. There is nothing to switch and no need for a subagent on that model.`
+      // hands the work to a subagent on that one. Where the model waits for the running turn to end, that turn may take the
+      // message in, or leave it for one of its own.
+      if (to?.why === 'named' && to.lane !== laneOf(modelId)) {
+        const long = `Claude ${laneModel(to.lane).long}`
+        const by = heldRoute
+          ? `The person asks for ${long} in this message: the effortless plugin sends the chat to that model once the turn running now has ended, so that model answers this message if it gets a turn of its own.`
+          : `This message is answered by ${long}${isUnsure ? ' (or by another model, where this account cannot use that one)' : ''}, as the person asks in it: the effortless plugin sends it to that model.`
+        note = `${by} The model your environment names is the one picked in the app. There is nothing to switch and no need for a subagent on that model.`
+      }
       // Under the pick, as its requests are counted (see turn.step): count and cost stay in one row of the stats.
       await countPrompt($, inUse !== 'haiku' && applied && applied.by !== 'manual' ? applied.effort : undefined, verdict?.by, ms, judgeTokens)
-      if (applied && stillRouting) {
+      if (applied && (stillRouting || routed?.why === 'pinned')) {
         const answers = to?.lane ?? routed?.lane ?? laneOf(modelId)!
         // At the level it goes out at there: that is the one that fails, if it does.
-        await tellRoute($, verdict, { lane: answers, effort: goesOut(applied, laneModel(answers).id), tier: to?.tier })
+        await tellRoute($, verdict, { lane: answers, effort: goesOut(applied, laneModel(answers).id), tier: to?.tier, isPinned: !stillRouting })
       }
     } finally {
       // A judge that failed or threw ends the glow here.
@@ -8004,11 +8034,10 @@ ${text}` : text
     // brings the app up to it, a command as well: only Opus is fast.) "sdk" is the desktop app's picker, but also its own
     // set-up of the model before the chat's first request, and nothing tells the two apart there.
     const isPicked = (e.source === 'command' || e.source === 'picker' || (e.source === 'sdk' && lastRequest !== null)) && bareId(e.from_model) !== bareId(e.to_model)
-    if (!picksModel(e.to_model)) await leaveRoute($)
+    if (!picksModel(e.to_model)) await leaveRoute($, true)
     else if (isPicked && (await update($, isAuto, asIs))) {
       await goTo($, { lane: laneOf(e.to_model)!, why: 'pinned' })
       heldRoute = null
-      lastWork = undefined
       $.ui.toast(`effortless: この会話は、アプリで選んだ ${nameOf(e.to_model)} で動かします。エフォートは自動のままです。モデルも自動に戻すには /effortless auto model を実行してください。`)
     }
     return result

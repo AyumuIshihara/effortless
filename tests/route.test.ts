@@ -62,15 +62,18 @@ describe('the rules', () => {
     expect(failed('sonnet', 'low', { need: 'xhigh' })).toBe('opus xhigh failed')
   })
 
-  test('Mythos: only where it is allowed, for work Opus failed at Extra high or above, and at the level Opus had', () => {
+  test('Mythos: only where it is allowed, for work Opus failed at its last level, and at that level', () => {
     const failed = (effort: Effort, over: Partial<Ask> = {}) => at({ warm: 'opus', need: 'medium', tier: 'opus', mythos: true, failed: { lane: 'opus', effort }, ...over })
     expect(failed('high')).toBe('opus xhigh failed')
-    expect(failed('xhigh')).toBe('mythos xhigh failed')
+    // The next level up on Opus does better in the benchmarks than Mythos at this one, and for less.
+    expect(failed('xhigh')).toBe('opus max failed')
     expect(failed('max')).toBe('mythos max failed')
-    expect(failed('xhigh', { mythos: false })).toBe('opus max failed')
-    // It reads the whole chat afresh, at twice what Opus takes for it: past the line the work stays on Opus.
-    expect(failed('xhigh', { tokens: LONG_CHAT })).toBe('mythos xhigh failed')
-    expect(failed('xhigh', { tokens: LONG_CHAT + 1 })).toBe('opus max failed')
+    expect(failed('max', { mythos: false })).toBe('opus max failed')
+    // It reads the whole chat afresh, at twice what Opus takes for it: past the line, or where the length is not known, the
+    // work stays on Opus.
+    expect(failed('max', { tokens: LONG_CHAT })).toBe('mythos max failed')
+    expect(failed('max', { tokens: LONG_CHAT + 1 })).toBe('opus max failed')
+    expect(failed('max', { tokens: Infinity })).toBe('opus max failed')
     // Asked for by name after that failure, it starts from the level Opus had too; any other model goes a step up.
     expect(failed('xhigh', { use: 'mythos' })).toBe('mythos xhigh named')
     expect(failed('xhigh', { use: 'mythos', need: 'max' })).toBe('mythos max named')
@@ -189,20 +192,20 @@ test('the stats tell the models apart only where Auto picked one', () => {
   const spent = { ...asSpent(null), prompts: 3, requests: 5, input: 10, byEffort: { low: { prompts: 3, cost: 10 } }, judge: { jev: 0, haiku: 3, ms: 900, tokens: 30 } }
   expect(savedText(spent)).not.toContain('モデルごと')
   const both = savedText({ ...spent, byLane: { sonnet: { prompts: 2, failed: 1, requests: 4, cost: 0.123 }, opus: { prompts: 1, failed: 0, requests: 1, cost: 1.5 } }, moves: { count: 1, cost: 0.4 } })
-  expect(both).toContain('Sonnet 2 件（うち 1 件はやり直し）、リクエスト 4 件、$0.12')
-  expect(both).toContain('Opus 1 件、リクエスト 1 件、$1.50')
+  expect(both).toContain('Sonnet 応答 2 件（うち 1 件はやり直し）、リクエスト 4 件、$0.12')
+  expect(both).toContain('Opus 応答 1 件、リクエスト 1 件、$1.50')
   expect(both).toContain('モデルの切り替え: 1 回、そのときの読み込み（新しい入力も含む）に $0.40')
   // Kept by a version that had none, or spoilt: read as none.
   expect(asSpent({ byLane: 3, moves: { count: 'x' } })).toMatchObject({ moves: { count: 0, cost: 0 } })
   expect(asSpent({ byLane: 3 }).byLane).toBeUndefined()
   const spoilt = savedText({ ...spent, byLane: { sonnet: { prompts: 2, cost: 'much' }, opus: 7, haiku: { prompts: 9 } }, moves: { count: 0, cost: 0 } } as never)
-  expect(spoilt).toContain('Sonnet 2 件、リクエスト 0 件、$0.00')
+  expect(spoilt).toContain('Sonnet 応答 2 件、リクエスト 0 件、$0.00')
   expect(spoilt).not.toContain('Opus')
   expect(spoilt).not.toContain('Haiku 9')
   // No move, nothing said of any.
   expect(spoilt).not.toContain('モデルの切り替え')
   // Work carried on by a handoff alone: no message judged yet, and still counted.
-  expect(savedText({ ...asSpent(null), requests: 1, byLane: { opus: { prompts: 1, failed: 0, requests: 1, cost: 0.2 } } })).toContain('Opus 1 件、リクエスト 1 件、$0.20')
+  expect(savedText({ ...asSpent(null), requests: 1, byLane: { opus: { prompts: 1, failed: 0, requests: 1, cost: 0.2 } } })).toContain('Opus 応答 1 件、リクエスト 1 件、$0.20')
 })
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -214,11 +217,11 @@ const withOptions = (options: Record<string, string>) => ({ options: { autoPicks
 type Says = { effort?: string; tier?: string; redo?: boolean; use?: string; why?: string } | null
 
 /** What a /clear does before it returns: the chat ends, the next one's state starts over, its start is told (seen on 2.1.358). */
-async function cleared($: Engine, w: { chatId: string; written: Set<string> }) {
+async function cleared($: Engine, w: { chatId: string; written: Set<string>; startsLate: boolean }) {
   await $.session.end({ reason: 'clear', sessionId: w.chatId } as never)
   w.chatId = `${w.chatId}-cleared`
   w.written.clear()
-  await $.classic.SessionStart({ hook_event_name: 'SessionStart', source: 'clear', session_id: w.chatId } as never)
+  if (!w.startsLate) await $.classic.SessionStart({ hook_event_name: 'SessionStart', source: 'clear', session_id: w.chatId } as never)
 }
 
 /** Another chat opened in the same window (/resume). `first`: which is told first, its start or the end of the one before.
@@ -271,6 +274,8 @@ function chat(on: On, over: { app?: string; stored?: Record<string, unknown>; en
     /** The judge answers once this resolves. */
     hold: undefined as Promise<void> | undefined,
     chatId: 'chat-a',
+    /** The start of a cleared chat is not told by the time the /clear is back. */
+    startsLate: false,
     /** The mod's state written in this chat: the rest reads as never written. */
     written: new Set<string>(),
     /** The test's own engine: a mock's cannot raise the end of a chat, as the app does under /clear. */
@@ -549,6 +554,15 @@ describe('Auto picks the model too', () => {
     expect(await ask($, w, 'find why the parser hangs', HARD)).toBe('sonnet high')
   })
 
+  test('a chat whose length cannot be read counts as long', MODEL, async ($, on) => {
+    const w = chat(on)
+    await ask($, w, 'rename this one variable for me', EASY)
+    w.whenMeasured = () => Promise.reject(new Error('gone'))
+    expect(await ask($, w, 'find why the parser hangs', HARD)).toBe('sonnet high')
+    w.whenMeasured = undefined
+    expect(await ask($, w, 'find why the other parser hangs', HARD)).toBe('opus high')
+  })
+
   test('a level named in the message is used, and the judge still says which model', MODEL, async ($, on) => {
     const w = chat(on)
     expect(await ask($, w, 'medium effort: find why the parser hangs', { effort: 'xhigh', tier: 'opus' })).toBe('opus medium')
@@ -585,13 +599,16 @@ describe('Auto picks the model too', () => {
     expect(w.told).toEqual([])
     expect(await ask($, w, 'Sonnet で十分なので直して', { ...HARD, use: 'sonnet' })).toBe('sonnet high')
     expect(w.told).toHaveLength(1)
-    expect(w.told[0]).toContain('answered by Claude Sonnet 5.6')
-    // Typed while Opus works, it waits for the end of that turn: Opus reads it.
+    expect(w.told[0]).toContain('answered by Claude Sonnet 5.6, as')
+    // Typed while Opus works, it waits for the end of that turn: Opus may read it yet, or Sonnet in a turn of its own.
     await ask($, w, 'Opus に戻して続けて', { ...HARD, use: 'opus' })
     await $.turn.start({ turnId: 't2', prompt: 'x' } as never)
     w.says = { ...EASY, use: 'sonnet' }
     await $.prompt.submit({ text: 'Sonnet で表も直して', ...typed, turnId: 't2' } as never)
-    expect(w.told).toHaveLength(1)
+    expect(w.told).toHaveLength(2)
+    expect(w.told[1]).toContain('asks for Claude Sonnet 5.6')
+    expect(w.told[1]).toContain('once the turn running now has ended')
+    expect(w.told[1]).not.toContain('is answered by Claude')
   })
 
   test('Mythos where it is allowed: by name, and for its own message alone', withOptions({ mythos: 'on' }), async ($, on) => {
@@ -622,8 +639,39 @@ describe('Auto picks the model too', () => {
   test('work that failed goes on from the level it went out at, not from one above its model’s Max', withOptions({ mythos: 'on', effortCeiling: 'high', fableEffortCeiling: 'max' }), async ($, on) => {
     const w = chat(on)
     expect(await ask($, w, 'redesign the whole pipeline', { effort: 'max', tier: 'opus' })).toBe('opus high')
-    // Mythos is for what Opus failed at Extra high or above: this ran at High.
+    // Mythos is for what Opus failed at Max: this ran at High.
     expect(await ask($, w, 'the pipeline still drops rows', { ...HARD, redo: true })).toBe('opus high')
+  })
+
+  test('work that keeps failing goes up on Opus to its last level, and only then to Mythos', withOptions({ mythos: 'on' }), async ($, on) => {
+    const w = chat(on)
+    const still = { effort: 'medium', tier: 'opus', redo: true }
+    expect(await ask($, w, 'redesign the whole pipeline', { effort: 'xhigh', tier: 'opus' })).toBe('opus xhigh')
+    expect(await ask($, w, 'the pipeline still drops rows', still)).toBe('opus max')
+    expect(await ask($, w, 'and it drops them even now', still)).toBe('mythos max')
+  })
+
+  test('what failed is the work done last: not one from before Auto was off, or picked the effort alone, or the app was on another model', withOptions({ mythos: 'on' }), async ($, on) => {
+    const w = chat(on)
+    const still = { effort: 'medium', tier: 'sonnet', redo: true }
+    for (const [away, back, then] of [
+      [() => say($, 'auto off'), () => say($, 'auto on'), 'opus medium'],
+      [() => say($, 'auto effort'), () => say($, 'auto model'), 'opus medium'],
+      // Neither model has the chat cached then.
+      [() => pickInApp($, w, 'claude-fable-5-2', 'auto'), () => pickInApp($, w, OPUS, 'auto'), 'sonnet medium'],
+    ] as const) {
+      expect(await ask($, w, 'redesign the whole pipeline', { effort: 'xhigh', tier: 'opus' })).toBe('opus xhigh')
+      await away()
+      await ask($, w, 'add the export button to the page', { effort: 'medium', tier: 'sonnet' })
+      await back()
+      expect(await ask($, w, 'the button still does nothing', still)).toBe(then)
+    }
+    // Off and on again with no work in between, it is that work still: the command is heard as a message too.
+    expect(await ask($, w, 'redesign the whole pipeline', { effort: 'xhigh', tier: 'opus' })).toBe('opus xhigh')
+    await say($, 'auto off')
+    await $.prompt.submit({ text: '/effortless auto on', ...typed } as never)
+    await say($, 'auto on')
+    expect(await ask($, w, 'the pipeline still drops rows', still)).toBe('opus max')
   })
 
   test('Max and Min hold the raised level too', withOptions({ effortCeiling: 'high' }), async ($, on) => {
@@ -715,7 +763,7 @@ describe('a model that gives no answer', () => {
     const pieces = await step($, w)
     expect(w.sent).toEqual(['sonnet low', 'opus low'])
     expect(pieces.map(p => p.text)).toEqual(['hm', 'by opus'])
-    expect(w.toasts).toEqual(['effortless: Sonnet 5.6 を使えなかったため、Opus 5.6 で続けます。1 時間は Sonnet 5.6 を選びません。'])
+    expect(w.toasts).toEqual(['effortless: Sonnet 5.6 を使えなかったため、Opus 5.6 で続けます。1 時間は、メッセージで指定しない限り Sonnet 5.6 を選びません。'])
     expect(await say($, 'debug')).toContain('休み中のモデル Sonnet 5.6（あと 60 分）')
     // The rest of the turn, and the next message, do not try it again.
     await step($, w, { index: 1 })
@@ -740,23 +788,55 @@ describe('a model that gives no answer', () => {
     await ask($, w, 'Mythos に設計を頼みたい', { ...HARD, use: 'mythos' })
     await step($, w, { index: 1 })
     expect(w.sent).toEqual(['mythos high', 'opus high', 'opus high'])
-    expect(w.toasts).toEqual(['effortless: Mythos 5.2 を使えなかったため、Opus 5.6 で続けます。1 時間は Mythos 5.2 を選びません。'])
+    expect(w.toasts).toEqual(['effortless: Mythos 5.2 を使えなかったため、Opus 5.6 で続けます。1 時間は、メッセージで指定しない限り Mythos 5.2 を選びません。'])
     await w.clock.advance(61 * 60_000)
     w.refused.add(OPUS)
     w.sent.length = 0
     await ask($, w, 'Mythos にもう一度頼みたい', { ...HARD, use: 'mythos' })
     await step($, w, { index: 1 })
     expect(w.sent).toEqual(['mythos high', 'opus high', 'sonnet high', 'sonnet high'])
-    expect(w.toasts.at(-1)).toBe('effortless: Mythos 5.2 と Opus 5.6 を使えなかったため、Sonnet 5.6 で続けます。1 時間は Mythos 5.2 と Opus 5.6 を選びません。')
+    expect(w.toasts.at(-1)).toBe('effortless: Mythos 5.2 と Opus 5.6 を使えなかったため、Sonnet 5.6 で続けます。1 時間は、メッセージで指定しない限り Mythos 5.2 と Opus 5.6 を選びません。')
   })
 
-  test('Mythos asked for by name while it is left alone: the rules pick, and it is not tried', withOptions({ mythos: 'on' }), async ($, on) => {
+  test('left alone, it is tried once more where a message asks for it by name, and Claude is told that it may give no answer', withOptions({ mythos: 'on' }), async ($, on) => {
     const w = chat(on, { app: SONNET })
     w.refused.add(MYTHOS)
-    expect(await ask($, w, 'Mythos に設計を頼みたい', { ...HARD, use: 'mythos' })).toBe('opus high')
+    w.refused.add(OPUS)
+    await ask($, w, 'Mythos に設計を頼みたい', { ...HARD, use: 'mythos' })
+    // The rules leave both alone,
+    await ask($, w, 'find why the parser hangs', HARD)
+    expect(w.sent).toEqual(['mythos high', 'opus high', 'sonnet high', 'sonnet high'])
+    // a message that names one does not; and where it gives none again, that is said again.
+    await ask($, w, 'これは Opus でやって', { ...HARD, use: 'opus' })
+    expect(w.sent.slice(4)).toEqual(['opus high', 'sonnet high'])
+    expect(w.told.at(-1)).toContain('answered by Claude Opus 5.6 (or by another model')
+    expect(w.toasts).toHaveLength(2)
+    w.refused.clear()
+    expect(await ask($, w, 'もう一度 Mythos で', { ...HARD, use: 'mythos' })).toBe('mythos high')
+    expect(await ask($, w, 'これは Opus でやって', { ...HARD, use: 'opus' })).toBe('opus high')
+    // It answers: the rules pick it again, and Claude is told so without a doubt.
     await cleared($, w)
-    expect(await ask($, w, 'Mythos に設計を頼みたい', { ...HARD, use: 'mythos' })).toBe('opus high')
-    expect(w.sent.filter(s => s.startsWith('mythos'))).toHaveLength(1)
+    expect(await ask($, w, 'find why the other parser hangs', HARD)).toBe('opus high')
+    await cleared($, w)
+    expect(await ask($, w, 'これも Opus でやって', { ...EASY, use: 'opus' })).toBe('opus low')
+    expect(w.told.at(-1)).toContain('answered by Claude Opus 5.6, as')
+    expect(w.toasts).toHaveLength(2)
+  })
+
+  test('what a later "still broken" is about is what did the work: the one that answered it, but not small talk after it', MODEL, async ($, on) => {
+    const w = chat(on, { app: SONNET })
+    const still = { effort: 'medium', tier: 'sonnet', redo: true }
+    expect(await ask($, w, 'redesign the whole pipeline', { effort: 'xhigh', tier: 'opus' })).toBe('opus xhigh')
+    w.refused.add(OPUS)
+    expect(await ask($, w, 'thanks, that works', EASY)).toBe('sonnet low')
+    w.refused.clear()
+    await w.clock.advance(61 * 60_000)
+    expect(await ask($, w, 'the pipeline still drops rows', still)).toBe('opus max')
+    await cleared($, w)
+    w.refused.add(OPUS)
+    expect(await ask($, w, 'find why the parser hangs', HARD)).toBe('sonnet high')
+    expect(await ask($, w, 'it still hangs as before', still)).toBe('sonnet xhigh')
+    expect(await say($, 'stats')).toContain('（うち 1 件はやり直し）')
   })
 
   test('each model asked in turn gets the level under its own Max, for a subagent’s request too', withOptions({ mythos: 'on', effortCeiling: 'high', fableEffortCeiling: 'max' }), async ($, on) => {
@@ -938,20 +1018,44 @@ describe('the person’s own choice', () => {
     expect(w.asked.at(-1)!.system).toContain('"tier"')
   })
 
-  test('a chat held to a model that goes on to another than the two is held no more once the app itself brings it back', MODEL, async ($, on) => {
+  test('a chat held to the app’s model stays held where the app goes on to another than the two, and comes back by itself', MODEL, async ($, on) => {
     const w = chat(on)
     await ask($, w, 'rename this one variable for me', EASY)
     await pickInApp($, w, SONNET)
-    await pickInApp($, w, 'claude-fable-5-2')
-    expect(await ask($, w, 'rename that one variable too', EASY)).toBe('claude-fable-5-2 low')
-    await pickInApp($, w, OPUS, 'auto')
-    expect(await ask($, w, 'and the third one as well', EASY)).toBe('sonnet low')
-    // Brought back by the person it is a pick as any other.
+    await pickInApp($, w, 'claude-fable-5-2', 'auto')
+    expect(await ask($, w, 'find why the parser hangs', HARD)).toBe('claude-fable-5-2 high')
+    await pickInApp($, w, SONNET, 'auto')
+    expect(await ask($, w, 'and why the other one does', HARD)).toBe('sonnet high')
+    expect(w.toasts.filter(t => t.includes('アプリで選んだ'))).toHaveLength(1)
+    // Given back to Auto there, it is picked for again.
+    await pickInApp($, w, 'claude-fable-5-2', 'auto')
+    await say($, 'auto model')
+    await pickInApp($, w, SONNET, 'auto')
+    expect(await ask($, w, 'and why the third one does', HARD)).toBe('opus high')
+    // One the person comes back with is a pick as any other.
     await pickInApp($, w, 'claude-fable-5-2')
     await pickInApp($, w, OPUS)
     await w.clock.advance(2 * 60 * 60_000)
-    expect(await ask($, w, 'and the fourth one as well', EASY)).toBe('opus low')
+    expect(await ask($, w, 'and rename the variable', EASY)).toBe('opus low')
     expect(w.toasts.filter(t => t.includes('アプリで選んだ'))).toHaveLength(2)
+  })
+
+  test('work done on the model picked in the app is known as well: given back to Auto, it goes up from there', MODEL, async ($, on) => {
+    const w = chat(on)
+    await ask($, w, 'redesign the whole pipeline', { effort: 'xhigh', tier: 'opus' })
+    await pickInApp($, w, SONNET)
+    const still = { effort: 'medium', tier: 'sonnet', redo: true }
+    expect(await ask($, w, 'add the export button to the page', { effort: 'medium' })).toBe('sonnet medium')
+    await say($, 'auto model')
+    expect(await ask($, w, 'the button still does nothing', still)).toBe('opus high')
+    // But its failure is none of Auto's, whose answers alone the stats count.
+    expect(await say($, 'stats')).not.toContain('やり直し')
+    // At a level the message named, too.
+    await pickInApp($, w, OPUS)
+    await pickInApp($, w, SONNET)
+    expect(await ask($, w, 'max effort: draw the button anew', EASY)).toBe('sonnet max')
+    await say($, 'auto model')
+    expect(await ask($, w, 'the button still does nothing', still)).toBe('opus max')
   })
 
   test('Auto off: the app’s model answers from the next request on; on again, Auto picks again', MODEL, async ($, on) => {
@@ -1092,6 +1196,23 @@ describe('around the chat', () => {
     await step($, w, { agentId: 'f1', index: 1 })
     await step($, w, { agentId: 'f2' })
     expect(w.sent.map(s => s.split(' ').slice(0, -1).join(' '))).toEqual(['f1 opus', 'sonnet', 'f1 opus', 'f2 opus'])
+  })
+
+  test('a fork begun while Auto picked the effort alone, or before the app lists it, stays on the app’s model', async ($, on) => {
+    const w = chat(on)
+    await ask($, w, 'rename this one variable for me', EASY)
+    w.agents.push({ id: 'f1', type: 'fork' })
+    await step($, w, { agentId: 'f1' })
+    await say($, 'auto model')
+    expect(await ask($, w, 'Sonnet でやって', { ...EASY, use: 'sonnet' })).toBe('sonnet low')
+    await step($, w, { agentId: 'f1', index: 1 })
+    expect(w.sent.at(-1)).toMatch(/^f1 opus/)
+    await step($, w, { agentId: 'f2' })
+    w.agents.push({ id: 'f2', type: 'fork' }, { id: 'f3', type: 'fork' })
+    await step($, w, { agentId: 'f2', index: 1 })
+    expect(w.sent.slice(-2).map(s => s.split(' ').slice(0, 2).join(' '))).toEqual(['f2 opus', 'f2 opus'])
+    await step($, w, { agentId: 'f3' })
+    expect(w.sent.at(-1)).toMatch(/^f3 sonnet/)
   })
 
   test('a fork keeps to its model when another is picked in the app meanwhile, but not over a fallback of the app’s own', MODEL, async ($, on) => {
@@ -1300,19 +1421,19 @@ describe('around the chat', () => {
     await step($, w, { index: 1 })
     await ask($, w, 'the button still does nothing', { effort: 'medium', tier: 'sonnet', redo: true })
     const text = await say($, 'stats')
-    expect(text).toContain('Sonnet 1 件（うち 1 件はやり直し）、リクエスト 2 件')
-    expect(text).toContain('Opus 1 件、リクエスト 1 件')
+    expect(text).toContain('Sonnet 応答 1 件（うち 1 件はやり直し）、リクエスト 2 件')
+    expect(text).toContain('Opus 応答 1 件、リクエスト 1 件')
     expect(text).toContain('会話の途中でのモデルの切り替え: 1 回')
     // A follow-up no judge is asked about is answered all the same.
     await ask($, w, '続けて', EASY)
-    expect(await say($, 'stats')).toContain('Opus 2 件、リクエスト 2 件')
+    expect(await say($, 'stats')).toContain('Opus 応答 2 件、リクエスト 2 件')
   })
 
   test('the stats count as failed what is taken for failed, not a small correction', MODEL, async ($, on) => {
     const w = chat(on)
     await ask($, w, 'add the export button to the page', { effort: 'medium', tier: 'sonnet' })
     await ask($, w, 'no, call it Save please', { ...EASY, redo: true })
-    expect(await say($, 'stats')).toContain('Sonnet 2 件、リクエスト 2 件')
+    expect(await say($, 'stats')).toContain('Sonnet 応答 2 件、リクエスト 2 件')
   })
 
   test('the stats count a message under the model that answered it, not under one that gave no answer', MODEL, async ($, on) => {
@@ -1320,7 +1441,7 @@ describe('around the chat', () => {
     w.refused.add(SONNET)
     await ask($, w, 'rename this one variable for me', EASY)
     const text = await say($, 'stats')
-    expect(text).toContain('Opus 1 件、リクエスト 1 件')
+    expect(text).toContain('Opus 応答 1 件、リクエスト 1 件')
     expect(text).not.toContain('Sonnet')
   })
 
@@ -1333,7 +1454,7 @@ describe('around the chat', () => {
     expect(await ask($, w, 'rename this one variable for me', EASY)).toBe('opus low')
     const text = await say($, 'stats')
     expect(text).toContain('会話の途中でのモデルの切り替え: 1 回')
-    expect(text).toContain('Mythos 1 件、リクエスト 2 件')
+    expect(text).toContain('Mythos 応答 1 件、リクエスト 2 件')
   })
 
   test('a handoff is written by the model whose cache holds the chat, and the work goes on on it', MODEL, async ($, on) => {
@@ -1345,6 +1466,8 @@ describe('around the chat', () => {
     expect(w.forked).toEqual([])
     expect(w.over.map(o => o.model)).toEqual([SONNET])
     expect(w.over[0]!.prompt).toContain(HANDOFF_PROMPT.slice(0, 40))
+    await step($, w, { turnId: 't9' })
+    expect(w.sent.at(-1)).toBe('sonnet medium')
   })
 
   /** A handoff through its /clear: what the first request of the fresh chat went out as. */
@@ -1379,10 +1502,51 @@ describe('around the chat', () => {
     await start($)
     await wholeTurn($, w, 'find why the parser hangs', HARD)
     await pickInApp($, w, SONNET)
-    await wholeTurn($, w, 'and why the other one does', HARD)
-    expect(await handedOff($, w)).toBe('sonnet medium')
+    await wholeTurn($, w, 'and why the other one does', { effort: 'xhigh' })
+    // At the level of the work there too.
+    expect(await handedOff($, w)).toBe('sonnet xhigh')
     await turn($, 't9')
     expect(await ask($, w, 'and why the third one does', HARD)).toBe('sonnet high')
+  })
+
+  test('work that went up to Opus for having failed stays there in a handoff, at Medium as well', MODEL, async ($, on) => {
+    const w = chat(on)
+    await start($)
+    await wholeTurn($, w, 'rename the button on the page', EASY)
+    await wholeTurn($, w, 'it still has the old name', { effort: 'medium', tier: 'opus', redo: true })
+    expect(w.sent.at(-1)).toBe('opus medium')
+    expect(await handedOff($, w)).toBe('opus medium')
+  })
+
+  test('a handoff that is not sent after all leaves nothing of its work in the fresh chat', MODEL, async ($, on) => {
+    const w = chat(on, { app: SONNET })
+    await start($)
+    await wholeTurn($, w, 'find why the parser hangs', HARD)
+    expect(w.sent.at(-1)).toBe('opus high')
+    // An answer begun there by anything else, right after the clear.
+    w.whenRead = async key => {
+      if (key !== 'handoffCard' || !w.ran.includes('clear')) return undefined
+      w.whenRead = undefined
+      await $.turn.start({ turnId: 't7', text: 'x' } as never)
+      return undefined
+    }
+    await say($, 'handoff')
+    await w.clock.advance(5000)
+    expect(w.ran).toContain('clear')
+    expect(w.whenRead).toBeUndefined()
+    expect(w.entered.filter(text => text.includes('Goal:'))).toEqual([])
+    await step($, w, { turnId: 't7' })
+    expect(w.sent.at(-1)).toBe('sonnet medium')
+    expect(await ask($, w, 'it still does nothing', { effort: 'medium', tier: 'sonnet', redo: true })).toBe('sonnet medium')
+  })
+
+  test('a fresh chat whose start is told late goes by Auto and Save mode of the one before all the same', MODEL, async ($, on) => {
+    const w = chat(on, { app: SONNET })
+    await start($)
+    await wholeTurn($, w, 'find why the parser hangs', HARD)
+    await say($, 'save')
+    w.startsLate = true
+    expect(await handedOff($, w)).toBe('sonnet medium')
   })
 
   test('a handoff goes on by the settings of then: Save mode begun since holds its model and level', MODEL, async ($, on) => {
