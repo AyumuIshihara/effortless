@@ -1411,13 +1411,13 @@ async function countPrompt($: EngineInterface, effort: Effort | undefined, by: P
   })
 }
 
-/** The cache lifetime a response's writes got, when it says; nothing when it wrote nothing or does not say. */
+/** The cache lifetime a response's writes got, when it says; nothing when it wrote nothing or does not say. The API nests
+ * the two counts under cache_creation, the usage a hook gets has them beside the rest (seen on 2.1.358). */
 export function cacheTtlOf(usage: unknown): keyof typeof CACHE_TTL | undefined {
-  const c = (usage as { cache_creation?: { ephemeral_1h_input_tokens?: number; ephemeral_5m_input_tokens?: number } } | null)
-    ?.cache_creation
-  if ((c?.ephemeral_1h_input_tokens ?? 0) > 0) return '1h'
-  if ((c?.ephemeral_5m_input_tokens ?? 0) > 0) return '5m'
-  return undefined
+  type Counts = { ephemeral_1h_input_tokens?: number; ephemeral_5m_input_tokens?: number }
+  const u = usage as (Counts & { cache_creation?: Counts | null }) | null | undefined
+  const wrote = (key: keyof Counts) => (u?.cache_creation?.[key] ?? 0) > 0 || (u?.[key] ?? 0) > 0
+  return wrote('ephemeral_1h_input_tokens') ? '1h' : wrote('ephemeral_5m_input_tokens') ? '5m' : undefined
 }
 
 /** Most of the prompt came from the cache: it was still warm. */

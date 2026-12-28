@@ -868,6 +868,10 @@ describe('cache countdown', () => {
     expect(cacheTtlOf({ cache_creation: { ephemeral_1h_input_tokens: 900, ephemeral_5m_input_tokens: 0 } })).toBe('1h')
     expect(cacheTtlOf({ cache_creation: { ephemeral_1h_input_tokens: 0, ephemeral_5m_input_tokens: 10 } })).toBe('5m')
     expect(cacheTtlOf({ input_tokens: 1 })).toBeUndefined()
+    // The usage a hook gets has the two counts beside the rest, not nested (Claude Code 2.1.358).
+    expect(cacheTtlOf({ input_tokens: 1, ephemeral_1h_input_tokens: 900, ephemeral_5m_input_tokens: 0 })).toBe('1h')
+    expect(cacheTtlOf({ input_tokens: 1, ephemeral_1h_input_tokens: 0, ephemeral_5m_input_tokens: 10 })).toBe('5m')
+    expect(cacheTtlOf({ input_tokens: 1, ephemeral_1h_input_tokens: 0, ephemeral_5m_input_tokens: 0 })).toBeUndefined()
     expect(cacheLabel(60)).toBe('59分')
     expect(cacheClock(3_521_000)).toBe('58:41')
     expect(cacheClock(59_400)).toBe('1:00')
