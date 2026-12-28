@@ -7796,6 +7796,7 @@ ${text}` : text
       return next(e)
     }
 
+    let note: string | undefined
     judgeStartedAt = await $.clock.now().catch(() => Date.now())
     judgeEndedAt = null
     renderLog.push(`${new Date().toISOString()} ${loadedSession} glow: start`)
@@ -7853,6 +7854,10 @@ ${text}` : text
         isNew = applied !== running
       }
       if (applied && isNew) await putInForce(applied, to && { lane: to.lane, why: to.why })
+      // Claude goes by its environment, which names the app's model: asked for another, it answers that it cannot switch, or
+      // hands the work to a subagent on that one.
+      if (to?.why === 'named' && to.lane !== laneOf(modelId) && !heldRoute)
+        note = `This message is answered by Claude ${laneModel(to.lane).long}, as the person asks in it: the effortless plugin sends it to that model. The model your environment names is the one picked in the app. There is nothing to switch and no need for a subagent on that model.`
       // Under the pick, as its requests are counted (see turn.step): count and cost stay in one row of the stats.
       await countPrompt($, inUse !== 'haiku' && applied && applied.by !== 'manual' ? applied.effort : undefined, verdict?.by, ms, judgeTokens)
       if (applied && lane && stillRouting) await tellRoute($, modelId, verdict, { lane: to?.lane ?? lane, effort: applied.effort, atBreak: to?.atBreak ?? lane })
@@ -7861,7 +7866,7 @@ ${text}` : text
       await endJudgeGlow($, 'end')
       await update($, isJudging, () => false)
     }
-    return next(e)
+    return next(note ? { ...e, context: [...(e.context ?? []), note] } : e)
   }).catch(async ($, e, next) => {
     // Failed before it passed the message on, which goes in all the same: the person's words are kept from here.
     if (next.called) return next(e)

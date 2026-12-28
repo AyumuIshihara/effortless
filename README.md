@@ -276,8 +276,8 @@ it was taken out in 1.73.1.
   was ahead of it in one of seven.
 - **A model that gives no answer**, because your plan does not have it or its limit is reached, is left out for 10
   minutes. The app's model answers instead, and a notice says so.
-- **The app does not know.** Its model control, `/status`, and Claude itself when asked which model it is, name the model
-  you picked there. Subagents run on that one too, except a fork, which runs on the model of the chat. So does a
+- **The app does not know.** Its model control and `/status` name the model you picked there. So does Claude when asked
+  which model it is, except for a message that names one: Claude is told that it answers as that model. Subagents run on that one too, except a fork, which runs on the model of the chat. So does a
   compaction when Compact with is set to the session's model. In a terminal, a chat resumed without `--model` starts on
   the model that answered last.
 - **Haiku judges**, also where Jev is picked for the effort.

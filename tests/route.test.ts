@@ -197,6 +197,8 @@ function chat(on: On, over: { app?: string; stored?: Record<string, unknown>; en
     /** The models that give no answer. (The engine's own pieces of such a stream: see unlessRefused.) */
     refused: new Set<string>(),
     toasts: [] as string[],
+    /** What went to Claude beside the messages. */
+    told: [] as string[],
     ran: [] as string[],
     agents: [] as { id: string; type: string }[],
     forked: [] as string[],
@@ -260,7 +262,10 @@ function chat(on: On, over: { app?: string; stored?: Record<string, unknown>; en
     w.toasts.push(String((e as { text?: string }).text ?? e))
     return { value: undefined } as never
   })
-  on('prompt.submit', (_$, e) => ({ text: e.text }) as never)
+  on('prompt.submit', (_$, e) => {
+    w.told.push(...((e as { context?: string[] }).context ?? []))
+    return { text: e.text } as never
+  })
   on('turn.start', (_$, e) => ({ turnId: e.turnId }) as never)
   on('turn.complete', (_$, e) => ({ text: e.answer }) as never)
   on('classic.PostModelSwitch', () => ({}) as never)
@@ -458,6 +463,22 @@ describe('Auto picks the model too', () => {
     // Mythos is off: said so, and picked as any other message.
     expect(await ask($, w, 'Mythos に設計を頼みたい', { ...HARD, use: 'mythos' })).toBe('opus high')
     expect(w.toasts.filter(t => t.includes('Mythos も使う'))).toHaveLength(1)
+  })
+
+  test('asked for a model its environment does not name, Claude is told that it is the one that answers', MODEL, async ($, on) => {
+    const w = chat(on)
+    await ask($, w, 'これは Opus でやって: 変数名を直す', { ...EASY, use: 'opus' })
+    await ask($, w, 'Opus の料金を表にして', EASY)
+    expect(w.told).toEqual([])
+    expect(await ask($, w, 'Sonnet で十分なので直して', { ...HARD, use: 'sonnet' })).toBe('sonnet high')
+    expect(w.told).toHaveLength(1)
+    expect(w.told[0]).toContain('answered by Claude Sonnet 5.6')
+    // Typed while Opus works, it waits for the end of that turn: Opus reads it.
+    await ask($, w, 'Opus に戻して続けて', { ...HARD, use: 'opus' })
+    await $.turn.start({ turnId: 't2', prompt: 'x' } as never)
+    w.says = { ...EASY, use: 'sonnet' }
+    await $.prompt.submit({ text: 'Sonnet で表も直して', ...typed, turnId: 't2' } as never)
+    expect(w.told).toHaveLength(1)
   })
 
   test('Mythos where it is allowed: by name, and for its own message alone', withOptions({ mythos: 'on' }), async ($, on) => {
