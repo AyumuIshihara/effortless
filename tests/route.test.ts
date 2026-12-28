@@ -123,6 +123,7 @@ describe('what the judge is asked and answers', () => {
     expect(plain).not.toContain('"tier"')
     expect(plain).not.toContain('"redo"')
     expect(plain).not.toContain('"use"')
+    expect(plain).toContain("in the user's language")
   })
 
   test('the model too: which model, whether the last work failed, and by name only where one is named', () => {
@@ -132,7 +133,7 @@ describe('what the judge is asked and answers', () => {
     expect(asked).not.toContain('"use"')
     for (const text of ['これはオーパスでやって', 'do it with Sonnet', 'ミュトスに聞いて']) expect(judgeSystem(text, true)).toContain('"use":"sonnet|opus|mythos"|null')
     // It ends as the plain one does, on the one line of JSON asked for.
-    expect(asked.trim().split('\n').at(-1)).toContain('"why":"at most 6 words')
+    expect(asked.trim().split('\n').at(-1)).toContain('"why":"at most 6 words, in the language of the next message (Japanese for a Japanese one)"')
   })
 
   test('parseVerdict: what does not read as asked is left out, and the effort still stands', () => {

@@ -396,7 +396,7 @@ Reply with JSON only: {"model":"haiku|sonnet|opus|fable|mythos","effort":"low|me
 
 // Asked as well where Auto picks the model too: which model the work is for, whether the last work failed, and a model the
 // person asks for by name. The first is asked for by itself, as the "model" above leans to the one in use: on 48 messages
-// near the line between the two, that one told them apart 82% of the time in a chat on Sonnet, this one 96%, wherever the
+// near the line between the two, that one told them apart 82% of the time in a chat on Sonnet, this one 97%, wherever the
 // chat runs (2026-12-28, bench/routing/README.md). The last only where a model is named at all: asked of every message,
 // Haiku thought longer (a tenth took over 1.9 s) and ran out of its reply on some.
 const ASK_TIER = `Say as well which of the two should do this work, whatever model runs now. Set "tier" to "opus" when Sonnet would probably have to do it over: a fault whose cause is not known, work that reaches many parts and has to find its way as it goes, a large redesign, demands that pull against each other, or a change where a slip does real harm and is easy to miss. Set it to "sonnet" when what to do and how is settled, however many files or steps that takes, and for questions, analysis of data and writing. A message that goes on with earlier work is judged by that work.`
@@ -408,10 +408,10 @@ const NAMES_MODEL = /opus|sonnet|mythos|オーパス|ソネット|ミュトス/i
 export function judgeSystem(prompt: string, routes: boolean): string {
   if (!routes) return JUDGE_SYSTEM
   const names = NAMES_MODEL.test(prompt)
-  return JUDGE_SYSTEM.replace('Reply with JSON only:', `${[ASK_REDO, ASK_TIER, ...(names ? [ASK_USE] : [])].join('\n\n')}\n\nReply with JSON only:`).replace(
-    ',"why":',
-    `,"tier":"sonnet|opus","redo":true|false,${names ? '"use":"sonnet|opus|mythos"|null,' : ''}"why":`,
-  )
+  return JUDGE_SYSTEM.replace('Reply with JSON only:', `${[ASK_REDO, ASK_TIER, ...(names ? [ASK_USE] : [])].join('\n\n')}\n\nReply with JSON only:`)
+    .replace(',"why":', `,"tier":"sonnet|opus","redo":true|false,${names ? '"use":"sonnet|opus|mythos"|null,' : ''}"why":`)
+    // With the longer question the reason came back in English for 32% of Japanese messages; named like this, for 5%.
+    .replace("in the user's language", 'in the language of the next message (Japanese for a Japanese one)')
 }
 
 /** What a judge says: the effort, why in a few words, how sure it is (0-1), and `unsure` where the effort is only the one
