@@ -203,7 +203,7 @@ is full and that half is less.
 
 Haiku 5.5 runs on your own Claude login and needs no key. It always makes the handoff call: from 30% of context (of the compaction window), every second message, it reads what the chat was for, the trail of topics, the last reply and how full the context is, and says a fresh chat would suit only for a clear reason. Then the Compact button turns into a lit Handoff with the reason. Want Handoff on the bar all the time? Settings → Handoff → Handoff button → **Always**.
 
-Haiku also picks the effort, unless you add Jev, TypeSafe's faster judge (about 0.25 s against about 1 s). Jev is another company's service, so it is asked only once you pick it: in the setup guide, on the Judge card in Settings, or with `judge: jev` in `/plugin configure effortless@effortless-ayumu`. It then answers the effort first, and Haiku steps in whenever Jev is unsure, down or slow. A key alone sends nothing to Jev.
+Haiku also picks the effort, unless you add Jev, TypeSafe's faster judge (about 0.25 s against about 1 s). Jev is another company's service, so it is asked only once you pick it: in the setup guide, on the Judge card in Settings, or with `judge: jev` in `/plugin configure effortless@effortless-ayumu`. It then answers the effort first, and Haiku steps in whenever Jev is unsure, down or slow. In a chat where Auto picks the model too, only Haiku is asked. A key alone sends nothing to Jev.
 
 | Setting | What it does |
 |---|---|
@@ -215,7 +215,7 @@ A value saved in the settings panel or the setup guide always goes before the sa
 
 A key set with `/plugin configure` is kept in Claude Code's secure storage. A key pasted in the setup guide or the Judge card is written in plain text to `~/.config/jev/.env` (the file the jev skills read), never to a file of this repo. If Jev fails or takes longer than 3 seconds, Haiku judges that prompt. Once Jev has failed on two prompts in a row, effortless tells you why once per session for each kind of failure (out of credits, key rejected, no answer), with the reason the server gave when it sent one (a key echoed in it is masked). Test on the Judge card waits up to 15 seconds for Jev and says how long it took and, when the reply names it, which Jev version answered; an answer slower than 3 seconds counts as a failure there, since the judge would not have waited for it. A Test clears the Judge down band only when it answered with the key the judge itself uses; when the judge uses another key (this one is pasted and not saved, or TYPESAFE_API_KEY overrides it) the line ends with 「判定で使うキーとは別のキーです」 (not the key the judge uses) and the band stays.
 
-A bare "go on" ("go", "continue", 「続けて」) keeps the effort already picked and asks no judge, unless the last reply ended on a question or the message carries a file. An approval such as "yes" or 「はい」 is judged, since it can start a big job. Start a message with `max effort: ...`, or put `effort: high` (or 「エフォート: high」) alone on its first line, and it runs at that level without a judge, as does what follows from it by itself (a background task that ends), until your next message. A level named in any other way (「エフォートは high で」) is left to the judge, which is told to follow it.
+A bare "go on" ("go", "continue", 「続けて」) keeps the effort already picked, and the model, and asks no judge, unless the last reply ended on a question or the message carries a file. An approval such as "yes" or 「はい」 is judged, since it can start a big job. Start a message with `max effort: ...`, or put `effort: high` (or 「エフォート: high」) alone on its first line, and it runs at that level without a judge, as does what follows from it by itself (a background task that ends), until your next message. Where Auto picks the model too, Haiku is still asked, for the model alone. A level named in any other way (「エフォートは high で」) is left to the judge, which is told to follow it.
 
 ## Keys and trust
 
@@ -254,38 +254,55 @@ By default only the effort changes, and every prompt runs on the model you picke
 
 | When | Model |
 | --- | --- |
-| a new chat, and right after a `/clear`, a compaction, a handoff or a cold cache | Opus for work that is hard to get right and for anything at xhigh or above, Sonnet for the rest |
+| a new chat, and right after a `/clear`, a handoff, a compaction you asked for or a cold cache | Opus for work that is hard to get right and for anything at xhigh or above, Sonnet for the rest |
 | a chat running on Sonnet | up to Opus at once for that same work; past 200k tokens only at xhigh or above |
 | a chat running on Opus | stays on Opus |
-| you say the last work failed | one effort level up, and Opus once that is High or above |
-| you name a model ("do this one with Opus", 「Sonnet でやって」) | that one |
-| Save mode | does not go up to Opus |
+| you say the last work failed | one effort level up, and Opus once that is High or above, past 200k tokens too. A small correction, one Haiku puts at Low, is taken as any other message |
+| you name a model ("do this one with Opus", 「Sonnet でやって」) | that one, in Save mode too |
+| a bare "go on" (「続けて」) | the same as the message before, also once the cache is cold |
+| Save mode | does not go up to Opus or Mythos; a chat on Opus stays there |
 
-It never goes down in the middle of a warm chat, since each model keeps its own prompt cache: a prompt moved mid-chat has
-to write the whole chat into the other model's cache first. An earlier version moved single easy prompts to Haiku or
-Sonnet. The cheaper answers were good enough in 27 of 30 and cost 60 to 77% less, but on an 80k-token chat the move cost
-about 5 times what staying on a warm Opus did (10 times for Sonnet; measured on 2026-10-10, at the prices of that day), so
-it was taken out in 1.73.1.
+With **Min** at XHigh or above, every message goes to Opus, except in Save mode or where you name another model.
+
+Unless you name Sonnet, Auto does not move a warm chat from Opus down to it, since each model keeps its own prompt cache:
+a prompt moved mid-chat has to write the whole chat into the other model's cache first. Thinking goes one way as well:
+Opus 5.6 reads what Sonnet 5.6 thought earlier in the chat, and Sonnet is not given what Opus thought
+([preserved thinking](https://platform.claude.com/docs/en/build-with-claude/preserved-thinking)). A compaction Claude Code
+runs by itself in the middle of a turn makes no difference: the chat stays on its model. An earlier version moved single easy
+prompts to Haiku or Sonnet. The cheaper answers were good enough in 27 of 30 and cost 60 to 77% less, but on an 80k-token
+chat the move cost about 5 times what staying on a warm Opus did (10 times for Sonnet; measured on 2026-10-10, at the
+prices of that day), so it was taken out in 1.73.1.
 [Details](bench/RESULTS.md#3-what-moving-a-prompt-to-another-model-costs-node-benchqualitymjs).
 
-- **Your pick wins.** Pick another model in the app, and that chat stays on it, with the effort still picked for you.
-  `/effortless auto model` hands the model back to Auto.
-- **A handoff** goes on with the work: at its effort, on the model a new chat would get for it.
+- **Your pick wins.** Pick another model in the app, and that chat stays on it, with the effort still picked for you. A
+  handoff keeps it there, a `/clear` does not. `/effortless auto model`, or Auto switched off and on again, hands the
+  model back to Auto. In the desktop app, a model picked between opening a chat, new or old, and the next message looks
+  the same as the app setting itself up, and does not hold the chat: name the model in the message instead.
+- **With Auto off** the app's model answers, from the next request on. Setting the effort yourself switches Auto off too.
+- **A handoff** goes on with the work: at its effort, on the model a new chat would get for it, by the settings at that
+  moment.
 - **Mythos** (Use Mythos too, off by default) answers only when you name it, or when work Opus did at xhigh or above
-  failed. It needs an account that has Mythos 5.2. In the published benchmarks it cost about 4 times Opus at xhigh and
-  was ahead of it in one of seven.
-- **A model that gives no answer**, because your plan does not have it or its limit is reached, is left out for 10
-  minutes. The app's model answers instead, and a notice says so.
+  failed in a chat of up to 200k tokens. It then works at the effort Opus had. For the message after it, Auto picks as if
+  the chat had stayed on the model before. It needs an account that has Mythos 5.2. In the published benchmarks it cost
+  about 4 times Opus at xhigh and was ahead of it in one of seven.
+- **A model that gives no answer**, because your plan does not have it or its limit is reached, is left out for an hour,
+  and a notice says so. Opus answers in place of Mythos, and the app's model where that gives no answer either.
 - **The app does not know.** Its model control and `/status` name the model you picked there. So does Claude when asked
-  which model it is, except for a message that names one: Claude is told that it answers as that model. Subagents run on that one too, except a fork, which runs on the model of the chat. So does a
-  compaction when Compact with is set to the session's model. In a terminal, a chat resumed without `--model` starts on
+  which model it is, except for a message that names one: Claude is told that it answers as that model. A subagent runs on
+  the app's model, or on the one it was given; only a fork of the chat runs on the chat's model. A compaction runs on the
+  app's model when Compact with is set to the session's model. In a terminal, a chat resumed without `--model` starts on
   the model that answered last.
-- **Haiku judges**, also where Jev is picked for the effort.
+- **Haiku judges** every message there, and a subagent's task with Helpers on, also where Jev is picked.
+- **Each chat keeps what Auto picks.** Switching between the effort alone and the model too holds in this chat and for the
+  chats opened later, not in the others that are open. A chat opened again does not bring its own back: in a new window it
+  starts from what was set last, with `/resume` from what that window had.
 
-The rules come from published benchmarks of both models, a test of how well Haiku tells the two kinds of work apart (46
-of 48 cases near the line), and a replay of 285 real chats, by whose estimate it costs about 16% less than Opus with the
-effort alone, for 7.5 failed answers in 100 against 6.3. A chat that would have run on Sonnet alone costs more. The
-numbers, their limits and how to run them again are in [bench/routing/README.md](bench/routing/README.md) (in Japanese).
+The rules come from published benchmarks of both models, a test of how well Haiku sorts work by the rule it is given (96%
+of its answers on 48 cases near the line), and a replay of 285 real chats. At one and the same effort Opus costs 1.5 to
+2.6 times what Sonnet does in those benchmarks: work goes there for the result, not for the price. The replay went by the
+effort alone, without Haiku's say on the model. By that estimate this costs about 16% less than Opus with the effort
+alone, for 7.5 failed answers in 100 against 6.3, and about 1.6 times Sonnet with the effort alone. The numbers, their
+limits and how to run them again are in [bench/routing/README.md](bench/routing/README.md) (in Japanese).
 
 ## How often the judge is right
 
@@ -293,8 +310,9 @@ numbers, their limits and how to run them again are in [bench/routing/README.md]
 through, and scores them against a fixed effort. Each case lists the efforts a careful person would accept for that
 message on that model. A judge that fell back to Haiku (it failed or was unsure) is scored on Haiku's answers, and
 the report says how often under 「代わりの判定」 (fallbacks). The cases are in [`bench/judge-cases.json`](bench/judge-cases.json); run it
-yourself. With Auto picking the model too, it also asks Haiku about the 48 cases in
-[`bench/routing/cases.json`](bench/routing/cases.json) and says how many went to the right model.
+yourself. With Auto picking the model too, it also asks Haiku once about each of the 48 cases in
+[`bench/routing/cases.json`](bench/routing/cases.json), as in a chat on Sonnet at medium, and says how many it gave to the
+right model. The prompts scored for their effort are asked the way they are when Auto picks the effort alone.
 
 Two runs on version 1.5.1, 73 cases, Sonnet and Opus 5.5:
 
@@ -315,7 +333,7 @@ What this does and does not show:
 
 ## Models
 
-Effort only changes on Opus 5.6 and 5.5, Sonnet 5.6 and 5.5, Fable 5.2 and Mythos 5.2. On other models Auto pauses and the footer says `Paused`: on older models a change of effort between requests rewrote most of the prompt cache, which costs more than it saves. Haiku 5.5 has effort levels too, but in a chat on Haiku effortless leaves the effort as Claude Code set it. The model is picked too only while the app is on Opus 5.6 or Sonnet 5.6; on the others Auto picks the effort alone.
+Effort only changes on Opus 5.6 and 5.5, Sonnet 5.6 and 5.5, Fable 5.2 and Mythos 5.2. On other models Auto pauses and the footer says `Paused`: on older models a change of effort between requests rewrote most of the prompt cache, which costs more than it saves. Haiku 5.5 has effort levels too, but in a chat on Haiku effortless leaves the effort as Claude Code set it. The model is picked too only while the app is on Opus 5.6 or Sonnet 5.6; on any other, Auto works as it does when it picks the effort alone.
 
 Mythos 5.2 is the same model as Fable 5.2, open to organizations Anthropic has verified. Its Max is the Fable/Mythos max above. A subagent given an effort of its own (the Agent call's or its definition's) keeps that effort on every model. A measurement on Claude Code 2.1.330 (2026-11-23) read the same cache after low → high and high → low as with an unchanged effort.
 
@@ -349,13 +367,14 @@ The bands were tested at 80 and 120 columns. Below 90 columns the bands leave th
 | `/effortless`, `/effortless settings` | opens the settings panel |
 | `/effortless setup` | runs the setup again |
 | `/effortless auto` | Auto on or off |
-| `/effortless auto model` / `auto effort` / `auto off` | Auto on, picking the model too / Auto on, picking the effort alone / Auto off |
+| `/effortless auto on` / `auto off` | Auto on / off |
+| `/effortless auto model` / `auto effort` | Auto on, picking the model too / the effort alone |
 | `/effortless handoff` / `handoff full` | hands off without the bar, with your last choice of what follows |
 | `/effortless handoff go` | goes on with a handoff waiting on its band, as the band's button does: clears the chat and sends it, or copies it if that was picked for it |
 | `/effortless handoff off` | calls off a handoff that has not begun to clear the chat; with auto handoff on, also holds this chat off |
 | `/effortless save` | Save mode on or off: Auto stays at medium or below, and does not go up to Opus, until the usage limit resets |
 | `/effortless stats` | what the prompts Auto steered cost this session, per effort, and per model where Auto picked it, and what the judge took |
-| `/effortless bench` | scores each judge you have on the labelled prompts in [`bench/judge-cases.json`](bench/judge-cases.json) |
+| `/effortless bench` | scores each judge you have on the labelled prompts in [`bench/judge-cases.json`](bench/judge-cases.json), and where Auto picks the model too, Haiku on the 48 in [`bench/routing/cases.json`](bench/routing/cases.json) |
 | `/effortless debug` | what the mod sees, and on its last line the model and effort the last request ran on |
 | `/effortless update` | checks for a new version now |
 

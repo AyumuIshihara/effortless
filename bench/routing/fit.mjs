@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-// Works the table in README.md out of the public benchmarks in measures.mjs, and shows how much each figure rests on.
+// Works the tables in README.md out of the public benchmarks in measures.mjs, and shows how much each figure rests on.
 //   node bench/routing/fit.mjs
+// Node.js 24.2 or later (22.18 or later of the 22 line): before import.meta.main it prints nothing.
 import { EFFORTS, MEASURES } from './measures.mjs'
 
 const odds = percent => Math.log(percent / (100 - percent))
@@ -34,17 +35,21 @@ if (import.meta.main) {
     console.log(`${model.padEnd(7)}${effort.padEnd(7)} ${mean(rows.map(r => r.ability)).toFixed(2).padStart(6)} ± ${error(rows.map(r => r.ability)).toFixed(2)}   ×${Math.exp(mean(rows.map(r => r.cost))).toFixed(2)}`)
   }
 
-  console.log('\nSonnet 5.6 の各水準を、7 つの計測の全部で上回る Opus 5.6 の水準のうち、一番安いもの（かっこは、計測を 1 つずつ除いたときの費用の比の範囲）')
+  console.log('\nSonnet 5.6 の各水準を、7 つの計測の全部で上回る Opus 5.6 の水準のうち、一番安いもの（かっこは、計測を 1 つずつ除いて選び直したときの、費用の比の範囲と選ばれた水準）')
   for (const effort of EFFORTS) {
     const best = cheapestOpus(effort)
     if (!best) { console.log(`sonnet ${effort.padEnd(7)} なし`); continue }
-    const without = MEASURES.map(m => versus(['opus', best.at], ['sonnet', effort], MEASURES.filter(x => x !== m)).cost)
-    console.log(`sonnet ${effort.padEnd(7)} opus ${best.at.padEnd(7)} ×${best.cost.toFixed(2)}（${Math.min(...without).toFixed(2)}〜${Math.max(...without).toFixed(2)}）`)
+    const without = MEASURES.map(m => cheapestOpus(effort, MEASURES.filter(x => x !== m)))
+    const costs = without.map(v => v.cost)
+    console.log(`sonnet ${effort.padEnd(7)} opus ${best.at.padEnd(7)} ×${best.cost.toFixed(2)}（${Math.min(...costs).toFixed(2)}〜${Math.max(...costs).toFixed(2)}、${[...new Set(without.map(v => v.at))].join('・')}）`)
   }
 
-  console.log('\n同じ水準の Mythos と Opus')
-  for (const effort of EFFORTS) {
-    const { wins, cost } = versus(['mythos', effort], ['opus', effort])
-    console.log(`${effort.padEnd(7)} Mythos が上の計測 ${wins}/${MEASURES.length}、費用 ×${cost.toFixed(2)}`)
+  const NAMES = { sonnet: 'Sonnet', opus: 'Opus', mythos: 'Mythos' }
+  for (const [model, other] of [['opus', 'sonnet'], ['mythos', 'opus']]) {
+    console.log(`\n同じ水準の ${NAMES[model]} と ${NAMES[other]}`)
+    for (const effort of EFFORTS) {
+      const { wins, cost } = versus([model, effort], [other, effort])
+      console.log(`${effort.padEnd(7)} ${NAMES[model]} が上の計測 ${wins}/${MEASURES.length}、費用 ×${cost.toFixed(2)}`)
+    }
   }
 }

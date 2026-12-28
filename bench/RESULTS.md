@@ -79,6 +79,6 @@ Those prompts started with no chat history, and that is what made the switch loo
 
 So "Cheaper model when it can" was off by default from 1.68.9 and was taken out in 1.73.1. The saving that holds up in a real chat is effort: benchmark 1.
 
-Since 1.77.0 Auto can pick the model again, as a setting that is off by default, with rules drawn from the above: it picks between Sonnet 5.6 and Opus 5.6 only, goes up to Opus at once for work that needs it, and goes down to Sonnet only where the chat is read afresh in any case (a new or cleared chat, after a compaction, once the cache is cold). No prompt pays for a move down. The numbers behind the rules are in [routing/README.md](routing/README.md) (in Japanese).
+Since 1.77.0 Auto can pick the model again, as a setting that is off by default, with rules drawn from the above: it picks between Sonnet 5.6 and Opus 5.6 (Mythos 5.2 answers only where you allow it), goes up to Opus at once for work that needs it, and goes down to Sonnet by itself only where the chat is read afresh in any case (a new or cleared chat, after a compaction you asked for, once the cache is cold). No prompt pays for a move down, unless you name Sonnet in it. The numbers behind the rules are in [routing/README.md](routing/README.md) (in Japanese).
 
 Details per case: `bench/results/quality-202610091528.md` (vs high) and `quality-202610091911-vs-opus-medium.md`, with the .json beside each.

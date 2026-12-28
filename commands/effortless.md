@@ -1,5 +1,5 @@
 ---
-description: effortless の設定・引き継ぎ・統計など（settings, handoff, setup, bench, auto [model|effort|off], save, stats, update, debug）
+description: effortless の設定・引き継ぎ・統計など（settings, handoff, setup, bench, auto [model|effort|on|off], save, stats, update, debug）
 argument-hint: settings | debug | handoff [full|go|off] | setup | bench | auto [model|effort|on|off] | save | stats | update
 ---
 

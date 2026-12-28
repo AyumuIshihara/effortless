@@ -26,7 +26,8 @@ export type Spent = {
   /** While Auto picks the model too, per model: the prompts, those the person then said did not work, the requests and
    * their cost in dollars at the public API prices. */
   byLane?: Partial<Record<Lane, { prompts: number; failed: number; requests: number; cost: number }>>
-  /** The times the chat moved to another model while the last one's cache was warm, and what reading it afresh cost ($). */
+  /** The times Auto moved the chat to another model while the last one's cache was warm, and what that request took in: the
+   * chat read afresh, with whatever was new ($). */
   moves?: { count: number; cost: number }
 }
 
