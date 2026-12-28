@@ -183,7 +183,7 @@ async function cleared($: Engine, w: { chatId: string; written: Set<string> }) {
 }
 
 /** The app under the mod: a chat it runs on `app`, the judge's reply (`says`, none where null) and what each request gets. */
-function chat(on: On, over: { app?: string; stored?: Record<string, unknown>; env?: Record<string, string>; route?: unknown } = {}) {
+function chat(on: On, over: { app?: string; stored?: Record<string, unknown>; env?: Record<string, string>; route?: unknown; picks?: 'effort' | 'model'; shared?: Record<string, unknown>; full?: boolean } = {}) {
   const w = {
     app: over.app ?? OPUS,
     says: { effort: 'low', tier: 'sonnet' } as Says,
@@ -211,13 +211,25 @@ function chat(on: On, over: { app?: string; stored?: Record<string, unknown>; en
     engine: undefined as Engine | undefined,
     clock: mock.clock(on, { now: 1_000_000 }),
   }
-  mock.store(on, { toldRouted: true, ...over.stored })
+  const { shared } = over
+  if (shared) {
+    // The store every chat shares, as an object the test looks at and writes as another chat would. `full`: it takes nothing.
+    let version = 1
+    on('store.get', ((_$: unknown, e: { key: string }) => ({ value: shared[e.key] ?? null, version })) as never)
+    on('store.set', ((_$: unknown, e: { key: string; value: unknown }) => {
+      if (over.full) throw new Error('store unwritable')
+      shared[e.key] = e.value
+      return { value: { isSet: true, version: ++version } }
+    }) as never)
+  } else mock.store(on, { toldRouted: true, ...over.stored })
   mock.env(on, over.env ?? {})
-  // A chat opened again starts from what its own record kept of the route; one after a /clear from nothing at all.
+  // A chat opened again starts from what its own record kept of the route, one reloaded from what it was set to pick as
+  // well; one after a /clear from nothing at all.
   on('state.get', { plugin: 'effortless' } as never, (async (_$: unknown, e: { key: string }, next: (e: unknown) => Promise<{ value: object }>) => {
     const got = await next(e)
     if (w.written.has(e.key)) return got
-    return { value: { ...got.value, value: e.key === 'route' && w.chatId === 'chat-a' ? over.route : undefined } }
+    const seeded: Record<string, unknown> = w.chatId === 'chat-a' ? { route: over.route, autoPicks: over.picks } : {}
+    return { value: { ...got.value, value: seeded[e.key] } }
   }) as never)
   on('state.set', { plugin: 'effortless' } as never, ((_$: unknown, e: { key: string }, next: (e: unknown) => unknown) => {
     w.written.add(e.key)
@@ -685,6 +697,39 @@ describe('the person’s own choice', () => {
     expect(await run('auto modle')).toContain('auto model')
     w.app = 'claude-fable-5-2'
     expect(await run('auto model')).toContain('Fable を選んでいる間は、エフォートだけ')
+  })
+
+  test('what Auto picks is this chat’s own: another chat’s choice stays out, and is where the next chat starts', async ($, on) => {
+    const shared: Record<string, unknown> = { toldRouted: true, setupDone: true, savedSettings: { autoPicks: 'model' } }
+    const w = chat(on, { shared })
+    await start($)
+    expect(await ask($, w, 'rename this one variable for me', EASY)).toBe('sonnet low')
+    shared.savedSettings = { autoPicks: 'effort', effortCeiling: 'medium' }
+    // The rest of what the other chat saved holds here too.
+    expect(await ask($, w, 'find why the parser hangs', HARD)).toBe('opus medium')
+    expect(w.asked.at(-1)!.system).toContain('"tier"')
+    await say($, 'auto effort')
+    expect(shared.savedSettings).toEqual({ autoPicks: 'effort', effortCeiling: 'medium' })
+    await ask($, w, 'and the other parser as well', EASY)
+    expect(w.asked.at(-1)!.system).not.toContain('"tier"')
+  })
+
+  test('a reload and a /clear keep what this chat was set to pick', async ($, on) => {
+    const shared: Record<string, unknown> = { toldRouted: true, setupDone: true, savedSettings: { autoPicks: 'effort' } }
+    const w = chat(on, { shared, picks: 'model' })
+    await start($)
+    expect(await ask($, w, 'rename this one variable for me', EASY)).toBe('sonnet low')
+    await cleared($, w)
+    expect(await ask($, w, 'rename that one variable too', EASY)).toBe('sonnet low')
+    expect(shared.savedSettings).toEqual({ autoPicks: 'effort' })
+  })
+
+  test('a choice the store does not take holds in this chat, and says that it does so only here', async ($, on) => {
+    const w = chat(on, { shared: { toldRouted: true, setupDone: true }, full: true })
+    await start($)
+    expect(await say($, 'auto model')).toContain('モデルとエフォート')
+    expect(w.toasts.filter(t => t.includes('この会話だけに効きます')).length).toBeGreaterThan(0)
+    expect(await ask($, w, 'rename this one variable for me', EASY)).toBe('sonnet low')
   })
 
   test('the setting changed back to the effort alone: the chat is on the app’s model from the next message', MODEL, async ($, on) => {

@@ -80,6 +80,11 @@ const EFFORT_LABELS: Record<Effort, string> = { low: 'Low', medium: 'Medium', hi
 
 // Auto: every prompt is judged and its effort applied.
 const isAuto = atom({ plugin: 'effortless', key: 'isAuto' } as const, true)
+// What Auto picks in this chat. Like Auto itself, a choice holds in the chat it was made in and is where the chats opened
+// after it start: the others that are open keep theirs. The module's own copy is what the settings are read with
+// (takeSettings); the state's outlives a reload.
+const autoPicks = atom({ plugin: 'effortless', key: 'autoPicks' } as const, null)
+let picksHere: JudgeConfig['autoPicks'] | undefined
 const JEV_TIMEOUT_MS = 3000
 // The settings panel's Test waits this long for Jev, so a slow answer shows how slow instead of only "in time" failing.
 const JEV_TEST_TIMEOUT_MS = 15_000
@@ -4492,7 +4497,8 @@ function takeSettings($: EngineInterface, kept: Record<string, string>, asked = 
   settingsRead = true
   const before = JSON.stringify(config)
   const judgeBefore = config.judge
-  config = readConfig({ ...pluginOptions, ...kept })
+  config = readConfig({ ...pluginOptions, ...kept, ...(picksHere ? { autoPicks: picksHere } : {}) })
+  picksHere ??= config.autoPicks
   // Haiku alone from now on: a Jev failure is no longer news, and one from before does not count when Jev is picked again.
   if (config.judge === 'haiku' && judgeBefore !== 'haiku') {
     jevFailedInRow = 0
@@ -4524,7 +4530,9 @@ async function saveSettings($: EngineInterface, changes: Partial<Record<SettingF
   const named = Object.fromEntries(Object.entries(changes).map(([field, value]) => [SETTING_FIELDS[field as SettingField], value]))
   if (Object.keys(named).length === 0) return true
   try {
-    takeSettings($, savedOnly(await changeStored($, SAVED_SETTINGS, held => ({ ...asRecord(held), ...named }))))
+    const kept = savedOnly(await changeStored($, SAVED_SETTINGS, held => ({ ...asRecord(held), ...named })))
+    if (changes.autoPicks) await holdPicks($, changes.autoPicks === 'model' ? 'model' : 'effort')
+    takeSettings($, kept)
   } catch (error) {
     $.ui.toast(`effortless: ${failed}: ${(error instanceof Error ? error.message : String(error)).slice(0, 120)}`)
     return false
@@ -4810,12 +4818,27 @@ async function setAuto($: EngineInterface, turnOn: boolean) {
   if (!(await keep($, 'isAuto', turnOn))) $.ui.toast(AUTO_NOT_KEPT)
 }
 
+/** What Auto picks in this chat from now on, whatever another chat sets. */
+async function holdPicks($: EngineInterface, wanted: JudgeConfig['autoPicks']) {
+  picksHere = wanted
+  config = { ...config, autoPicks: wanted }
+  await update($, autoPicks, () => wanted)
+  $.ui.invalidate('ui.render')
+}
+
+/** Auto off, or on for the effort alone or the model too: the band's switch and /effortless auto. */
+async function setRange($: EngineInterface, range: 'off' | JudgeConfig['autoPicks']) {
+  if (range === 'off') return setAuto($, false)
+  // In force here even where it cannot be kept for the chats opened later.
+  await holdPicks($, range)
+  await setAuto($, true)
+  await saveSettings($, { autoPicks: range }, '自動で選ぶものを保存できませんでした。この会話だけに効きます')
+}
+
 /** What /effortless auto answers: "" switches Auto over, the rest say what it is to do. */
 async function autoCommand($: EngineInterface, wanted: string): Promise<string> {
-  if (wanted === 'model' || wanted === 'effort') {
-    if (!(await saveSettings($, { autoPicks: wanted }))) return '設定を保存できませんでした。'
-    await setAuto($, true)
-  } else if (wanted === 'on' || wanted === 'off' || wanted === '') await setAuto($, wanted === '' ? !(await read($, isAuto)) : wanted === 'on')
+  if (wanted === 'model' || wanted === 'effort') await setRange($, wanted)
+  else if (wanted === 'on' || wanted === 'off' || wanted === '') await setAuto($, wanted === '' ? !(await read($, isAuto)) : wanted === 'on')
   else return `「auto ${wanted}」というコマンドはありません。使えるのは auto（入り切り）、auto model、auto effort、auto off です。`
   const isOn = await update($, isAuto, asIs)
   if (config.autoPicks !== 'model') return isOn ? '自動をオンにしました。メッセージごとにエフォートを選びます。' : '自動をオフにしました。エフォートは手動で選びます。'
@@ -7185,6 +7208,7 @@ export const register: Register = (on, options) => {
     // Everything the first draw needs, asked for at once: one after the other they held the start (and with it the
     // band) for a second or more. What the draw does not need runs after, unawaited.
     let isAutoUnread = false
+    const heldPicks = await read($, autoPicks)
     const [sid, , storedAuto, storedPick, setupDone] = await Promise.all([
       $.session.id().catch(() => '?'),
       syncSettings($),
@@ -7204,6 +7228,8 @@ export const register: Register = (on, options) => {
       storedAuto === false && storedPick && EFFORTS.includes(storedPick.effort) ? update($, pick, () => storedPick).then(() => { pickCarried = true }) : null,
       // The first time the mod runs, the setup guide opens above the prompt.
       setupDone !== true ? update($, setupStep, () => 'pick').then(() => update($, setupPending, () => true)) : null,
+      // After a reload, what this chat had; else what was set last.
+      heldPicks ?? picksHere ? holdPicks($, (heldPicks ?? picksHere)!) : null,
     ])
     if (isAutoUnread) $.ui.toast('effortless: 自動のオン・オフを読み込めませんでした。この会話では自動がオンです。')
     // The command file lists /effortless before the session starts; registering it here makes plain /effortless the
@@ -7320,6 +7346,7 @@ export const register: Register = (on, options) => {
       await Promise.all([
         update($, isAuto, () => past.isAuto),
         update($, saveUntil, () => past.saveUntil),
+        update($, autoPicks, () => picksHere ?? null),
         past.isAuto ? null : update($, pick, () => past.pick),
       ]).catch(() => undefined)
     }

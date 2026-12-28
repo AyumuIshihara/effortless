@@ -86,6 +86,8 @@ declare module 'claude-code' {
     effortless: {
       /** Auto on effort: every prompt is judged and its effort applied. */
       isAuto: boolean
+      /** What Auto picks in this chat: the effort alone, or the model too. Null until the settings are read. */
+      autoPicks: 'effort' | 'model' | null
       /** The last change Auto made to the effort, shown for a moment as "Low → High". */
       /** fromAuto, toAuto: whether each end was Auto's pick (held to the model's Max when shown) or yours. */
       /** fromLane, toLane: the models, where Auto picks the model too. */
