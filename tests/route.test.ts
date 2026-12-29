@@ -274,6 +274,10 @@ function chat(on: On, over: { app?: string; stored?: Record<string, unknown>; en
     entered: [] as string[],
     /** The app lets none in. */
     isShut: false,
+    /** It lets one in once this resolves. */
+    lets: undefined as Promise<void> | undefined,
+    /** What the terminal is waiting for, if anything: a dialog open there. */
+    dialog: undefined as string | undefined,
     /** The judge answers once this resolves. */
     hold: undefined as Promise<void> | undefined,
     chatId: 'chat-a',
@@ -321,6 +325,11 @@ function chat(on: On, over: { app?: string; stored?: Record<string, unknown>; en
     return { value: w.agents.map(a => ({ ...a, description: a.id, status: 'running' })) } as never
   })
   on('session.id', () => ({ value: w.chatId }) as never)
+  // A terminal another machine holds the conversation of: a handoff clears it with /clear there too.
+  on('session.info', () => ({ value: { state: w.dialog ? { status: 'waiting', waitingFor: w.dialog } : { status: 'idle' }, isWorkspaceRemote: true } }) as never)
+  on('session.load', () => {
+    throw new Error('another machine holds the conversation')
+  })
   on('session.model', async () => {
     await w.whenNamed?.()
     return { value: w.app } as never
@@ -347,7 +356,8 @@ function chat(on: On, over: { app?: string; stored?: Record<string, unknown>; en
     w.toasts.push(String((e as { text?: string }).text ?? e))
     return { value: undefined } as never
   })
-  on('prompt.submit', (_$, e) => {
+  on('prompt.submit', async (_$, e) => {
+    await w.lets
     if (w.isShut) return { drop: 'not now' } as never
     w.told.push(...((e as { context?: string[] }).context ?? []))
     w.entered.push(e.text)
@@ -390,7 +400,7 @@ type World = ReturnType<typeof chat>
 /** `/effortless <args>`: what it answers. */
 const say = async ($: Engine, args: string) => String(((await $.command.run({ command: 'effortless', args } as never)) as { text?: string }).text)
 const typed = { wait: false, origin: { kind: 'composer' } } as const
-const start = ($: Engine) => $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
+const start = ($: Engine, surface = 'desktop') => $.session.start({ cwd: '.', surface, isInteractive: true } as never)
 /** The end of a turn. */
 const turn = ($: Engine, turnId: string) => $.turn.complete({ turnId, answer: 'Done.', durationMs: 1, isAborted: false, reason: 'answer' } as never)
 
@@ -632,6 +642,11 @@ describe('Auto picks the model too', () => {
     await $.prompt.submit({ text: 'この表も Sonnet で', ...typed, turnId: 't3' } as never)
     expect(w.told).toHaveLength(3)
     expect(w.told[2]).toContain('it is answered by Claude Sonnet 5.6 (or by another model, where this account cannot use that one), unless')
+    // Asked for once more before it was tried.
+    await $.prompt.submit({ text: 'あの表も Sonnet で', ...typed, turnId: 't3' } as never)
+    expect(w.told[3]).toBe(w.told[2])
+    // The turn that runs may be moved up by a message typed after this one: nothing is said of where it ends.
+    expect(w.told[3]).toContain('The turn running now stays on its model for now.')
   })
 
   test('Mythos where it is allowed: by name, and for its own message alone', withOptions({ mythos: 'on' }), async ($, on) => {
@@ -664,6 +679,15 @@ describe('Auto picks the model too', () => {
     expect(await ask($, w, 'max effort: redesign the whole pipeline', HARD)).toBe('opus max')
     expect(await ask($, w, 'the pipeline still drops rows', still)).toBe('opus high')
     expect(await ask($, w, 'and it drops them even now', still)).toBe('opus high')
+  })
+
+  test('nor at a level below that the message names; at Max it is', withOptions({ mythos: 'on' }), async ($, on) => {
+    const w = chat(on)
+    const still = { effort: 'medium', tier: 'opus', redo: true }
+    expect(await ask($, w, 'redesign the whole pipeline', { effort: 'max', tier: 'opus' })).toBe('opus max')
+    expect(await ask($, w, 'high effort: the pipeline still drops rows', still)).toBe('opus high')
+    expect(await ask($, w, 'max effort: and it drops them even now', still)).toBe('opus max')
+    expect(await ask($, w, 'max effort: it drops them all the same', still)).toBe('mythos max')
   })
 
   test('work the person says failed goes a step up, past small asks in between; a small correction moves nothing', MODEL, async ($, on) => {
@@ -757,6 +781,21 @@ describe('what changed while the judge was asked', () => {
     const w = chat(on, { app: SONNET })
     expect(await ask($, w, 'redesign the whole pipeline', { effort: 'medium', tier: 'opus' })).toBe('opus medium')
     expect(await during($, on, w, HARD, () => say($, 'auto effort'))).toBe('sonnet high')
+  })
+
+  test('by any of these the app’s model answers it: what failed after that is not the work before it', withOptions({ mythos: 'on' }), async ($, on) => {
+    const w = chat(on)
+    for (const [away, back, then] of [
+      [() => say($, 'auto off'), () => say($, 'auto on'), 'opus medium'],
+      [() => say($, 'auto effort'), () => say($, 'auto model'), 'opus medium'],
+      // Neither model has the chat cached then.
+      [() => pickInApp($, w, 'claude-fable-5-2', 'auto'), () => pickInApp($, w, OPUS, 'auto'), 'sonnet medium'],
+    ] as const) {
+      expect(await ask($, w, 'redesign the whole pipeline', { effort: 'xhigh', tier: 'opus' })).toBe('opus xhigh')
+      await during($, on, w, HARD, away)
+      await back()
+      expect(await ask($, w, 'it still hangs as before', { effort: 'medium', tier: 'sonnet', redo: true })).toBe(then)
+    }
   })
 
   test('another message, judged first: the verdict that came last is in force, its model and level together', MODEL, async ($, on) => {
@@ -905,6 +944,33 @@ describe('a model that gives no answer', () => {
     await step($, w, { turnId: 't2' })
     expect(w.sent.at(-1)).toBe('sonnet medium')
     expect(await ask($, w, 'the button does nothing', still)).toBe('sonnet high')
+  })
+
+  test('so it is for work held under the level that failed: the one that answered did it, and it goes up from that level still', withOptions({ mythos: 'on' }), async ($, on) => {
+    const w = chat(on, { app: SONNET })
+    const still = { effort: 'medium', tier: 'opus', redo: true }
+    expect(await ask($, w, 'redesign the whole pipeline', { effort: 'max', tier: 'opus' })).toBe('opus max')
+    await say($, 'save')
+    w.refused.add(OPUS)
+    expect(await ask($, w, 'the pipeline still drops rows', still)).toBe('sonnet medium')
+    expect(w.sent.slice(-2)).toEqual(['opus medium', 'sonnet medium'])
+    w.refused.clear()
+    await say($, 'save')
+    await w.clock.advance(61 * 60_000)
+    // No failure of Opus since: Mythos is not called for.
+    expect(await ask($, w, 'and it drops them even now', still)).toBe('opus max')
+    expect(await say($, 'stats')).toMatch(/Sonnet [^/]*、やり直しの指摘 1 件/)
+  })
+
+  test('nor does Mythos have the work it was asked for by name under its lower Max, and gave no answer to', withOptions({ mythos: 'on', fableEffortCeiling: 'medium' }), async ($, on) => {
+    const w = chat(on)
+    const still = { effort: 'medium', tier: 'opus', redo: true }
+    expect(await ask($, w, 'redesign the whole pipeline', { effort: 'max', tier: 'opus' })).toBe('opus max')
+    w.refused.add(MYTHOS)
+    await ask($, w, 'Mythos にも見てもらいたい', { ...still, use: 'mythos' })
+    expect(w.sent.slice(-2)).toEqual(['mythos medium', 'opus max'])
+    expect(await ask($, w, 'and it drops them even now', still)).toBe('opus max')
+    expect(await say($, 'stats')).toMatch(/Opus [^/]*、やり直しの指摘 2 件/)
   })
 
   test('each model asked in turn gets the level under its own Max, for a subagent’s request too', withOptions({ mythos: 'on', effortCeiling: 'high', fableEffortCeiling: 'max' }), async ($, on) => {
@@ -1624,6 +1690,34 @@ describe('around the chat', () => {
     expect(await handedOff($, w)).toBe('opus medium')
   })
 
+  test('a level named for work that failed is the person’s say: a handoff goes on at it, and the next step up is from it', MODEL, async ($, on) => {
+    const w = chat(on)
+    const still = { effort: 'medium', tier: 'opus', redo: true }
+    await start($)
+    await wholeTurn($, w, 'redesign the whole pipeline', { effort: 'xhigh', tier: 'opus' })
+    await wholeTurn($, w, 'medium effort: the pipeline still drops rows', still)
+    expect(w.sent.at(-1)).toBe('opus medium')
+    expect(await handedOff($, w)).toBe('opus medium')
+    await turn($, 't9')
+    await wholeTurn($, w, 'and it drops them even now', still)
+    expect(w.sent.at(-1)).toBe('opus high')
+  })
+
+  test('work held under the level that failed is handed on at the level it had, and still goes up from the one that failed', MODEL, async ($, on) => {
+    const w = chat(on)
+    const still = { effort: 'medium', tier: 'opus', redo: true }
+    await start($)
+    await wholeTurn($, w, 'redesign the whole pipeline', { effort: 'xhigh', tier: 'opus' })
+    await say($, 'save')
+    await wholeTurn($, w, 'the pipeline still drops rows', still)
+    expect(w.sent.at(-1)).toBe('opus medium')
+    await say($, 'save')
+    expect(await handedOff($, w)).toBe('opus medium')
+    await turn($, 't9')
+    await wholeTurn($, w, 'and it drops them even now', still)
+    expect(w.sent.at(-1)).toBe('opus max')
+  })
+
   test('a chat held to the model picked in the app hands that on: the fresh chat is held to it as well', MODEL, async ($, on) => {
     const w = chat(on)
     await start($)
@@ -1665,13 +1759,16 @@ describe('around the chat', () => {
     expect(await handedOff($, w)).toBe('opus medium')
   })
 
+  const ELSEWHERE = 'another chat is opened unheard'
   /** What keeps a handoff from being sent after its /clear, right as the fresh chat is there. */
   const KEPT_BACK: Record<string, ($: Engine, w: World) => Promise<unknown>> = {
     'an answer is begun there by anything else': $ => $.turn.start({ turnId: 't7', text: 'x' } as never),
     'it is called off': $ => say($, 'handoff off'),
-    'another chat is opened unheard': async (_$, w) => { w.chatId = 'chat-c' },
+    [ELSEWHERE]: async (_$, w) => { w.chatId = 'chat-c' },
     'the app does not let it in': async (_$, w) => { w.isShut = true },
+    'a dialog is opened there (a terminal)': async (_$, w) => { w.dialog = 'dialog open' },
   }
+  const surfaceOf = (why: string) => (why.includes('terminal') ? 'terminal' : 'desktop')
   const notSent = async ($: Engine, w: World, why: string) => {
     w.whenRead = async key => {
       if (key !== 'handoffCard' || !w.ran.includes('clear')) return undefined
@@ -1685,12 +1782,13 @@ describe('around the chat', () => {
     expect(w.whenRead).toBeUndefined()
     expect(w.entered.filter(text => text.includes('Goal:'))).toEqual([])
     w.isShut = false
+    w.dialog = undefined
   }
 
   for (const why of Object.keys(KEPT_BACK)) {
     test(`a handoff that is not sent after all leaves nothing of its work in the fresh chat: ${why}`, MODEL, async ($, on) => {
       const w = chat(on, { app: SONNET })
-      await start($)
+      await start($, surfaceOf(why))
       await wholeTurn($, w, 'find why the parser hangs', HARD)
       expect(w.sent.at(-1)).toBe('opus high')
       await notSent($, w, why)
@@ -1699,9 +1797,10 @@ describe('around the chat', () => {
       expect(await ask($, w, 'it still does nothing', { effort: 'medium', tier: 'sonnet', redo: true })).toBe('sonnet medium')
     })
 
-    test(`but a chat held to the model picked in the app leaves its fresh one held all the same: ${why}`, MODEL, async ($, on) => {
+    // (The state of that other chat is its own, which the test's engine does not tell apart.)
+    if (why !== ELSEWHERE) test(`but a chat held to the model picked in the app leaves its fresh one held all the same: ${why}`, MODEL, async ($, on) => {
       const w = chat(on)
-      await start($)
+      await start($, surfaceOf(why))
       await wholeTurn($, w, 'find why the parser hangs', HARD)
       await pickInApp($, w, SONNET)
       await wholeTurn($, w, 'and why the other one does', HARD)
@@ -1755,6 +1854,78 @@ describe('around the chat', () => {
     // Cleared by the person before its first request went out.
     w.app = SONNET
     await cleared($, w)
+    await step($, w, { turnId: 't9' })
+    expect(w.sent.at(-1)).toBe('sonnet medium')
+  })
+
+  test('the first request there is a subagent’s: the work is the chat’s all the same', MODEL, async ($, on) => {
+    const w = chat(on)
+    await start($)
+    await wholeTurn($, w, 'add the export button to the page', { effort: 'medium', tier: 'sonnet' })
+    await say($, 'handoff')
+    await w.clock.advance(5000)
+    expect(w.ran).toContain('clear')
+    await step($, w, { turnId: 't8', agentId: 'h1' })
+    await step($, w, { turnId: 't9' })
+    expect(w.sent.slice(-2)).toEqual(['h1 opus medium', 'sonnet medium'])
+  })
+
+  test('where that cannot be put in force the fresh chat goes on as the app is set', MODEL, async ($, on) => {
+    const w = chat(on)
+    await start($)
+    await wholeTurn($, w, 'add the export button to the page', { effort: 'medium', tier: 'sonnet' })
+    await say($, 'handoff')
+    await w.clock.advance(5000)
+    expect(w.ran).toContain('clear')
+    w.whenNamed = async () => { throw new Error('no model') }
+    await step($, w, { turnId: 't9' })
+    w.whenNamed = undefined
+    await step($, w, { turnId: 't9', index: 1 })
+    expect(w.sent.slice(-2)).toEqual(['opus medium', 'opus medium'])
+  })
+
+  test('a handoff that goes in long after it was sent brings its work all the same, unless a message judged came before it', MODEL, async ($, on) => {
+    const w = chat(on)
+    await start($)
+    for (const isFirst of [true, false]) {
+      await wholeTurn($, w, 'add the export button to the page', { effort: 'medium', tier: 'sonnet' })
+      let enter: () => void = () => undefined
+      w.lets = new Promise<void>(resolve => (enter = resolve))
+      w.ran.length = 0
+      await say($, 'handoff')
+      await w.clock.advance(5000)
+      expect(w.ran).toContain('clear')
+      await w.clock.advance(60_000)
+      expect(w.entered.at(-1)).not.toContain('Goal:')
+      if (!isFirst) {
+        const asks = ask($, w, 'no, find first why the parser hangs', HARD)
+        await w.clock.settle()
+        enter()
+        expect(await asks).toBe('opus high')
+      }
+      enter()
+      w.lets = undefined
+      await w.clock.settle()
+      await step($, w, { turnId: 't9' })
+      expect(w.sent.at(-1)).toBe(isFirst ? 'sonnet medium' : 'opus high')
+      await turn($, 't9')
+      await w.clock.advance(5000)
+    }
+  })
+
+  test('the end of the chat handed off, told late, takes nothing from the fresh one', MODEL, async ($, on) => {
+    const w = chat(on)
+    await start($)
+    await wholeTurn($, w, 'add the export button to the page', { effort: 'medium', tier: 'sonnet' })
+    await say($, 'handoff')
+    let isLate = false
+    w.whenNamed = async () => {
+      if (isLate || !w.entered.some(text => text.includes('Goal:'))) return
+      isLate = true
+    }
+    await w.clock.advance(5000)
+    expect(w.entered.at(-1)).toContain('Goal:')
+    await $.session.end({ reason: 'clear', sessionId: 'chat-a' } as never)
     await step($, w, { turnId: 't9' })
     expect(w.sent.at(-1)).toBe('sonnet medium')
   })

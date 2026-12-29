@@ -4,7 +4,7 @@ import type { EngineInterface, HookStream, ModelForkResult, Register, RenderInpu
 import type { Effort, HandoffAfter, HandoffChoice, Lane, ModelKey, Pick, Route, RouteWhy, SettingsDraft, Spent } from '../types'
 import { ART_COLUMNS, ART_FRAME_MS, ART_MIN_WIDTH, ART_ROWS, type ArtKind, artFrame, MOVING } from './art'
 import { MARK_SVG } from './brand-mark'
-import { type Ask, atLeast, type Done, dollars, EFFORTS, higher, LANES, MYTHOS_AFTER, OPUS_FROM, routeTo, WHYS, writesOf } from './route'
+import { type Ask, atLeast, type Done, dollars, EFFORTS, LANES, MYTHOS_AFTER, OPUS_FROM, routeTo, WHYS, writesOf } from './route'
 import { answersOf, besideHandoff, carriedIn, type Change, foundElsewhere, HANDOFF_FIRST, HANDOFF_LAST, isAppText, maskedAs, mayHoldKey, newWordId, type Row, storedWith, takenBack, typedRow, whenOf, WITH_FILES, withoutBlock, withoutLabels, withoutView, type Word, type Words, WORDS_UNREAD, wordsBlock, wordsFrom, wordsOf } from './words'
 import { accent, setLight, setTheme, themedEls, type ThemeName, THEMES, THINK_H, THINK_W, thinkingSvg, tintHex } from './theme'
 
@@ -1415,29 +1415,33 @@ async function chatTokens($: EngineInterface): Promise<number> {
   return tokens
 }
 
-/** Work done in this chat, and the model it was for where the judge or the person said: a handoff goes by it. `isPinned`: on
- * the model picked in the app, where the stats count no answer. */
-type Work = Done & { tier?: 'sonnet' | 'opus'; isPinned?: boolean }
+/** Work done in this chat, and the model it was for where the judge or the person said: a handoff goes by it. `from`: the
+ * level that failed before it, where Save mode or a model's Max held this one under that: should it fail too, the next goes
+ * up from there. `isPinned`: on the model picked in the app, where the stats count no answer. */
+type Work = Done & { from?: Effort; tier?: 'sonnet' | 'opus'; isPinned?: boolean }
 // The last the person gave while Auto picked the model, for a message that says it failed and for a handoff. A small ask
 // ("thanks", a quick question: what the judge puts at Low) is none, and the work before it stands.
 let lastWork: Work | undefined
 // What a handoff brings to the fresh chat, from its sending till the first request there takes it up (workGoesOn).
 let workCarried: Work | undefined
 
-/** The work the message says failed, if any. A correction the judge finds small is no reason to leave the model. */
-const failedWork = (verdict: Verdict | undefined): Work | undefined => (verdict?.redo && verdict.effort !== 'low' ? lastWork : undefined)
+/** The work the message says failed, if any, at the level the next goes up from. A correction the judge finds small is no
+ * reason to leave the model. */
+const failedWork = (verdict: Verdict | undefined): Work | undefined =>
+  verdict?.redo && verdict.effort !== 'low' && lastWork ? { ...lastWork, effort: lastWork.from ?? lastWork.effort } : undefined
 
-/** The model and level for a message: the rules' (route.ts), but for a model that just gave no answer. */
-async function routeFor($: EngineInterface, modelId: string, verdict: Verdict | undefined, need: Effort, saving: boolean): Promise<Work & { why: RouteWhy }> {
+/** The model and level for a message: the rules' (route.ts), but for a model that just gave no answer. `named`: the level the
+ * person asked for in it. */
+async function routeFor($: EngineInterface, modelId: string, verdict: Verdict | undefined, need: Effort, saving: boolean, named?: Effort): Promise<Work & { why: RouteWhy }> {
   const failed = failedWork(verdict)
-  // Asked for by name, one that gave no answer is tried once more.
-  if (verdict?.use) laneDownUntil.delete(verdict.use)
+  // Asked for by name, one that gave no answer is tried once more. It stays known as one that may give none, till it answers.
+  if (verdict?.use && laneDownUntil.has(verdict.use)) laneDownUntil.set(verdict.use, 0)
   const warm = await warmLane($, modelId)
   // Not known, it may be long.
   const tokens = await chatTokens($).catch(() => Infinity)
   const now = await $.clock.now()
-  // By name at any level. By itself only where its Max lets it go out at the level that failed: lower, it would be a step down.
-  const mythos = config.mythos === 'on' && !isResting('mythos', now) && (verdict?.use === 'mythos' || atLeast(ceilingFor('mythos'), MYTHOS_AFTER))
+  // By name at any level. By itself only where it goes out at the level that failed: lower, it would be a step down.
+  const mythos = config.mythos === 'on' && !isResting('mythos', now) && (verdict?.use === 'mythos' || atLeast(named ?? ceilingFor('mythos'), MYTHOS_AFTER))
   const to = routeTo({ need, tier: verdict?.tier, warm, tokens, use: verdict?.use, failed, saving, mythos })
   // Work whose failure put it at a level for Opus is for Opus from then on, also where it did not go there (Save mode).
   const tier = isBetween(verdict?.use) ? verdict.use : failed && atLeast(to.effort, OPUS_FROM) ? 'opus' : verdict?.tier
@@ -1542,8 +1546,7 @@ async function tellRouted($: EngineInterface, lane: Lane, app: string) {
 /** What follows from a message's verdict: the work it gives, if any, the work it says failed, and what the person is told. */
 async function tellRoute($: EngineInterface, verdict: Verdict | undefined, work: Work | undefined) {
   const failed = failedWork(verdict)
-  // Held under the level that failed (by Save mode, by a model's Max), it goes up from that one still, should it fail again.
-  if (work) lastWork = failed ? { ...work, effort: higher(work.effort, failed.effort) } : work
+  if (work) lastWork = work
   if (failed && !failed.isPinned) {
     await update($, saved, old => {
       const t = asSpent(old)
@@ -7389,7 +7392,9 @@ export const register: Register = (on, options) => {
         cacheLane = lastLane = undefined
         chatCut = true
       }
-      lastWork = workCarried = undefined
+      lastWork = undefined
+      // The end of the chat handed off may be told once the handoff is in the next one: what it brings is that one's.
+      if (e.sessionId !== handoffChat) workCarried = undefined
       // What waited for the end of a turn there is not for this one's, and no request has gone out here yet.
       heldPick = null
       heldRoute = null
@@ -7983,7 +7988,7 @@ ${text}` : text
       let to: (Work & { why: RouteWhy }) | undefined
       let isNew = true
       if (stillAuto && named) {
-        if (isRouted) to = await routeFor($, modelId, verdict, named, saving)
+        if (isRouted) to = await routeFor($, modelId, verdict, named, saving, named)
         applied = { model: inUse, effort: named, why: 'メッセージで指定', by: 'named' }
       } else if (stillAuto && verdict) {
         // Within Min and the loosest Max: the pick keeps the judged level, and each request (and the band) holds it to the
@@ -8014,18 +8019,25 @@ ${text}` : text
         const long = `Claude ${laneModel(to.lane).long}`
         const orOther = isUnsure ? ' (or by another model, where this account cannot use that one)' : ''
         const by = heldRoute
-          ? `The person asks for ${long} in this message. The turn running now ends on the model it is on. If this message gets a turn of its own after that, it is answered by ${long}${orOther}, unless a later message changes the model: the effortless plugin sends it to that model.`
+          ? `The person asks for ${long} in this message. The turn running now stays on its model for now. If this message gets a turn of its own after that, it is answered by ${long}${orOther}, unless a later message changes the model: the effortless plugin sends it to that model.`
           : `This message is answered by ${long}${orOther}, as the person asks in it: the effortless plugin sends it to that model.`
         note = `${by} The model your environment names is the one picked in the app. There is nothing to switch and no need for a subagent on that model.`
       }
       // Under the pick, as its requests are counted (see turn.step): count and cost stay in one row of the stats.
       await countPrompt($, inUse !== 'haiku' && applied && applied.by !== 'manual' ? applied.effort : undefined, verdict?.by, ms, judgeTokens)
-      if (applied && (stillRouting || routed?.why === 'pinned')) {
+      if (!stillRouting && routed?.why !== 'pinned') {
+        // Taken from Auto while the judge was asked, it is answered as one sent with Auto off, and leaves no work known.
+        lastWork = undefined
+      } else if (applied) {
         const answers = to?.lane ?? routed?.lane ?? laneOf(modelId)!
         // By what the judge or the person said of it, not by what Min makes of that. With neither, the work before stands.
         const said = named ?? verdict?.effort
-        // At the level it goes out at there: that is the one that fails, if it does.
-        const work = { lane: answers, effort: goesOut(applied, laneModel(answers).id), tier: verdict ? to?.tier : lastWork?.tier, isPinned: !stillRouting }
+        // At the level it goes out at there: that is the one that fails, if it does. A level the person named is their say, also
+        // where it is under the one that failed.
+        const effort = goesOut(applied, laneModel(answers).id)
+        const failedAt = named ? undefined : failedWork(verdict)?.effort
+        const from = failedAt && !atLeast(effort, failedAt) ? failedAt : undefined
+        const work = { lane: answers, effort, from, tier: verdict ? to?.tier : lastWork?.tier, isPinned: !stillRouting }
         await tellRoute($, verdict, said && said !== 'low' ? work : undefined)
       }
     } finally {
@@ -8084,6 +8096,7 @@ ${text}` : text
         if (failed.length) keepRecent(forkLanes, e.agentId, { lane: isOther && lane ? lane : null, app: e.model })
         return
       }
+      if (lane) laneDownUntil.delete(lane)
       if (lane && failed.length) await laneFailed($, failed, lane).catch(() => undefined)
       else if (lane && isOther) await tellRouted($, lane, e.model).catch(() => undefined)
       await laneTally($, e.model, request.model, answer.usage, e.index === 0).catch(() => undefined)

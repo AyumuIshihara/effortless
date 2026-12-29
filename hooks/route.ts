@@ -6,7 +6,7 @@ import type { Effort, Lane, RouteWhy } from '../types'
 
 export const EFFORTS: readonly Effort[] = ['low', 'medium', 'high', 'xhigh', 'max']
 export const atLeast = (effort: Effort, floor: Effort) => EFFORTS.indexOf(effort) >= EFFORTS.indexOf(floor)
-export const higher = (a: Effort, b: Effort) => (atLeast(a, b) ? a : b)
+const higher = (a: Effort, b: Effort) => (atLeast(a, b) ? a : b)
 const above = (effort: Effort) => EFFORTS[EFFORTS.indexOf(effort) + 1] ?? effort
 
 /** The models a prompt can be sent to. Haiku and Fable never are. */

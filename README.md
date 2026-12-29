@@ -283,16 +283,20 @@ prices of that day), so it was taken out in 1.73.1.
 - **With Auto off** the app's model answers, from the next request on. Setting the effort yourself switches Auto off too.
 - **The last work** is the last message put above Low in this chat, by Haiku or by a level you named, while this mode was on,
   also in a chat held to the model you picked. It is what Auto takes as failed when you say so, and what a handoff goes on
-  with. Once the chat is opened again or the mod is reloaded, Auto does not know it any more and takes the message as any
-  other. It does the same with a small correction, one Haiku puts at Low, and with every message in a chat held to your model.
+  with. What was put at Low since is passed over, small work too: say that this failed, and where Haiku puts your message
+  above Low, the work before it counts as what failed. Auto does not know the last work once the chat is opened again, the
+  mod is reloaded, or you have sent a message with Auto off, with the effort alone picked or with another model than the two
+  in the app. A message that says something failed is then taken as any other. So is a small correction, one Haiku puts at
+  Low, and every message in a chat held to your model.
 - **A handoff** goes on with that work: at its effort, on the model a new chat would get for it, by the settings at that
   moment. Where Auto knows of none, the new chat starts on the app's model and effort.
 - **Mythos** (Use Mythos too, off by default) answers only when you name it, or when work Opus did at max failed in a chat
-  of up to 200k tokens. If Settings keep Mythos under the max effort (**Fable/Mythos max**, or **Max** where the two are the
-  same), it answers only when you name it. In the published benchmarks Opus at max came out ahead of Mythos at xhigh, for
-  less. At the same level Mythos cost 2 to 4 times what Opus did, and was ahead of it in one of the seven at best. For the
-  message after it, Auto picks as if the chat had stayed on the model before; a background task that reports before that
-  message is still answered by Mythos. It needs an account that has Mythos 5.2.
+  of up to 200k tokens and your message names no level below max. If Settings keep Mythos under the max effort
+  (**Fable/Mythos max**, or **Max** where the two are the same), it answers only when you name it. In the published
+  benchmarks Opus at max came out ahead of Mythos at xhigh, for less. At the same level Mythos cost 2 to 4 times what Opus
+  did, and was ahead of it in one of the seven at best. For the message after it, Auto picks as if the chat had stayed on
+  the model before; a background task that reports before that message is still answered by Mythos. It needs an account that
+  has Mythos 5.2.
 - **A model that gives no answer**, because your plan does not have it or its limit is reached, is left out for an hour
   unless a message names it, and a notice says so. Opus answers in place of Mythos, and the app's model where that gives no
   answer either.
