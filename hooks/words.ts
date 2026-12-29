@@ -153,12 +153,15 @@ function fitted(kept: Words, max: number): Words {
   return { ...kept, words, isCut }
 }
 
+/** A command as the app writes one it runs: its name ("/my-skill") and what stood after it. Nothing for any other text. */
+export function typedCommand(text: string): { name: string; args: string } | undefined {
+  const name = /^\s*<command-(?:message|name)>/.test(text) ? /<command-name>([^<\n]+)<\/command-name>/.exec(text)?.[1]?.trim() : undefined
+  return name === undefined ? undefined : { name, args: /<command-args>([\s\S]*)<\/command-args>/.exec(text)?.[1]?.trim() ?? '' }
+}
 /** A row of a command as it was typed: "/my-skill the request" ('' with no request). Any other text as it is. */
 export function typedRow(text: string): string {
-  const name = /^\s*<command-(?:message|name)>/.test(text) ? /<command-name>([^<\n]+)<\/command-name>/.exec(text)?.[1] : undefined
-  if (name === undefined) return text
-  const args = /<command-args>([\s\S]*)<\/command-args>/.exec(text)?.[1]?.trim()
-  return args ? `${name.trim()} ${args}` : ''
+  const typed = typedCommand(text)
+  return !typed ? text : typed.args ? `${typed.name} ${typed.args}` : ''
 }
 
 /** What is kept, with a change made to it (its `from` is storedWith's): the same object where it changes nothing. */

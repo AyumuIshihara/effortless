@@ -5,7 +5,7 @@ import type { Effort, HandoffAfter, HandoffChoice, Lane, ModelKey, Pick, Route, 
 import { accentOf, CELL, type Chart, CLOCK_H, CLOCK_W, clockSvg, failsAt, gearSvg, type IconName, type Ink, ink, inkOf, levelColor, NAME_W, PLAN, PLAN_W, planHeight, type PlanRow, planSvg, roomFor, scaleSvg, setInk, stepsSvg, swatchSvg, type ThemeName, THEMES, type ToneName, toneOf, warnsAt } from './look'
 import * as ui from './parts'
 import { type Ask, atLeast, type Done, dollars, EFFORTS, LANES, MYTHOS_AFTER, OPUS_FROM, routeTo, WHYS, writesOf } from './route'
-import { answersOf, besideHandoff, carriedIn, type Change, foundElsewhere, HANDOFF_FIRST, HANDOFF_LAST, isAppText, maskedAs, mayHoldKey, newWordId, type Row, storedWith, takenBack, typedRow, whenOf, WITH_FILES, withoutBlock, withoutLabels, withoutView, type Word, type Words, WORDS_UNREAD, wordsBlock, wordsFrom, wordsOf } from './words'
+import { answersOf, besideHandoff, carriedIn, type Change, foundElsewhere, HANDOFF_FIRST, HANDOFF_LAST, isAppText, maskedAs, mayHoldKey, newWordId, type Row, storedWith, takenBack, typedCommand, typedRow, whenOf, WITH_FILES, withoutBlock, withoutLabels, withoutView, type Word, type Words, WORDS_UNREAD, wordsBlock, wordsFrom, wordsOf } from './words'
 
 // The ladders the two sliders walk, cheapest first.
 export const MODELS: { key: ModelKey; label: string; long: string; id: string }[] = [
@@ -266,16 +266,22 @@ export function judgeSystem(words: string, routes: boolean): string {
  * the last work failed. `use`: the model they ask for by name. */
 export type Verdict = { effort: Effort; why: string; sure?: number; unsure?: boolean; tier?: 'sonnet' | 'opus'; redo?: true; use?: Lane }
 
+/** The object a reply holds, or nothing. Asked about a subagent's task, Haiku ends one reply in twenty with `","}` where `"}`
+ * belongs (21 of 400, 2026-12-29): read without the stray two characters. */
+function objectIn(reply: string): unknown {
+  const text = reply.match(/\{[\s\S]*\}/)?.[0]
+  for (const tried of text ? [text, text.replace(/","\}$/, '"}')] : []) {
+    try {
+      return JSON.parse(tried)
+    } catch {
+      // The other way, or not at all.
+    }
+  }
+}
+
 /** Reads `{ effort, sure, why }` out of a reply, or nothing when it doesn't hold one. */
 export function parseVerdict(text: string): Verdict | undefined {
-  const match = text.match(/\{[\s\S]*\}/)
-  if (!match) return undefined
-  let raw: unknown
-  try {
-    raw = JSON.parse(match[0])
-  } catch {
-    return undefined
-  }
+  const raw = objectIn(text)
   if (typeof raw !== 'object' || raw === null) return undefined
   const { effort, why, sure, tier, redo, use } = raw as Record<string, unknown>
   if (!EFFORTS.includes(effort as Effort)) return undefined
@@ -484,7 +490,8 @@ export function withMidTurn(text: string, effort: Effort): string {
 
 ${text}`
 }
-// The lower level of a message typed mid-turn, and the lower model of one, applied when that turn ends (see prompt.submit).
+// What waits for the running turn to end (see prompt.submit): the lower level of a message typed in it, and its model where
+// that is lower or a skill's.
 let heldPick: Pick | null = null
 let heldRoute: Route | null = null
 
@@ -659,7 +666,7 @@ export type JudgeConfig = {
   handoffButton: 'advised' | 'always'
   /** off, or the share of the compaction window from which an idle chat is handed off by itself: a quick handoff written, the chat cleared and carried on. */
   autoHandoff: AutoHandoff
-  /** on: every subagent the chat sends off gets an effort picked by the judge before it starts. */
+  /** on: while Auto is, the judge picks an effort for each task a subagent is given, a workflow's too. */
   helpers: 'on' | 'off'
   /** What Auto picks for each message: the effort alone, on the model the app is set to, or the model as well. */
   autoPicks: 'effort' | 'model'
@@ -740,12 +747,12 @@ export function readConfig(options: unknown): JudgeConfig {
   }
 }
 
-/** The text the judge reads: the current pair, the last turns and the next message. */
-function judgeQuestion(prompt: string, current: Pick | null, context: string): string {
+/** The text the judge reads: the current pair, the last turns and the next message, of which it reads `most` characters. */
+function judgeQuestion(prompt: string, current: Omit<Pick, 'why' | 'by'> | null, context: string, most = 2000): string {
   return [
     current ? `Current: ${current.model} / ${current.effort}` : 'Current: none',
     context ? `Recent conversation:\n${context}` : '',
-    `Next message:\n${clipped(prompt, 2000)}`,
+    `Next message:\n${clipped(prompt, most)}`,
   ]
     .filter(Boolean)
     .join('\n\n')
@@ -775,8 +782,8 @@ async function judge($: EngineInterface, prompt: string, current: Pick | null, w
   return askHaiku($, prompt, current, context, words)
 }
 
-/** Whether Jev is asked: where it was picked, but in no chat whose model Auto picks too. Haiku alone says what that needs, and
- * what is judged beside it there (a subagent's task, a chat held to a model) goes to no other company either. */
+/** Whether Jev is asked about a message: where it was picked, but in no chat whose model Auto picks too. Haiku alone says what
+ * that needs, and a message in such a chat goes to no other company, held to a model or not. A subagent's task never does. */
 const usesJev = () => config.judge === 'jev' && config.autoPicks !== 'model'
 const JEV_WAITS = 'モデルも自動で選ぶ間は、Haiku だけで判定します。'
 /** Jev is asked no longer: a failure of it is no news now, and one from before does not count when it is picked again. */
@@ -921,14 +928,18 @@ const HAIKU_TIMEOUT_MS = 6000
  * as the person wrote it, where Auto picks the model too: Haiku is asked for that as well, and takes a name from there only. */
 async function askHaiku($: EngineInterface, prompt: string, current: Pick | null, context: string, words?: string): Promise<Judged> {
   const used = lastContext && lastContext.window ? `Context used: ${Math.round(lastContext.percent)}% of the window` : ''
-  const asked = [judgeQuestion(prompt, current, context), used].filter(Boolean).join('\n\n')
+  return haikuSays($, [judgeQuestion(prompt, current, context), used].filter(Boolean).join('\n\n'), words)
+}
+
+/** Haiku's verdict on a question as judgeQuestion writes it. */
+async function haikuSays($: EngineInterface, asked: string, words?: string): Promise<Judged> {
   // More is asked where the model is picked too, and Haiku's thought counts against the reply's length.
-  const ask = (model: string) => $.model.complete({ model, system: judgeSystem(words ?? prompt, words !== undefined), prompt: asked, maxTokens: words !== undefined ? 500 : 160, effort: 'low', timeoutMs: HAIKU_TIMEOUT_MS })
+  const ask = (model: string) => $.model.complete({ model, system: judgeSystem(words ?? '', words !== undefined), prompt: asked, maxTokens: words !== undefined ? 500 : 160, effort: 'low', timeoutMs: HAIKU_TIMEOUT_MS })
   // Haiku 5.5 by name: Claude Code builds that predate it map the plain alias to Haiku 4.5, at ten times the price.
-  // Where 5.5 does not answer, the alias stands in, unless the time ran out ('aborted'): the prompt is held meanwhile, and
-  // a slow Haiku would be as slow by its other name.
+  // Where 5.5 does not answer, the alias stands in, unless the time ran out ('aborted') or it is over a limit or overloaded:
+  // the prompt is held meanwhile, and Haiku would be as slow, or as busy, by its other name.
   let r = await ask(COMPACT_MODEL)
-  if (!r.isAnswered && r.reason !== 'aborted') r = await ask('haiku')
+  if (!r.isAnswered && r.reason !== 'aborted' && !(r.reason === 'api-error' && (r.status === 429 || r.status === 529))) r = await ask('haiku')
   const verdict = r.isAnswered ? parseVerdict(r.text) : undefined
   // One read out of the chat before, or out of what a skill does, is not asked for in this message.
   if (verdict?.use && !namedIn(words ?? '').includes(verdict.use)) delete verdict.use
@@ -1174,8 +1185,6 @@ async function modelIs($: EngineInterface, id: string) {
   const key = keyOf(id)
   if (!key || key === (await read($, model))) return
   await update($, model, () => key)
-  // The engine's effort can differ per model, so a change across a switch is not the person's doing.
-  engineEffort = undefined
   // Another model may compact at another size: its window is read afresh, now rather than at the next tick.
   compactWindow = undefined
   void checkSwamp($).catch(() => undefined)
@@ -1307,8 +1316,7 @@ async function forkLane($: EngineInterface, id: string, modelId: string): Promis
   const known = forkLanes.get(id)
   if (known) return known
   // Begun while Auto picked the effort alone, or not in the app's list then: on the app's to its end, as its first request.
-  const listed = config.autoPicks === 'model' ? await within($, AGENTS_READ_MS, $.agent.list()).catch(() => undefined) : undefined
-  const agent = listed?.got.find(a => a.id === id)
+  const agent = config.autoPicks === 'model' ? await listedAgent($, id) : undefined
   const lane = agent?.type === 'fork' && !agent.parentId ? ((await routeNow($, modelId))?.lane ?? null) : null
   const fork = { lane, app: await $.session.model() }
   keepRecent(forkLanes, id, fork)
@@ -1442,18 +1450,44 @@ async function proof($: EngineInterface, line: string) {
   await $.fs.write(path, proofLines.slice(-200).join('\n') + '\n').catch(() => undefined)
 }
 
-// The effort the engine itself last asked for on the main loop (the app's setting; this mod only
-// rewrites the request, never the setting). It changing means the person set it (the app's Effort
+// What the app is set to, by the last main-chat request that showed it: its model and the effort for it (this mod only
+// rewrites the request, never the setting). Another effort for the same model means the person set it (the app's Effort
 // control, their own /effort): that wins and Auto goes off.
-let engineEffort: string | undefined
-// The app's model in that request: it keeps an effort for each.
-let engineModel: string | undefined
+let engine: { model: string; effort: string } | undefined
 // The pick is from before the last chat ended, a /clear or a reload, with the app on effort `app` then (null: not known). Where the
 // next request comes at another, the person has changed it in the app since: that wins over the pick.
 let pickCarried: { app: string | null } | undefined
 /** So of a pick that goes on in the same window. With no effort of the app's known there, as once another model is picked,
- * there is nothing new to compare with: what was carried before stays, which is nothing once a request has gone out. */
+ * there is nothing new to compare with: what was carried before stays, which is nothing once a request has told of the app's. */
 const carriedOver = (held: Pick | null, app: string | null) => (held?.by !== 'manual' ? undefined : app === null ? pickCarried : { app })
+// The effort that skills and commands used in the main turn that runs give its requests. `levels`: those they set, any of which
+// may be the one where several were used since the last request. `may`: one of them may set another than is known here, which
+// shows by a request at neither the app's level nor one of `levels`. `isSeen`: a request has come at the level. `isPast`: the
+// level is in force already, or a newer choice stands over it. Nothing where none was used that sets one.
+let turnSkill: { levels: Effort[]; may?: true; isSeen?: boolean; isPast?: boolean } | undefined
+// What each skill sets, by its name: a level, 'may' where nothing tells, undefined for none. Told as its text is read: right
+// before the turn it begins, or inside the Skill tool's call.
+const skillEfforts = new Map<string, Effort | 'may' | undefined>()
+const skillSets = (name: string) => (skillEfforts.has(name) ? skillEfforts.get(name) : 'may')
+/** The level a skill gives the requests after it, where that is known. `args`: what stands after its name; where nothing tells what
+ * it sets, a level named first there is the one ("/code-review high"). */
+function skillLevel(name: string, args: string): Effort | undefined {
+  const sets = skillSets(name)
+  return sets === 'may' ? EFFORTS.find(effort => effort === args.trim().split(/\s+/)[0]) : sets
+}
+/** A skill or command is used in the main turn. One that sets no effort leaves what an earlier one set. */
+function skillUsed(name: string, args: string) {
+  const sets = skillSets(name)
+  if (!sets) return
+  const level = skillLevel(name, args)
+  const before = turnSkill?.levels ?? []
+  turnSkill = {
+    ...turnSkill,
+    levels: before,
+    ...(sets === 'may' && { may: true as const }),
+    ...(level && { levels: turnSkill?.isSeen ? [level] : [...before, level], isSeen: false, isPast: false }),
+  }
+}
 /** What goes on past the end of a chat in this window. Claude Code starts the next chat's state over (seen on 2.1.358), and
  * Auto switched off, an effort picked by hand or in the app and Save mode are the person's, not that chat's. */
 let pastChat: { isAuto: boolean; pick: Pick | null; saveUntil: number | null; isUltra: boolean | null; appEffort: string | null } | undefined
@@ -1558,14 +1592,15 @@ async function tally(
   })
 }
 
-/** Counts one prompt Auto judged: under its effort, and what the judge took. */
+/** Counts one prompt Auto judged: under its effort, and what the judge took. The time only where it answered: the statistics give
+ * the average of those. */
 async function countPrompt($: EngineInterface, effort: Effort | undefined, by: Pick['by'] | undefined, ms: number, judgeTokens: number) {
   await update($, saved, old => {
     const t = asSpent(old)
     const judged = {
       jev: t.judge.jev + (by === 'jev' ? 1 : 0),
       haiku: t.judge.haiku + (by === 'haiku' ? 1 : 0),
-      ms: t.judge.ms + ms,
+      ms: t.judge.ms + (by === 'jev' || by === 'haiku' ? ms : 0),
       tokens: t.judge.tokens + judgeTokens,
     }
     if (!effort) return { ...t, judge: judged }
@@ -1783,7 +1818,7 @@ export function judgedWhy(verdict: { effort: Effort; why: string }, leaned: Effo
   return leaned !== verdict.effort || atModel !== leaned ? '設定により調整' : verdict.why
 }
 
-/** The highest Max any model has: what a helper is judged within before its model is known. */
+/** The highest Max any model has: what the chat's pick is kept within, whatever model its requests go to. */
 export function loosestCeiling(cfg: { ceiling: Effort; fableCeiling: Effort | 'same' } = config): Effort {
   return cfg.fableCeiling !== 'same' && EFFORTS.indexOf(cfg.fableCeiling) > EFFORTS.indexOf(cfg.ceiling) ? cfg.fableCeiling : cfg.ceiling
 }
@@ -4941,6 +4976,7 @@ let pickPassed = false
 async function choose($: EngineInterface, next: Pick | null, moved?: { fromLane: Lane; toLane: Lane }): Promise<{ isKept: Promise<boolean> }> {
   pickCarried = undefined
   pickPassed = false
+  if (turnSkill) turnSkill.isPast = true
   const before = await update($, pick, asIs)
   const isKept = keep($, 'pick', next)
   await update($, pick, () => next)
@@ -5010,7 +5046,7 @@ const ROUTE_SAID: Partial<Record<RouteWhy, (name: string) => string>> = {
 
 /** The reason shown for what the chat runs at: who picked the level and why, then why it runs on its model. */
 function reasonOf(current: Pick, routed: Route | null): string {
-  const level = `${PICKED_BY[current.by]}: ${current.why}`
+  const level = current.by === 'named' ? current.why : `${PICKED_BY[current.by]}: ${current.why}`
   const said = routed && ROUTE_SAID[routed.why]
   return said ? `${level}。${said(laneModel(routed.lane).label)}` : level
 }
@@ -5030,7 +5066,7 @@ export function heldToModel(current: Pick | null, switchedNow: { from: Effort; t
 }
 
 /** Who picked the effort, before the reason. */
-const PICKED_BY: Record<Pick['by'], string> = { manual: '手動', named: '手動', jev: 'Jev の判定', haiku: 'Haiku の判定', kept: '自動' }
+const PICKED_BY: Record<Exclude<Pick['by'], 'named'>, string> = { manual: '手動', jev: 'Jev の判定', haiku: 'Haiku の判定', kept: '自動' }
 
 /**
  * The pick that stays when a message got no level of its own. A level you picked stays as it is, and so does one you named
@@ -5416,7 +5452,8 @@ function nameCell(v: Snap, effort: Effort | undefined): { words: string[]; below
     : isReasonShown ? v.current.why
     : v.switchedNow ? `${levelText(v.switchedNow.fromLane, v.switchedNow.from)} から`
     : v.isSaving ? '節約モード'
-    : !isAutoPick(v.current) ? '手で選択' : v.isRouting ? '自動で選択' : 'エフォートは自動'
+    : v.current.by === 'named' ? v.current.why
+    : v.current.by === 'manual' ? '手で選択' : v.isRouting ? '自動で選択' : 'エフォートは自動'
   const lines = [
     adviceNow ? `引き継ぎがおすすめです: ${adviceNow}` : '',
     !v.auto ? (isByHand ? 'エフォートは手動で選びます。' : 'エフォートはアプリの設定のままです。')
@@ -5428,7 +5465,7 @@ function nameCell(v: Snap, effort: Effort | undefined): { words: string[]; below
       ? `今は ${laneModel(v.routed.lane).long} が答えています。アプリで選んだ ${MODELS.find(m => m.key === v.appModel)!.long} は、自動をオフにしたときと、サブエージェントに使います。`
       : '',
     isHeldDown(v) ? '節約モード中です。指定がなければ Medium 以下に抑えます。' : '',
-    v.isUltra ? 'Ultracode がオンです。ワークフローのサブエージェントは、指定がなければ、アプリで選んだモデルとエフォートで動きます。' : '',
+    v.isUltra ? `Ultracode がオンです。ワークフローのサブエージェントは、指定がなければ、アプリで選んだモデル${v.auto && !v.pausedNow && v.appModel !== 'haiku' && config.helpers === 'on' ? 'で動きます。エフォートは自動で選びます。' : 'とエフォートで動きます。'}` : '',
   ].filter(Boolean)
   return { words: words.length ? words : [v.auto ? '自動' : AS_APP], below, lines }
 }
@@ -6806,7 +6843,7 @@ export function plannedReach(cfg: { floor: Effort; ceiling: Effort; fableCeiling
 }
 
 const MYTHOS_COSTS = 'Mythos の費用は Opus の 2〜4 倍で、プランによっては別に請求されます。'
-const HELPERS_SAYS = 'サブエージェントごとに、エフォートを選びます（原則 Medium 以上）。モデルは替えません。'
+const HELPERS_SAYS = '自動がオンの間、サブエージェントごとに、Haiku が依頼を読んでエフォートを選びます（原則 Medium 以上）。ワークフローのサブエージェントも対象です。エフォートを指定されたものは、指定のまま動きます。モデルは替えません。'
 const HAIKU_JUDGES = 'モデルも自動で選ぶときは、Jev を選んでいても Haiku が判定します。'
 
 /** The settings panel. Every control writes to a draft alone; Save applies it, the cross drops it. */
@@ -7132,11 +7169,46 @@ function planOf(els: ui.Els, rows: readonly (PlanRow & { name: string; says: str
   )
 }
 
-// Effort for helpers: the effort the judge picked for each subagent, by its id. A subagent's first request can come
-// before its spawn resolves with the id (seen 2026-10-10), so a pick waits under the spawn's description and type
-// until a request from an unknown subagent claims it through $.agent.list().
-const helperPicks = new Map<string, Effort>()
-let helperWaiting: { description: string; type: string; parentId?: string; effort: Effort }[] = []
+// Effort for helpers: a run of a subagent (what one turn.start begins) is judged once, at its first request, by the task it was
+// given, and goes out at that level to its end.
+/** `task`: what it was given, '' where no words of anybody's came. `last`: what the judge last gave this subagent, in this run or an
+ * earlier one. `isGiven`: so far its requests came at a level it was given (isGivenLevel). `level`: what this run goes out at, once
+ * that is told: the judge's level, 'sent' as the app sends it, or null as it would without the setting. `isCounted`: in the stats
+ * already. */
+type HelperRun = { task: string; last?: Effort; isGiven?: boolean; level?: Effort | 'sent' | null; isCounted?: true }
+const runOfHelper = new Map<string, HelperRun>()
+// The workflow run each of its agents belongs to ($.agent.list() has none of them), null for an agent of a type somebody
+// defined: that may set an effort, and nothing here can tell.
+const flowAgents = new Map<string, string | null>()
+// By run, the efforts its script may give its agents itself; null where that cannot be told.
+const flowEfforts = new Map<string, Promise<Set<Effort> | null>>()
+/** How long a workflow's start is held up to read its script. */
+const SCRIPT_READ_MS = 1000
+
+/** `effort` as code writes it, and the level's name it is given there, if one is: a quote in arguments passed as a string stands after
+ * a backslash or more. The word within a sentence is none, but where a comma or a colon follows it: that is taken for code, and leaves
+ * the script's agents alone. Not seen: code with a comment between the word and what it is given. */
+const EFFORT_SET = /\beffort(?:\\*["'`]?\s*[:=]\s*\\*["'`](low|medium|high|xhigh|max)\\*["'`]|(?=\\*["'`]|\s*[,}:=]))/g
+/** The efforts a workflow's script may give its agents, as it or its arguments name them. Null where that cannot be told: one is set by
+ * anything but a level's name, or the script runs another workflow inside, whose own is not known. */
+export function effortsGiven(script: string, args: unknown): Set<Effort> | null {
+  const given = [...`${script}\n${JSON.stringify(args) ?? ''}`.matchAll(EFFORT_SET)].map(([, level]) => level as Effort | undefined)
+  return /\bworkflow\s*\(/.test(script) || given.includes(undefined) ? null : new Set(given as Effort[])
+}
+
+/** The most of a subagent's task the judge reads. */
+const HELPER_TASK_MAX = 6000
+/** A subagent's run begins, with the task or the message it was given: nothing of the run before it is left, but the level that one
+ * was judged at, or that it was given one. */
+function helperBegins(id: string, text: string) {
+  // Claude Code's own words ahead of a task a workflow's script wrote are left out.
+  const task = text.replace(/^\[Workflow harness[\s\S]*?The computed task text follows:\n/, '').trim()
+  // Its definition may have been given another effort since.
+  listedAgents.delete(id)
+  const { last, isGiven } = runOfHelper.get(id) ?? {}
+  // Set going by a background task of its own, it was told nothing new to do.
+  keepRecent(runOfHelper, id, { task: task.startsWith('<task-notification>') ? '' : clipped(task, HELPER_TASK_MAX), last, isGiven })
+}
 
 /** What the judge reads for a subagent: its task, said to be one, so it judges the subagent's work. */
 export function helperQuestion(prompt: string, type: string): string {
@@ -7152,58 +7224,111 @@ export function helperFloor(floor: Effort, ceiling: Effort): Effort {
   return EFFORTS[i]
 }
 
-/** The judge's effort for a subagent's task, within the person's slider, Min and Max and save mode; null without a verdict. */
-async function helperEffort($: EngineInterface, prompt: string, type: string): Promise<{ effort: Effort; why: string } | null> {
-  const { verdict } = await judge($, helperQuestion(prompt, type), null)
-  if (!verdict || verdict.unsure) return null
-  const saving = (await update($, saveUntil, asIs)) !== null
-  const leaned = tipped(verdict.effort, verdict.sure, config.bias)
-  // The helper's model is not known yet: judged within the loosest Max, then held to its own model's at its spawn and requests.
-  const loose = loosestCeiling()
-  const effort = capped(bounded(leaned, helperFloor(config.floor, loose), loose), saving)
-  return { effort, why: effort !== leaned && EFFORTS.indexOf(leaned) < EFFORTS.indexOf(effort) ? `${verdict.why}（サブエージェントは medium 以上）` : verdict.why }
+/** A request as the app sent it. */
+type AppRequest = { model: string; effort?: unknown }
+/** Whether a request to this model may go out at another effort than the app sent: Haiku's is left alone, and so is one on a model
+ * where a change may rewrite the cache (cacheSafe). */
+const takesLevel = ({ effort }: AppRequest, modelId: string) => typeof effort === 'string' && keyOf(modelId) !== 'haiku' && cacheSafe(modelId)
+
+/** What this request of the subagent `id` goes out at, as HelperRun's `level` says it. `runsOn`: the model it goes to. `agent`: as
+ * listed, nothing for a workflow's. */
+async function helperLevel($: EngineInterface, id: string, run: HelperRun | undefined, request: AppRequest, runsOn: string, agent: ListedAgent | undefined): Promise<Effort | 'sent' | null> {
+  // Begun before this load, or told already: a run does not change its level on the way.
+  if (!run || run.level !== undefined) return run?.level ?? null
+  // Not told by this request; the next may go to another model.
+  if (!takesLevel(request, runsOn)) return null
+  // Whether it was given a level cannot be told. The run keeps to the one this request goes out at: by Claude Code's types
+  // (TurnStepInput) another, on a later request that brings no more than a tool's results, may not be sent.
+  if (!agent && !flowAgents.has(id)) return (run.level = 'sent')
+  return (run.level = await judgedLevel($, id, run, request, runsOn, agent).catch(() => null))
 }
 
-/** The effort picked for this subagent, claiming a waiting pick the first time its id is seen. */
-async function helperEffortOf($: EngineInterface, id: string): Promise<Effort | undefined> {
-  const known = helperPicks.get(id)
-  if (known || helperWaiting.length === 0) return known
-  const info = (await $.agent.list().catch(() => [])).find(a => a.id === id)
-  if (!info) return undefined
-  const alike = helperWaiting.filter(w => w.description === info.description && w.type === info.type && w.parentId === info.parentId)
-  if (alike.length === 0) return undefined
-  // Several of one name started side by side, judged differently: which is which shows only once their spawns come back.
-  // Until then the highest goes out, so none runs lower than it was judged.
-  if (alike.some(w => w.effort !== alike[0].effort)) return EFFORTS[Math.max(...alike.map(w => EFFORTS.indexOf(w.effort)))]
-  helperWaiting = helperWaiting.filter(w => w !== alike[0])
-  keepRecent(helperPicks, id, alike[0].effort)
-  return alike[0].effort
+/** Whether a subagent's request may come at a level it was given: by its definition, by the script that started it or by a skill.
+ * That is asked for on purpose, as a review's is, and not Auto's to change. */
+async function isGivenLevel(id: string, { model, effort }: AppRequest, agent: ListedAgent | undefined): Promise<boolean> {
+  // One that another subagent started has that one's level where it was given none.
+  if (!agent?.parentId) {
+    // On the chat's model, but not at the level the app is set to there.
+    if (engine?.model === bareId(model) && effort !== engine.effort) return true
+    // At the one a skill set for the turn that started it.
+    if (turnSkill?.levels.some(level => level === effort)) return true
+  }
+  if (agent) return false
+  const given = await flowEfforts.get(flowAgents.get(id) ?? '')
+  // A level the script sets may come lowered to the model's highest.
+  return !given || [...given].some(level => atLeast(level, effort as Effort))
 }
-/** Sets an entry of a map kept per subagent, letting the oldest go: a long session starts many. */
+
+/** The level for a run of a subagent: the judge's for its task, within the person's slider, Min and Max and save mode, all as they
+ * are when it is asked. One judged before does not go below that level again. */
+async function judgedLevel($: EngineInterface, id: string, run: HelperRun, request: AppRequest, runsOn: string, agent: ListedAgent | undefined): Promise<Effort | 'sent' | null> {
+  const { task, last } = run
+  if (agent?.effort !== undefined) return 'sent'
+  // Another chat may have switched it since.
+  await syncSettings($)
+  const cfg = config
+  if (cfg.helpers !== 'on' || !(await read($, isAuto))) return null
+  if (!last) {
+    // Told nothing new, one that was given its level goes on with it.
+    run.isGiven = (run.isGiven && !task) || (await isGivenLevel(id, request, agent))
+    if (run.isGiven) return 'sent'
+    if (!task) return null
+  }
+  // Within the loosest Max: each request is held to its own model's as it goes (helperCapped).
+  const ceiling = loosestCeiling(cfg)
+  const saving = (await read($, saveUntil)) !== null
+  const inRange = (effort: Effort) => capped(bounded(effort, helperFloor(cfg.floor, ceiling), ceiling), saving)
+  const least = inRange(last ?? 'low')
+  // Nothing new to judge, or it would go out at the same whatever the judge said.
+  if (!task || helperCapped(least, runsOn, cfg) === helperCapped(inRange('max'), runsOn, cfg)) return least
+  // A fork goes on from the chat as it stands; any other knows no more than its task.
+  const isFork = agent?.type === 'fork' && agent.parentId === undefined
+  const [context, chosen] = isFork
+    ? await Promise.all([recentContext($).catch(() => ''), read($, pick)])
+    : ['', null]
+  const current = { model: keyOf(runsOn)!, effort: chosen ? goesOut(chosen, runsOn, cfg) : ('medium' as const) }
+  const askedAt = Date.now()
+  const { verdict, tokens } = await haikuSays($, judgeQuestion(helperQuestion(task, agent?.type ?? 'workflow'), current, context, HELPER_TASK_MAX + 200)).catch((): Judged => ({ tokens: 0 }))
+  await countPrompt($, undefined, verdict?.by, Date.now() - askedAt, tokens).catch(() => undefined)
+  if (!verdict) return last ? least : null
+  const judged = inRange(tipped(verdict.effort, verdict.sure, cfg.bias))
+  run.last = atLeast(judged, least) ? judged : least
+  void proof($, `helper ${id} (${runsOn}): judged ${verdict.effort} -> ${run.last} (${verdict.why})`)
+  return run.last
+}
+/** Sets an entry of a map kept per subagent, letting the oldest go: a long session starts many, and one workflow up to 1,000. */
 function keepRecent<T>(map: Map<string, T>, id: string, value: T) {
   map.delete(id)
   map.set(id, value)
-  if (map.size > 200) map.delete(map.keys().next().value as string)
+  if (map.size > 2000) map.delete(map.keys().next().value as string)
 }
 
-// The effort each subagent was given of its own, as $.agent.list() reports it (null: it takes the session's); kept once known.
-const ownEffort = new Map<string, string | null>()
-/** The effort set for this subagent (the Agent call's or its definition's), null when it takes the session's, or
- *  undefined while it is not listed yet or the list cannot be read (asked again on its next request). */
-async function ownEffortOf($: EngineInterface, id: string): Promise<string | null | undefined> {
-  const known = ownEffort.get(id)
-  if (known !== undefined) return known
-  const info = (await $.agent.list().catch(() => [])).find(a => a.id === id)
+/** `effort`: set for it by the Agent call or its definition; nothing where it takes the session's. */
+type ListedAgent = { type: string; parentId?: string; effort?: string }
+// As its run began (see helperBegins). Null: the list did not come in time, and that run does not wait for it again.
+const listedAgents = new Map<string, ListedAgent | null>()
+/** A subagent as $.agent.list() gives it, or nothing while it is not listed or the list cannot be read, or not in time: its request
+ * waits for it. */
+async function listedAgent($: EngineInterface, id: string): Promise<ListedAgent | undefined> {
+  const known = listedAgents.get(id)
+  if (known !== undefined) return known ?? undefined
+  const run = runOfHelper.get(id)
+  const listed = await within($, AGENTS_READ_MS, $.agent.list()).catch(() => ({ got: [] }))
+  // Not for a run begun meanwhile.
+  if (!listed && runOfHelper.get(id) === run) keepRecent(listedAgents, id, null)
+  const info = listed?.got.find(a => a.id === id)
   if (!info) return undefined
-  const own = info.effort === undefined ? null : String(info.effort)
-  keepRecent(ownEffort, id, own)
-  return own
+  const { type, parentId, effort } = info
+  const agent = { type, parentId, ...(effort !== undefined && { effort: String(effort) }) }
+  keepRecent(listedAgents, id, agent)
+  return agent
 }
-/** Counts one request of a helper the judge steered, for /effortless stats. */
-async function helperTally($: EngineInterface, usage: Parameters<typeof weighted>[0]) {
+/** Counts one request of a helper the judge steered, for /effortless stats. `begun`: the level of a run that began with it. */
+async function helperTally($: EngineInterface, usage: Parameters<typeof weighted>[0], begun?: Effort) {
   await update($, saved, old => {
     const t = asSpent(old)
-    return { ...t, helpers: { ...t.helpers, requests: t.helpers.requests + 1, cost: t.helpers.cost + weighted(usage) } }
+    const { runs, requests, cost } = t.helpers
+    return { ...t, helpers: { runs: begun ? { ...runs, [begun]: (runs[begun] ?? 0) + 1 } : runs, requests: requests + 1, cost: cost + weighted(usage) } }
   })
 }
 
@@ -7637,6 +7762,8 @@ export const register: Register = (on, options) => {
       heldPick = null
       heldRoute = null
       lastRequest = null
+      engine = undefined
+      turnSkill = undefined
       // The next chat's own answers tell of its work, and its own compactions hold it.
       backgroundWork = undefined
       compactsLive.clear()
@@ -7680,6 +7807,29 @@ export const register: Register = (on, options) => {
       }
     }
     return answered
+  })
+
+  on('skill.prompt', ($, e, next) => {
+    const { effort, model, context } = e.frontmatter
+    // The app's own have no file to tell by; another model may come with another effort.
+    const isUntold = e.source === 'built-in' || e.frontmatterProblem !== undefined || effort !== undefined || model !== undefined
+    // One that runs as a subagent (a fork) sets it there.
+    skillEfforts.set(e.skill, context === 'fork' ? undefined : (EFFORTS.find(level => level === effort) ?? (isUntold ? 'may' : undefined)))
+    return next(e)
+  })
+  // Used by Claude in the middle of a turn, or by a subagent in its run.
+  on('tool.call', { tool: 'Skill' }, async ($, e, next) => {
+    const run = e.agentId === undefined ? undefined : runOfHelper.get(e.agentId)
+    const used = await next(e)
+    const result = used.deny === undefined && !used.isError ? used.result : undefined
+    // One that ran as a subagent, or was only read, changes nothing here.
+    if (!result?.success || result.status === 'forked' || result.readOnly) return used
+    // Claude may call it by a shorter name than its own.
+    const name = result.commandName ?? e.skill
+    if (e.agentId === undefined) skillUsed(name, e.args ?? '')
+    // Its level is the app's to send for the rest of that run.
+    else if (run && skillLevel(name, e.args ?? '')) run.level = 'sent'
+    return used
   })
 
   on('classic.Stop', ($, e, next) => {
@@ -7747,6 +7897,10 @@ export const register: Register = (on, options) => {
   // one begun is taken for it; a second calls it off, and so does one begun while the written handoff waits.
   on('turn.start', async ($, e, next) => {
     if (e.agentId === undefined) {
+      // One that no words begin (a continuation, by Claude Code's types) goes on from the turn before, and may at its skill's level.
+      if (e.text) turnSkill = undefined
+      const typed = typedCommand(userText(e.text ?? ''))
+      if (typed) skillUsed(typed.name.replace(/^\//, ''), typed.args)
       openTurns.add(e.turnId)
       // Busy from its start (not only from its first request): the bands and Compact wait for it.
       await setTurnBusy($, true)
@@ -7767,7 +7921,7 @@ export const register: Register = (on, options) => {
       }
       // Written and waiting: the chat went on past it, so it no longer covers all of the work.
       else if (handoffPhase === 'ready' && !handoffOutlived) void callOffHandoff($, `取り消しました: 作成の後に会話が進みました。${notCleared()}`).catch(() => undefined)
-    }
+    } else helperBegins(e.agentId, e.text ?? '')
     try {
       return await next(e)
     } catch (error) {
@@ -7781,6 +7935,7 @@ export const register: Register = (on, options) => {
   on('turn.complete', async ($, e, next) => {
     // Nothing sent from elsewhere since the handoff's prompt (only its own turn's start moved the chat on).
     const isAlone = handoffTurnIsOwn && chatMoves === handoffSentMoves + 1
+    const begunByEnd = turnsBegun
     // Taken at once, before anything here waits: only the handoff's own turn's answer is the handoff.
     if (!e.agentId) {
       openTurns.delete(e.turnId)
@@ -7850,9 +8005,17 @@ export const register: Register = (on, options) => {
       if ((held || heldTo) && stillAuto) {
         const app = heldTo ? await $.session.model().catch(() => '') : ''
         const from = heldTo && ((await routeNow($, app))?.lane ?? laneOf(app))
-        if (heldTo) await goTo($, heldTo)
+        // Older than the level of a skill whose turn has begun meanwhile: that one stands. At work already, that turn keeps its
+        // model too, and what waited is dropped.
+        const isPassed = () => turnsBegun !== begunByEnd && turnSkill?.isSeen === true
+        if (heldTo && !isPassed()) await goTo($, heldTo)
         const now = held ?? (await update($, pick, asIs))
-        if (now) await choose($, staysAt(now, saving, true), heldTo && from && from !== heldTo.lane ? { fromLane: from, toLane: heldTo.lane } : undefined)
+        if (now && !isPassed()) {
+          const wasPast = turnSkill?.isPast
+          const chosen = choose($, staysAt(now, saving, true), heldTo && from && from !== heldTo.lane ? { fromLane: from, toLane: heldTo.lane } : undefined)
+          if (turnSkill) turnSkill.isPast = wasPast
+          await chosen
+        }
       }
     }
     // A landed handoff card stays under the first reply after it, and goes with the next.
@@ -8185,12 +8348,19 @@ ${text}` : text
      * `to`: the model that goes with it. A lower one waits just so, whether or not the level does (there may be none in force
      * yet); a message that brings none leaves the one that waits. */
     const putInForce = async (applied: Pick, to?: Route) => {
-      // Newer than what a handoff brought, should no request have taken that up yet.
-      workCarried = undefined
+      // Newer than what a handoff brought, should no request have taken that up yet. Not where a skill may set the level: its turn
+      // leaves that to the next (see turn.step).
+      if (!skill || !skillSets(skill.name)) workCarried = undefined
       const running = await update($, pick, asIs)
       const from = lane && ((await routeNow($, modelId))?.lane ?? laneOf(modelId))
       const here = from ? laneModel(from).id : modelId
       const waits = e.turnId !== undefined && (turnsEnded === endsBefore || openTurnsLive() > 0)
+      // A command typed mid-turn gets a turn of its own once this one ends. The level its skill sets comes with that one's first
+      // request (see turn.step); held here, it would go to whichever message's turn begins next. Its model waits, a higher one too.
+      if (waits && slash && applied.by === 'named') {
+        if (to) heldRoute = to
+        return
+      }
       const isDown = waits && to !== undefined && from !== undefined && LANES.indexOf(to.lane) < LANES.indexOf(from)
       const isLower = waits && midTurn && running !== null && EFFORTS.indexOf(goesOut(applied, to ? laneModel(to.lane).id : here)) < EFFORTS.indexOf(goesOut(running, here))
       heldPick = isLower ? applied : null
@@ -8207,11 +8377,13 @@ ${text}` : text
       return next(e)
     }
     // "max effort: ...", "effort: low": the person said the level, so it runs, past Min, Max and save mode, and no judge is asked.
-    // Where Auto picks the model too, the judge is asked for that alone.
-    const named = !slash ? namedEffort(text) : undefined
+    // Where Auto picks the model too, the judge is asked for that alone. So it is with a skill known to set one.
+    const sets = skill && skillEfforts.get(skill.name)
+    const named = !slash ? namedEffort(text) : sets === 'may' ? undefined : sets
+    const namedBy = slash ? 'スキルで指定' : 'メッセージで指定'
     if (named && !isRouting) {
       const inUse = await sessionModel($)
-      const applied: Pick = { model: inUse, effort: named, why: 'メッセージで指定', by: 'named' }
+      const applied: Pick = { model: inUse, effort: named, why: namedBy, by: 'named' }
       await putInForce(applied)
       if (heldTo && named !== 'low') lastWork = { lane: heldTo.lane, effort: goesOut(applied, modelId), isPinned: true }
       await countPrompt($, inUse !== 'haiku' ? named : undefined, 'named', 0, 0)
@@ -8258,7 +8430,7 @@ ${text}` : text
       let isNew = true
       if (stillAuto && named) {
         if (isRouted) to = await routeFor($, modelId, verdict, named, saving, named)
-        applied = { model: inUse, effort: named, why: 'メッセージで指定', by: 'named' }
+        applied = { model: inUse, effort: named, why: namedBy, by: 'named' }
       } else if (stillAuto && verdict) {
         // Within Min and the loosest Max: the pick keeps the judged level, and each request (and the band) holds it to the
         // Max of the model it runs on, so a request handed to a model with a higher Max still gets it. The slider tips
@@ -8325,6 +8497,8 @@ ${text}` : text
   // A switch from anywhere (the app's picker, /model, a fallback) moves the pick at once.
   on('classic.PostModelSwitch', async ($, e, next) => {
     const result = await next(e)
+    // The app keeps an effort for each model: another one after the switch is not the person's doing.
+    if (engine?.model !== bareId(e.to_model)) engine = undefined
     await modelIs($, e.to_model)
     // The app keeps an effort for each model: this one's is told by the next request, and is no change the person made. (With
     // none known to compare with, as in a new window, the app's own still wins: see pickCarried.)
@@ -8346,17 +8520,18 @@ ${text}` : text
   })
 
   on('turn.step', async function* ($, e, next) {
-    // The first since a handoff went in: its work goes on from here.
-    const carried = workCarried
-    workCarried = undefined
+    // The chat's first since a handoff went in: its work goes on from here. (Not in the turn of a command typed before that
+    // one's, where the command may set its own level.)
+    const carried = e.agentId === undefined && !turnSkill ? workCarried : undefined
+    if (carried) workCarried = undefined
     const goesOn = carried && (await workGoesOn($, carried).catch(() => undefined))
     // The model Auto picked for it, where that is not the one the app sends it to.
     let to = await routedLane($, e.model, e.agentId).catch(() => undefined)
+    // As it last went out.
+    let went = e
     const goes = (request: typeof e) => {
-      if (e.agentId === undefined) {
-        lastRequest = { index: e.index, appModel: e.model, appEffort: e.effort, model: request.model, effort: request.effort, at: Date.now() }
-        engineModel = e.model
-      }
+      went = request
+      if (e.agentId === undefined) lastRequest = { index: e.index, appModel: e.model, appEffort: e.effort, model: request.model, effort: request.effort, at: Date.now() }
       return next(request)
     }
     // Every main-conversation response, whatever its effort, keeps the cache warm for its lifetime from now.
@@ -8398,14 +8573,26 @@ ${text}` : text
     }
     if (e.agentId === undefined) await setTurnBusy($, true)
     if (e.agentId === undefined) await modelIs($, e.model)
-    if (e.agentId === undefined && typeof e.effort === 'string') {
-      const seen = e.effort
-      // The app keeps an effort per model id: from Opus 5.5 to 5.6 (one key, so modelIs sees no switch) it may differ too,
-      // and that is not the person's doing.
-      if (engineModel !== undefined && bareId(engineModel) !== bareId(e.model)) engineEffort = undefined
-      const isFirst = engineEffort === undefined
-      const isByPerson = !isFirst && seen !== engineEffort
-      engineEffort = seen
+    const seen = e.agentId === undefined && typeof e.effort === 'string' ? e.effort : undefined
+    // The app keeps an effort for each model id, so only one for the same model tells of a change.
+    const isKnown = engine?.model === bareId(e.model)
+    const isChanged = isKnown && seen !== engine?.effort
+    // The level a skill sets for its turn is not the person's doing. It is asked for on purpose: its requests go out at it,
+    // whatever Auto or the person picked for the chat, and what the app is set to shows again in the next turn.
+    const skill = seen === undefined ? undefined : turnSkill
+    const isSet = skill !== undefined && skill.levels.some(level => level === seen)
+    // Its first request may come lowered, to the model's highest level or to a maxEffortLevel: that may be the app's own too.
+    const isLowered = skill !== undefined && !skill.may && !skill.isSeen && skill.levels.some(level => atLeast(level, seen as Effort))
+    let bySkill: Pick | undefined
+    if (skill && (isSet || isLowered || (skill.may && isChanged))) {
+      turnSkill = { ...skill, levels: [seen as Effort], isSeen: true, isPast: (isSet || isLowered) && skill.isPast }
+      if (!turnSkill.isPast) bySkill = { model: await sessionModel($), effort: seen as Effort, why: 'スキルで指定', by: 'named' }
+    }
+    // Not known yet, the app's is not told by a turn whose level a skill may have set: one used in it, or before this load.
+    else if (seen !== undefined && (isKnown || (!skill && (e.index === 0 || openTurns.has(e.turnId))))) {
+      const isFirst = !isKnown
+      const isByPerson = isChanged
+      engine = { model: bareId(e.model), effort: seen }
       // The first effort seen is the app's setting; a change the mod did not make is the person's. Shown where Auto is not at
       // work; another chat of this window, opened again, may not have it yet.
       if ((await read($, appEffort)) !== seen) await update($, appEffort, () => seen)
@@ -8431,30 +8618,35 @@ ${text}` : text
         return yield* send()
       }
     }
+    // The app's or a skill's, either wins over the pick kept from the last chat (see takesApp).
+    else if (skill && pickCarried && !(await read($, isAuto))) return yield* send()
+    // A number where the app has a level by name is a skill's too: it goes out as it came.
+    else if (e.agentId === undefined && typeof e.effort === 'number' && isKnown && turnSkill?.may) return yield* send()
     const runsOn = to ? laneModel(to).id : e.model
-    // A helper the judge picked an effort for at its spawn runs every request at it. Haiku's effort is
-    // left as the app sent it.
-    // A subagent given its own effort (the Agent call's or its definition's) keeps it: a level asked for on purpose, such
-    // as a review's, is not Auto's to change.
-    // While that is not known, the request goes out as the app sent it, which is that effort if it has one.
-    const own = e.agentId === undefined ? null : await ownEffortOf($, e.agentId)
-    if (own !== null) {
-      if (e.index === 0) void proof($, `subagent ${e.agentId} (${e.model}): effort ${e.effort ?? 'none'}, ${own === undefined ? 'not listed' : 'its own'}`)
-      return yield* send()
-    }
-    // Not on a model where an effort change may rewrite the cache (cacheSafe): there a helper goes out at the app's effort.
-    if (e.agentId !== undefined && config.helpers === 'on' && typeof e.effort === 'string' && keyOf(e.model) !== 'haiku' && cacheSafe(e.model)) {
-      const chosen = await helperEffortOf($, e.agentId)
-      if (chosen) {
+    if (e.agentId !== undefined) {
+      const run = runOfHelper.get(e.agentId)
+      // One that goes as it is sent is not looked up again: a list that never comes would hold up every request of its run.
+      const agent = run?.level === 'sent' || flowAgents.has(e.agentId) ? undefined : await listedAgent($, e.agentId)
+      const chosen = await helperLevel($, e.agentId, run, e, runsOn, agent)
+      if (run && chosen && chosen !== 'sent' && takesLevel(e, e.model)) {
         const level = (modelId: string) => helperCapped(chosen, modelId)
         if (e.index === 0) void proof($, `helper ${e.agentId} request 0 (${e.model}): effort ${e.effort} -> ${level(runsOn)}`)
         const result = yield* send(level)
-        if (result.usage) await helperTally($, result.usage).catch(() => undefined)
+        if (result.usage) {
+          const begun = run.isCounted ? undefined : (went.effort as Effort)
+          run.isCounted = true
+          await helperTally($, result.usage, begun).catch(() => undefined)
+        }
         return result
+      }
+      // A workflow's, or one that is not listed: whether it has one of its own is not known.
+      if (chosen === 'sent' || !agent || agent.effort !== undefined) {
+        if (e.index === 0) void proof($, `subagent ${e.agentId} (${e.model}): effort ${e.effort ?? 'none'}, as sent`)
+        return yield* send()
       }
     }
     // By Claude Code's types a read here is of the moment this request came in: what was put in force since may not be in it.
-    const p = goesOn || (await read($, pick))
+    const p = bySkill ?? goesOn ?? (await read($, pick))
     // Haiku's effort is left as the app sent it: decided by the model this request names, never by a stored pick.
     if (!p || keyOf(e.model) === 'haiku' || !cacheSafe(e.model)) return yield* send()
     // Auto off: the app's own effort goes out. A pick the judge made while Auto was on is not the person's choice, and
@@ -8474,6 +8666,12 @@ ${text}` : text
       }
       if (e.index === 0) void proof($, `subagent ${e.agentId} (${e.model}${to ? ` -> ${runsOn}` : ''}): effort ${e.effort ?? 'none'} -> ${level(runsOn)}, the turn's`)
       return yield* send(level)
+    }
+    // In force from here on: the band shows it, and what is chosen while the turn goes on stands over it.
+    if (bySkill) {
+      await choose($, bySkill)
+      // What fails now, if it does, failed at that level. A skill that writes the handoff is not the work that goes on after it.
+      if (lastWork && bySkill.effort !== 'low' && e.turnId !== handoffTurnId) lastWork = { ...lastWork, lane: laneOf(runsOn) ?? lastWork.lane, effort: bySkill.effort, from: undefined }
     }
     // The pick was judged for the chat's model; a request on another model keeps to that model's Max (manual and named pass).
     const effort = goesOut(p, runsOn)
@@ -8552,51 +8750,32 @@ ${text}` : text
     )
   })
 
+  // A workflow's agents start right after this call answers: what its script sets itself is read by then, or waited for.
+  on('tool.call', { tool: 'Workflow' }, async ($, e, next) => {
+    const started = await next(e)
+    const run = started.deny === undefined && !started.isError ? started.result : undefined
+    if (!run?.runId) return started
+    // Of an earlier start of the same run, which may have been given others.
+    flowEfforts.delete(run.runId)
+    if (run.scriptPath && config.helpers === 'on') {
+      const told = $.fs.read(run.scriptPath).then(script => effortsGiven(script, e.args))
+      const given = within($, SCRIPT_READ_MS, told).then(read => read?.got ?? null, () => null)
+      keepRecent(flowEfforts, run.runId, given)
+      await given
+    }
+    return started
+  })
+
   on('agent.spawn', async ($, e, next) => {
-    // Effort for helpers: the judge reads the subagent's task before it starts (a fork shares the chat's context and
-    // keeps its effort). Without a verdict it runs at the chat's effort, as with the setting off.
-    // On a chat whose model is not cacheSafe (a Bedrock id, say), the judged level would not be sent: no judge is asked.
-    const chatModel = await $.session.model().catch(() => undefined)
-    const judgeable = !(typeof chatModel === 'string' && chatModel !== '' && !cacheSafe(chatModel))
-    // Another chat may have switched Helpers since.
-    await syncSettings($)
-    const helper = config.helpers === 'on' && !e.fork && !e.isTeammate && !e.workflow && judgeable
-      ? await helperEffort($, e.prompt, e.subagentType).catch(() => null)
-      : null
-    const waiting = helper ? { description: e.description, type: e.subagentType, parentId: e.parentAgentId, effort: helper.effort } : null
-    if (waiting) helperWaiting = [...helperWaiting, waiting].slice(-20)
-    let result: Awaited<ReturnType<typeof next>>
-    try {
-      result = await next(e)
-    } catch (error) {
-      if (waiting) helperWaiting = helperWaiting.filter(w => w !== waiting)
-      throw error
+    const started = await next(e)
+    if (e.workflow && 'agentId' in started && started.agentId) {
+      keepRecent(flowAgents, started.agentId, e.provider?.tier === 'core' ? e.workflow.runId : null)
+      // Begun with other words of Claude Code's than those ahead of the task (the person's request stands in some): the script's
+      // own, as this call has them.
+      const run = runOfHelper.get(started.agentId)
+      if (run?.task.startsWith('[Workflow harness')) run.task = clipped(e.prompt, HELPER_TASK_MAX)
     }
-    // One given an effort of its own keeps it (see turn.step): the judged level is not counted for it.
-    const own = 'agentId' in result && result.agentId ? await ownEffortOf($, result.agentId) : undefined
-    // On Haiku and on a model not cacheSafe, turn.step sends the app's effort: the judged one is not used.
-    const steered = !('model' in result) || typeof result.model !== 'string' || (keyOf(result.model) !== 'haiku' && cacheSafe(result.model))
-    if (waiting && typeof own === 'string') {
-      helperWaiting = helperWaiting.filter(w => w !== waiting)
-      void proof($, `helper ${e.subagentType} "${e.description}": its own effort ${own}`)
-    } else if (waiting && !steered) {
-      helperWaiting = helperWaiting.filter(w => w !== waiting)
-      void proof($, `helper ${e.subagentType} "${e.description}": not steered on ${'model' in result ? result.model : '?'}`)
-    } else if (waiting) {
-      helperWaiting = helperWaiting.filter(w => w !== waiting)
-      // helperPicks keeps the judged level, whichever way the first request came; each request is held to its model's Max
-      // as it goes out. Counted here at the Max of the model the helper starts on.
-      if ('agentId' in result && result.agentId) keepRecent(helperPicks, result.agentId, waiting.effort)
-      const shown = 'model' in result && typeof result.model === 'string' ? helperCapped(waiting.effort, result.model) : waiting.effort
-      if ('agentId' in result && result.agentId) {
-        await update($, saved, old => {
-          const t = asSpent(old)
-          return { ...t, helpers: { ...t.helpers, runs: { ...t.helpers.runs, [shown]: (t.helpers.runs[shown] ?? 0) + 1 } } }
-        }).catch(() => undefined)
-        void proof($, `helper ${e.subagentType} "${e.description}": ${shown} (${helper?.why})`)
-      }
-    }
-    return result
+    return started
   })
 
   // The terminal's line under each reply ("Baked 3s"), with what it ran at and the cache. The desktop draws no such line;

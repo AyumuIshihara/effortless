@@ -67,8 +67,8 @@
     "id": "b6",
     "difficulty": "medium",
     "file": "hooks/register.tsx",
-    "find": "const shown = minutesLeft - 1",
-    "replace": "const shown = minutesLeft",
+    "find": "const left = (minutesLeft - 0.5) * 60",
+    "replace": "const left = (minutesLeft + 0.5) * 60",
     "report": "The cache countdown in the footer changes colour a minute late. It should turn yellow when it shows 20m and red when it shows 5m, but it is still grey at 20m and still yellow at 5m. Each colour only appears one minute later.",
     "fails": [
       "cache countdown > cacheTtlOf and cacheLabel"

@@ -36,14 +36,14 @@ for (const f of fs.readdirSync(path.join(B, 'r')).filter(f => f.startsWith('hb-'
   }
   let log = ''
   try { log = fs.readFileSync(path.join(B, 'r', tag + '.proof.log'), 'utf8') } catch {}
-  const helpers = [...log.matchAll(/helper \S+ "[^"]*": (\w+)/g)].map(m => m[1])
+  const helpers = [...log.matchAll(/helper \S+ \([^)]*\): judged \w+ -> (\w+)/g)].map(m => m[1])
   const sub = Object.entries(j.modelUsage || {}).map(([m, u]) => `${m.replace('claude-', '')} $${(u.costUSD || 0).toFixed(3)}`).join(', ')
   rows.push({ tag, model, eff, task, cond, rep, ok, why, helpers, cost: j.total_cost_usd, turns: j.num_turns, ms: j.duration_ms, sub })
 }
 fs.writeFileSync(path.join(B, 'helpers-scored.json'), JSON.stringify(rows, null, 1))
 const sum = (a, k) => a.reduce((t, r) => t + (r[k] || 0), 0)
 const good = rows.filter(r => !r.error)
-const label = { off: 'Helpers off (app effort)', on: 'Helpers on (judge picks)' }
+const label = { off: 'Helpers off (chat effort)', on: 'Helpers on (judge picks)' }
 for (const key of [...new Set(good.map(r => r.model + ' at ' + r.eff))]) {
   const mine = good.filter(r => r.model + ' at ' + r.eff === key)
   console.log('\n### ' + key)

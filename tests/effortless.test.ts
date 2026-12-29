@@ -1,7 +1,7 @@
 import { describe, expect, mock, test as baseTest } from 'claude-code/testing'
 import type { On } from 'claude-code'
 import type { Engine } from 'claude-code/testing'
-import { awaitsPerson, besideWords, startOfMessage, takeHandoff, HANDOFF_END, HANDOFF_SKILL_NOTE, saidNone, pastedKey, savedOnly, staysAt, contextShare, helperFloor, namedEffort, hotVisible, syncPlan, sameFolder, ownEntry, chatEntryOf, asUpdatedEntries, updatedFor, withUpdated, mayCopyIntoRunning, skipsReload, scopeArgs, folderOf, tipped, bounded, ceilingFor, modelCapped, helperCapped, loosestCeiling, heldToModel, judgedWhy, handoffEvidence, parseHandoffAnswer, withJevKey, parseVerdict, capped, resetLabel, HANDOFF_PROMPT, HANDOFF_FULL_PROMPT, handoffMessage, handoffStart, ownCommand, withAttachments, withMidTurn, helperQuestion, clipped, endsOnQuestion, keepsEffort, benchGrade, benchReport, judgeFailure, failureMessage, failureKind, jevModelOf, jevTested, contextFrom, userText, readConfig, asSpent, cacheColor, cacheLabel, cacheSafe, cacheTtlOf, mostlyCached, isFollowUp, parseJevAnswer, parseJevKey, savedText, forkOutcome, setupNext, setupBack, setupCounter, dashboardLines, weighted, isNewer, latestRelease, updateSnoozed, updateFailure, claudeCandidates, noClaudeHint, compactTranscript, marketplaceFromRoot, drawLine, drawLogged, updateLine, logDirOf, logFileOf, namedLines, renderLogName, timingLogName, newTimingBuffer, plannedReach, pushTiming, register } from '../hooks/register'
+import { awaitsPerson, besideWords, startOfMessage, takeHandoff, HANDOFF_END, HANDOFF_SKILL_NOTE, saidNone, pastedKey, savedOnly, staysAt, contextShare, namedEffort, hotVisible, syncPlan, sameFolder, ownEntry, chatEntryOf, asUpdatedEntries, updatedFor, withUpdated, mayCopyIntoRunning, skipsReload, scopeArgs, folderOf, tipped, bounded, ceilingFor, modelCapped, helperCapped, loosestCeiling, heldToModel, judgedWhy, handoffEvidence, parseHandoffAnswer, withJevKey, parseVerdict, capped, resetLabel, HANDOFF_PROMPT, HANDOFF_FULL_PROMPT, handoffMessage, handoffStart, ownCommand, withAttachments, withMidTurn, helperQuestion, clipped, endsOnQuestion, keepsEffort, benchGrade, benchReport, judgeFailure, failureMessage, failureKind, jevModelOf, jevTested, contextFrom, userText, readConfig, asSpent, cacheColor, cacheLabel, cacheSafe, cacheTtlOf, mostlyCached, isFollowUp, parseJevAnswer, parseJevKey, savedText, forkOutcome, setupNext, setupBack, setupCounter, dashboardLines, weighted, isNewer, latestRelease, updateSnoozed, updateFailure, claudeCandidates, noClaudeHint, compactTranscript, marketplaceFromRoot, drawLine, drawLogged, updateLine, logDirOf, logFileOf, namedLines, renderLogName, timingLogName, newTimingBuffer, plannedReach, pushTiming, register } from '../hooks/register'
 import { answersOf, besideHandoff, carriedIn, changed, foundElsewhere, HANDOFF_FIRST, HANDOFF_LAST, isAppText, maskedAs, mayHoldKey, newWordId, NO_WORDS, storedWith, takenBack, typedRow, whenOf, WITH_FILES, withoutBlock, type Word, type Words, WORDS_MAX, WORDS_UNREAD, wordsBlock, wordsFrom, wordsOf } from '../hooks/words'
 
 // Most tests below were written for the footer's buttons: they run in the minimal look unless they name another.
@@ -394,6 +394,644 @@ describe('manual effort', () => {
 
     await drain(2, 'low')
     expect(sent[2].effort).toBe('low')
+  })
+})
+
+describe('a skill that sets an effort for its turn', () => {
+  type Level = 'low' | 'medium' | 'high' | 'xhigh' | 'max'
+  const SONNET = 'claude-sonnet-5-6'
+  /** Claude's own use of a skill: `as`, the full name the tool finds it under, where that is another; `answer`, what the tool
+   * says where that is not that it is loaded. */
+  type Use = { skill: string; args?: string; as?: string; answer?: { deny?: string; isError?: boolean; result?: unknown } }
+  /** A request at the level the app sends it at (on another model with one, or at a number), such a use, or what the person does
+   * meanwhile, given the running turn's id. */
+  type Step = Level | { model?: string; effort: Level | number } | Use | ((turnId: string) => Promise<unknown>)
+  /** What each skill's file declares; `problem`: why the app left that out. One not here is the app's own: it has no file. Of
+   * one that is null the mod has not heard yet. */
+  const FILES: Record<string, Record<string, unknown> | null> = {
+    'session-handoff': { description: 'hands off', effort: 'high' },
+    checks: { description: 'runs the checks', effort: 'high' },
+    'skp:deep': { description: 'digs in', effort: 'high' },
+    plain: { description: 'sets no effort' },
+    bare: {},
+    'skp:bare': {},
+    apart: { description: 'runs as a subagent', effort: 'high', context: 'fork' },
+  }
+  /** Those that may set one, and do not say which. */
+  const MAYBE: typeof FILES = {
+    empty: { effort: null },
+    worded: { effort: 'auto' },
+    numbered: { effort: 40 },
+    moved: { model: 'opus' },
+    unread: { problem: 'the frontmatter is not valid YAML' },
+    unheard: null,
+  }
+  /** What a background task that has ended begins a turn with. */
+  const NOTICE = '<task-notification>\n<status>completed</status>\n</task-notification>'
+  /** A chat where the judge says Low. `turn` runs one turn of it in the order Claude Code does (seen on 2.1.358): the message,
+   * and as that goes in the text of the skill it types and the turn's start, then the turn's steps. It answers the levels its
+   * requests went out at. `types`: a message sent while the turn runs. `waited` runs the turn of one typed while another ran,
+   * which went in then, or one no message began. */
+  const chat = ($: Engine, on: On, env: Record<string, string> = {}) => {
+    const w = {
+      files: { ...FILES, ...MAYBE },
+      /** What went to the judge. */
+      asked: [] as string[],
+      /** The app names the command ahead of its message. */
+      isNameFirst: false,
+      /** The person stops the turn that runs: it ends with no answer. */
+      isStopped: false,
+      /** What happens beneath as a turn ends. */
+      ends: undefined as (() => Promise<unknown>) | undefined,
+    }
+    mock.store(on)
+    mock.env(on, env)
+    asTheApp(on)
+    on('ui.status', () => ({ value: undefined }))
+    on('session.messages', () => ({ value: [] }))
+    on('session.model', () => ({ value: 'claude-opus-5-5' }))
+    // As the app lists them: a person's and a plugin's skills with its own commands.
+    on('command.list', () => {
+      const own = Object.entries(w.files).map(([name, file]) => {
+        const [plugin, isPlugins] = name.split(':')
+        return { name, description: file?.description ?? '', ...(isPlugins ? { source: 'plugin', plugin } : { source: 'user' }) }
+      })
+      return { value: [...['model', 'effort', 'code-review'].map(name => ({ name, source: 'builtin' })), ...own] } as never
+    })
+    let enters: (() => Promise<unknown>) | undefined
+    on('prompt.submit', async (_$, e) => {
+      const begins = enters
+      enters = undefined
+      await begins?.()
+      return { text: e.text }
+    })
+    const clock = mock.clock(on)
+    on('model.complete', (_$, e) => {
+      w.asked.push(e.prompt)
+      return { value: { isAnswered: true as const, text: '{"model":"opus","effort":"low","why":"small"}', usage: USAGE } }
+    })
+    on('http.fetch', (_$, e) => {
+      w.asked.push(String(e.init?.body))
+      return { value: { status: 200, ok: true, headers: {}, text: jevReply('low') } }
+    })
+    on('turn.start', (_$, e) => ({ turnId: e.turnId }))
+    on('turn.complete', async (_$, e) => {
+      await w.ends?.()
+      return { text: e.answer }
+    })
+    on('skill.prompt', (_$, e) => ({ text: e.text }))
+    on('classic.PostModelSwitch', () => ({}) as never)
+    const reads = async (skill: string) => {
+      const file = w.files[skill]
+      if (file === null) return
+      const { problem, ...frontmatter } = file ?? {}
+      const [pluginName, isPlugins] = skill.split(':')
+      const from = !file ? { source: 'built-in' } : isPlugins ? { source: 'plugin', pluginName } : { source: 'userSettings' }
+      await $.skill.prompt({ skill, text: 'do it', frontmatter, ...from, ...(problem !== undefined && { frontmatterProblem: problem }) } as never)
+    }
+    let using: Use | undefined
+    on('tool.call', async () => {
+      const { skill, as = skill, answer } = using!
+      // One that is refused, or is not there, is not read.
+      if (!answer?.deny && !answer?.isError) await reads(as)
+      return (answer ?? { result: { success: true, commandName: as } }) as never
+    })
+    const sent = recordSteps(on)
+    const toasts = toastsOf(on)
+    let turns = 0
+    const typed = (text: string) => {
+      const [, name, args] = text.match(/^\/(\S+)(?:\s([\s\S]*))?$/) ?? []
+      if (name === undefined) return { text }
+      const [first, second] = [`<command-message>${name}</command-message>`, `<command-name>/${name}</command-name>`]
+      const tags = w.isNameFirst ? [second, first] : [first, second]
+      return { name, text: [...tags, ...(args === undefined ? [] : [`<command-args>${args}</command-args>`])].join('\n') }
+    }
+    const sends = async (turnId: string, index: number, request: Level | { model?: string; effort: Level | number }) => {
+      const { model = 'claude-opus-5-5', effort } = typeof request === 'string' ? { effort: request } : request
+      for await (const _ of $.turn.step({ turnId, index, model, effort, messageCount: 1 })) {
+        // drain
+      }
+    }
+    /** These steps of a turn, its next request the one of this number. */
+    const steps = async (turnId: string, index: number, all: Step[]) => {
+      const before = sent.length
+      for (const step of all) {
+        if (typeof step === 'function') await step(turnId)
+        else if (typeof step === 'object' && 'skill' in step) {
+          using = step
+          await $.tool.call({ tool: 'Skill', skill: step.skill, ...(step.args !== undefined && { args: step.args }) } as never)
+        } else await sends(turnId, index++, step)
+      }
+      await $.turn.complete({ turnId, ...(w.isStopped ? { reason: 'aborted', answer: '' } : { reason: 'answer', answer: 'ok' }) } as never)
+      return sent.slice(before).map(s => s.effort)
+    }
+    const begins = async (turnId: string, text: string) => {
+      const { name, text: said } = typed(text)
+      if (name !== undefined) await reads(name)
+      await $.turn.start({ turnId, text: said } as never)
+    }
+    const turn = async (text: string, ...all: Step[]) => {
+      const turnId = `turn-${++turns}`
+      enters = () => begins(turnId, text)
+      await $.prompt.submit({ text, wait: false, origin: { kind: 'composer' } })
+      return steps(turnId, 0, all)
+    }
+    const types = (text: string) => (turnId: string) => $.prompt.submit({ text, wait: false, origin: { kind: 'composer' }, turnId } as never)
+    const waited = async (text: string, ...all: Step[]) => {
+      const turnId = `turn-${++turns}`
+      await begins(turnId, text)
+      return steps(turnId, 0, all)
+    }
+    /** The rest of a turn that began before the mod was loaded: only its later requests are heard. */
+    const rest = (...all: Step[]) => steps('turn-before', 3, all)
+    const switches = (from: string, to: string) =>
+      $.classic.PostModelSwitch({ from_model: from, to_model: to, requested_model: null, source: 'picker', context_tokens: 0 } as never)
+    const stats = async () => {
+      await clock.settle()
+      return String((await $.command.run({ command: 'effortless', args: 'stats' } as never)).text)
+    }
+    return Object.assign(w, { begins, sends, steps, turn, types, waited, rest, switches, stats, isOff: () => toasts.join(' ').includes('自動をオフにしました') })
+  }
+
+  for (const [name, command, app] of [
+    ['its file says it', '/session-handoff', 'xhigh'],
+    ['its file says the level the app is at', '/session-handoff', 'high'],
+    ['one of the app’s own', '/code-review high', 'xhigh'],
+    ['one of the app’s own, typed with the level the app is at', '/code-review high', 'high'],
+  ] as const) {
+    test(`typed (${name}): its turn runs at that, Auto stays on, and picks for the next message`, async ($, on) => {
+      const { turn, isOff } = chat($, on)
+      expect(await turn('rename this variable to userId', app)).toEqual(['low'])
+      expect(await turn(command, 'high', 'high')).toEqual(['high', 'high'])
+      expect(await turn('rename that one variable too', app)).toEqual(['low'])
+      expect(isOff()).toBe(false)
+    })
+  }
+
+  for (const step of [{ skill: 'checks' }, { skill: 'code-review', args: 'high src' }]) {
+    test(`used by Claude in the middle of a turn (${step.skill}): from there on the turn runs at that`, async ($, on) => {
+      const { turn, isOff } = chat($, on)
+      expect(await turn('rename this variable to userId', 'xhigh', step, 'high', { skill: 'plain' }, 'high')).toEqual(['low', 'high', 'high'])
+      expect(await turn('rename that one variable too', 'xhigh')).toEqual(['low'])
+      expect(isOff()).toBe(false)
+    })
+  }
+
+  test('two that set one, used in one turn: it runs at each one’s in its time, and neither is the person’s pick', async ($, on) => {
+    const { turn, files, isOff } = chat($, on)
+    files.sweep = { effort: 'medium' }
+    await turn('rename this variable to userId', 'xhigh')
+    expect(await turn('/session-handoff', 'high', { skill: 'sweep' }, 'medium', 'medium')).toEqual(['high', 'medium', 'medium'])
+    expect(await turn('rename that one variable too', 'xhigh')).toEqual(['low'])
+    expect(isOff()).toBe(false)
+  })
+
+  for (const [whose, level] of [['the first', 'high'], ['the last', 'medium']] as const)
+    test(`two that set one, used before the next request: it runs at the one that comes at (${whose}’s), and neither is the person’s pick`, async ($, on) => {
+      const { turn, files, isOff } = chat($, on)
+      files.sweep = { effort: 'medium' }
+      expect(await turn('rename this variable to userId', 'xhigh', { skill: 'checks' }, { skill: 'sweep' }, level, level)).toEqual(['low', level, level])
+      expect(await turn('rename that one variable too', 'xhigh')).toEqual(['low'])
+      expect(isOff()).toBe(false)
+    })
+
+  test('two that set one, used in one turn, the last held under the level it sets: it runs at that, and the person picked none', async ($, on) => {
+    const { turn, files, isOff } = chat($, on)
+    files.deepest = { effort: 'max' }
+    await turn('rename this variable to userId', 'medium')
+    expect(await turn('/checks', 'high', { skill: 'deepest' }, 'xhigh', 'xhigh')).toEqual(['high', 'xhigh', 'xhigh'])
+    expect(await turn('rename that one variable too', 'medium')).toEqual(['low'])
+    expect(isOff()).toBe(false)
+  })
+
+  test('held to the app’s own level, under the one it sets (a maxEffortLevel): it runs at that and not at Auto’s', async ($, on) => {
+    const { turn, isOff } = chat($, on)
+    await turn('rename this variable to userId', 'medium')
+    expect(await turn('/session-handoff', 'medium', 'medium')).toEqual(['medium', 'medium'])
+    expect(await turn('rename that one variable too', 'medium', { skill: 'checks' }, 'medium', 'medium')).toEqual(['low', 'medium', 'medium'])
+    expect(await turn('and the last one', 'medium')).toEqual(['low'])
+    expect(isOff()).toBe(false)
+  })
+
+  for (const [what, text, level] of [
+    ['picked for a message', 'and check the callers', 'low'],
+    ['named in one', 'medium effort: and check the callers', 'medium'],
+  ] as const)
+    test(`held under the level it sets, after another came into force (${what}): that one stands, and the person picked none in the app`, async ($, on) => {
+      const { turn, types, files, isOff } = chat($, on)
+      files.deepest = { effort: 'max' }
+      await turn('rename this variable to userId', 'high')
+      expect(await turn('rename that one variable too', 'high', { skill: 'deepest' }, types(text), 'xhigh', 'xhigh')).toEqual(['low', level, level])
+      expect(await turn('and the last one', 'high')).toEqual(['low'])
+      expect(isOff()).toBe(false)
+    })
+
+  test('two that set one, a message judged between them, all before the next request: it runs at the one that comes, no pick of the person’s', async ($, on) => {
+    const { turn, types, files, isOff } = chat($, on)
+    files.deepest = { effort: 'max' }
+    const between = types('and check the callers')
+    expect(await turn('rename this variable to userId', 'xhigh', { skill: 'deepest' }, between, { skill: 'checks' }, 'max')).toEqual(['low', 'max'])
+    expect(await turn('rename that one variable too', 'xhigh')).toEqual(['low'])
+    expect(isOff()).toBe(false)
+  })
+
+  test('one that sets a number: its turn goes out at that, and Auto picks for the next message', async ($, on) => {
+    const { turn, isOff } = chat($, on)
+    await turn('rename this variable to userId', 'xhigh')
+    expect(await turn('/numbered', { effort: 40 }, { effort: 40 })).toEqual([40, 40])
+    expect(await turn('rename that one variable too', 'xhigh')).toEqual(['low'])
+    expect(isOff()).toBe(false)
+  })
+
+  test('typed while a turn runs, and known to set one: its own turn has that level, not the one that runs nor one that comes before its own', async ($, on) => {
+    const { turn, types, waited, asked, isOff } = chat($, on)
+    expect(await turn('/checks', 'high')).toEqual(['high'])
+    const asks = asked.length
+    expect(await turn('rename this variable to userId', 'xhigh', types('/checks'), 'xhigh')).toEqual(['low', 'low'])
+    expect(await waited(NOTICE, 'xhigh')).toEqual(['low'])
+    expect(await waited('/checks', 'high', 'high')).toEqual(['high', 'high'])
+    // The message of the turn that ran is the only one judged.
+    expect(asked).toHaveLength(asks + 1)
+    expect(await turn('rename that one variable too', 'xhigh')).toEqual(['low'])
+    expect(isOff()).toBe(false)
+  })
+
+  test('typed while a turn runs, after a message whose lower level waits for its end: each has its own', async ($, on) => {
+    const { turn, types, waited, files, isOff } = chat($, on)
+    files.deepest = { effort: 'max' }
+    expect(await turn('/deepest', 'max')).toEqual(['max'])
+    const LISTS = 'then list the callers'
+    expect(await turn('high effort: rework the relay', 'xhigh', types(LISTS), types('/deepest'), 'xhigh')).toEqual(['high', 'high'])
+    expect(await waited(LISTS, 'xhigh')).toEqual(['low'])
+    expect(await waited('/deepest', 'max', 'max')).toEqual(['max', 'max'])
+    expect(await turn('and the last one', 'xhigh')).toEqual(['low'])
+    expect(isOff()).toBe(false)
+  })
+
+  test('typed while a turn runs, its own begun before that one’s end is put through, with a lower level waiting for that: it has the level it sets', async ($, on) => {
+    const w = chat($, on)
+    w.files.deepest = { effort: 'max' }
+    expect(await w.turn('/deepest', 'max')).toEqual(['max'])
+    w.ends = async () => {
+      w.ends = undefined
+      await w.begins('turn-next', '/deepest')
+    }
+    expect(await w.turn('high effort: rework the relay', 'xhigh', w.types('then list the callers'), w.types('/deepest'))).toEqual(['high'])
+    expect(await w.steps('turn-next', 0, ['max', 'max'])).toEqual(['max', 'max'])
+    expect(await w.turn('and the last one', 'xhigh')).toEqual(['low'])
+    expect(w.isOff()).toBe(false)
+  })
+
+  test('typed while a turn runs, its own at work before that one’s end is put through, with a lower level waiting for that: it keeps the level it sets', async ($, on) => {
+    const w = chat($, on)
+    w.files.deepest = { effort: 'max' }
+    expect(await w.turn('/deepest', 'max')).toEqual(['max'])
+    w.ends = async () => {
+      w.ends = undefined
+      await w.begins('turn-next', '/deepest')
+      await w.sends('turn-next', 0, 'max')
+    }
+    expect(await w.turn('high effort: rework the relay', 'xhigh', w.types('then list the callers'), w.types('/deepest'))).toEqual(['high', 'max'])
+    expect(await w.steps('turn-next', 1, ['max', 'max'])).toEqual(['max', 'max'])
+    expect(await w.turn('and the last one', 'xhigh')).toEqual(['low'])
+    expect(w.isOff()).toBe(false)
+  })
+
+  test('a lower level that waits for the end of a turn is for the next, also where that one is at work by then or a skill set the level of the first', async ($, on) => {
+    const w = chat($, on)
+    const LISTS = 'then list the callers'
+    w.ends = async () => {
+      w.ends = undefined
+      await w.begins('turn-next', LISTS)
+      await w.sends('turn-next', 0, 'xhigh')
+    }
+    expect(await w.turn('high effort: rework the relay', 'xhigh', w.types(LISTS))).toEqual(['high', 'high'])
+    expect(await w.steps('turn-next', 1, ['xhigh'])).toEqual(['low'])
+    expect(await w.turn('high effort: rework it again', 'xhigh', w.types(LISTS), { skill: 'checks' }, 'high')).toEqual(['high', 'high'])
+    expect(await w.waited(LISTS, 'xhigh')).toEqual(['low'])
+    expect(w.isOff()).toBe(false)
+  })
+
+  test('a turn that no words begin goes on from the one before: its skill’s level there is no pick of the person’s, and any other is', async ($, on) => {
+    const { turn, waited, isOff } = chat($, on)
+    expect(await turn('rename this variable to userId', 'xhigh')).toEqual(['low'])
+    expect(await turn('/checks', 'high')).toEqual(['high'])
+    // Sent on at the skill's, or at the app's own again.
+    expect([await waited('', 'high', 'high'), await waited('', 'xhigh')]).toEqual([['high', 'high'], ['high']])
+    expect(await turn('rename that one variable too', 'xhigh')).toEqual(['low'])
+    expect(isOff()).toBe(false)
+    await turn('/checks', 'high')
+    expect(await waited('', 'medium')).toEqual(['medium'])
+    expect(isOff()).toBe(true)
+  })
+
+  test('typed while a turn runs that the person then stops: no turn but its own runs at the level it sets', async ($, on) => {
+    const w = chat($, on)
+    w.files.deepest = { effort: 'max' }
+    expect(await w.turn('/deepest', 'max')).toEqual(['max'])
+    w.isStopped = true
+    expect(await w.turn('rename this variable to userId', 'xhigh', w.types('/deepest'))).toEqual(['low'])
+    w.isStopped = false
+    expect(await w.turn('続けて', 'xhigh')).toEqual(['low'])
+    expect(await w.waited(NOTICE, 'xhigh')).toEqual(['low'])
+    expect(w.isOff()).toBe(false)
+  })
+
+  test('used by Claude under a short name: it is the one the tool’s answer names', async ($, on) => {
+    const { turn, isOff } = chat($, on)
+    // The level it sets is the one the app is at: only the skill tells it from a request for Auto to pick for.
+    expect(await turn('rename this variable to userId', 'high', { skill: 'deep', as: 'skp:deep' }, 'high')).toEqual(['low', 'high'])
+    expect(await turn('rename that one variable too', 'high')).toEqual(['low'])
+    expect(isOff()).toBe(false)
+  })
+
+  for (const [name, answer] of [
+    ['ran as a subagent, as the tool’s answer says', { result: { success: true, commandName: 'checks', status: 'forked', agentId: 'a1', result: 'All pass.' } }],
+    ['was refused', { deny: 'no skills here' }],
+    ['is not there', { isError: true, result: 'Unknown skill: checks' }],
+    ['was only read, as the tool’s answer says', { result: { success: true, commandName: 'checks', readOnly: true } }],
+  ] as [string, Use['answer']][]) {
+    test(`one Claude used leaves the chat’s own requests to Auto where it ${name}`, async ($, on) => {
+      const { turn } = chat($, on)
+      // What it sets is known from before.
+      expect(await turn('/checks', 'high')).toEqual(['high'])
+      expect(await turn('rename this variable to userId', 'high', { skill: 'checks', answer }, 'high')).toEqual(['low', 'low'])
+    })
+  }
+
+  test('typed: known with its name ahead of its message and with words over several lines, and not where a message quotes one', async ($, on) => {
+    const w = chat($, on)
+    // At the level the app is at, so that only what was typed tells.
+    expect(await w.turn('rename this variable to userId', 'high')).toEqual(['low'])
+    const lines = await w.turn('/code-review high\nsrc/relay.ts\nand the <Band> it draws', 'high')
+    w.isNameFirst = true
+    const nameFirst = await w.turn('/checks the relay\nand the queue', 'high')
+    const quoted = await w.turn('say what <command-name>/checks</command-name> stands for', 'high')
+    expect({ lines, nameFirst, quoted }).toEqual({ lines: ['high'], nameFirst: ['high'], quoted: ['low'] })
+  })
+
+  for (const command of ['/session-handoff', '/code-review high']) {
+    test(`as the first message of a chat (${command}): the app’s own level, seen in the next one, is not taken for the person’s pick`, async ($, on) => {
+      const { turn, isOff } = chat($, on)
+      expect(await turn(command, 'high')).toEqual(['high'])
+      expect(await turn('rename this variable to userId', 'xhigh')).toEqual(['low'])
+      expect(isOff()).toBe(false)
+    })
+  }
+
+  for (const command of ['/plain', '/bare', '/skp:bare']) {
+    test(`as the first message of a chat, one that sets none (${command}) is left to Auto`, async ($, on) => {
+      const { turn, isOff } = chat($, on)
+      expect(await turn(command, 'xhigh', 'xhigh')).toEqual(['low', 'low'])
+      expect(await turn('rename this variable to userId', 'xhigh')).toEqual(['low'])
+      expect(isOff()).toBe(false)
+    })
+  }
+
+  // The level it comes at may be the app's as well as the skill's: it is no measure of what the person picks later.
+  for (const command of ['/worded', '/moved', '/unread', '/unheard']) {
+    test(`as the first message of a chat, one that may set one (${command}) is left to Auto, and the app’s level not learnt from it`, async ($, on) => {
+      const { turn, isOff } = chat($, on)
+      expect(await turn(command, 'xhigh')).toEqual(['low'])
+      expect(await turn('rename this variable to userId', 'high')).toEqual(['low'])
+      expect(isOff()).toBe(false)
+    })
+  }
+
+  for (const [name, ...before] of [['the app’s own', 'rename this variable to userId'], ['in the chat’s first message']]) {
+    test(`one that sets a level, its turn at another (${name}): left to Auto`, async ($, on) => {
+      const { turn, isOff } = chat($, on)
+      for (const text of before) await turn(text, 'xhigh')
+      expect(await turn('/checks', 'xhigh')).toEqual(['low'])
+      expect(await turn('rename that one variable too', 'xhigh')).toEqual(['low'])
+      expect(isOff()).toBe(false)
+    })
+  }
+
+  test('one that may set a level: it does where its turn comes at another than the app’s own, which is left to Auto', async ($, on) => {
+    const { turn, isOff } = chat($, on)
+    const out: Record<string, unknown[]> = {}
+    for (const name of [...Object.keys(MAYBE), 'code-review']) {
+      await turn('rename this variable to userId', 'xhigh')
+      out[name] = [...(await turn(`/${name}`, 'xhigh')), ...(await turn(`/${name}`, 'high'))]
+    }
+    expect(out).toEqual(Object.fromEntries(Object.keys(out).map(name => [name, ['low', 'high']])))
+    expect(await turn('rename that one variable too', 'xhigh')).toEqual(['low'])
+    expect(isOff()).toBe(false)
+  })
+
+  test('on a model of its own too, it runs at the level it sets', async ($, on) => {
+    const { turn, isOff } = chat($, on)
+    await turn('rename this variable to userId', 'xhigh')
+    expect(await turn('/session-handoff', { model: 'claude-sonnet-5-6', effort: 'high' })).toEqual(['high'])
+    expect(await turn('rename that one variable too', 'xhigh')).toEqual(['low'])
+    expect(isOff()).toBe(false)
+  })
+
+  for (const [name, declared, request, level] of [
+    ['a model alone', { model: 'sonnet' }, 'medium', 'low'],
+    ['a model and an effort', { model: 'sonnet', effort: 'high' }, 'high', 'high'],
+  ] as [string, Record<string, unknown>, Level, Level][]) {
+    test(`one that sets ${name}: an effort the person picks in the app after it still shows, and the same as before is none`, async ($, on) => {
+      const { turn, isOff, files } = chat($, on)
+      files.turned = declared
+      await turn('rename this variable to userId', 'xhigh')
+      expect(await turn('/turned', { model: SONNET, effort: request })).toEqual([level])
+      expect(await turn('rename that one variable too', 'xhigh')).toEqual(['low'])
+      expect(isOff()).toBe(false)
+      await turn('/turned', { model: SONNET, effort: request })
+      expect(await turn('and the last one', 'medium')).toEqual(['medium'])
+      expect(isOff()).toBe(true)
+    })
+  }
+
+  test('one that runs as a subagent leaves the chat’s own requests to Auto', async ($, on) => {
+    const { turn, isOff } = chat($, on)
+    expect(await turn('rename this variable to userId', 'xhigh', { skill: 'apart' }, 'xhigh')).toEqual(['low', 'low'])
+    expect(isOff()).toBe(false)
+  })
+
+  for (const command of ['/plain', '/bare', '/skp:bare']) {
+    test(`one that sets none (${command}) is left to Auto, and an effort the person picks in the app shows at once`, async ($, on) => {
+      const { turn, isOff } = chat($, on)
+      await turn('rename this variable to userId', 'xhigh')
+      expect(await turn(command, 'xhigh')).toEqual(['low'])
+      expect(isOff()).toBe(false)
+      expect(await turn(command, 'medium')).toEqual(['medium'])
+      expect(isOff()).toBe(true)
+    })
+  }
+
+  test('the band shows that level and where it comes from', { options: { layout: 'default' } } as never, async ($, on) => {
+    const { turn } = chat($, on)
+    await turn('rename this variable to userId', 'xhigh')
+    await turn('/session-handoff', 'high')
+    const band = await $.ui.mount(DESK_BAND)
+    // Right after a change the line under the name tells what it was before. The last one is the tip over them.
+    expect((await linesAt(band, 'dash-name')).map(line => line.text)).toEqual(['Opus', 'High', 'Low から', 'スキルで指定'])
+    await band.unmount()
+  })
+
+  test('work that goes on after it keeps that level', async ($, on) => {
+    const { turn } = chat($, on)
+    await turn('rename this variable to userId', 'xhigh')
+    await turn('/session-handoff', 'high')
+    expect(await turn('続けて', 'xhigh')).toEqual(['high'])
+  })
+
+  test('an effort the person picks in the app before such a turn shows in the one after it: Auto goes off there', async ($, on) => {
+    const { turn, isOff } = chat($, on)
+    await turn('rename this variable to userId', 'xhigh')
+    expect(await turn('/code-review high', 'high')).toEqual(['high'])
+    expect(isOff()).toBe(false)
+    expect(await turn('rename that one variable too', 'medium')).toEqual(['medium'])
+    expect(isOff()).toBe(true)
+  })
+
+  for (const [name, text, ...steps] of [
+    ['typed', '/session-handoff', 'high'],
+    ['used by Claude', 'rename that one variable too', 'xhigh', { skill: 'checks' }, 'high'],
+  ] as [string, string, ...Step[]][]) {
+    test(`an effort the person picks in the app while it runs (${name}) shows at once: Auto goes off`, async ($, on) => {
+      const { turn, isOff } = chat($, on)
+      await turn('rename this variable to userId', 'xhigh')
+      expect((await turn(text, ...steps, 'medium', 'medium')).slice(-3)).toEqual(['high', 'medium', 'medium'])
+      expect(isOff()).toBe(true)
+      expect(await turn('and the last one', 'medium')).toEqual(['medium'])
+    })
+  }
+
+  test('a request of its turn at the app’s own level is no pick of the person’s: the level it set stays', async ($, on) => {
+    const { turn, isOff } = chat($, on)
+    await turn('rename this variable to userId', 'xhigh')
+    expect(await turn('/session-handoff', 'high', 'xhigh', 'high')).toEqual(['high', 'high', 'high'])
+    expect(await turn('rename that one variable too', 'xhigh')).toEqual(['low'])
+    expect(isOff()).toBe(false)
+  })
+
+  // What the app's own command sets is not told, also where the level it was typed with is.
+  for (const [name, text, ...steps] of [
+    ['the app’s own', '/code-review high', 'high'],
+    ['of an effort by another name', '/worded', 'high'],
+    ['beside one that does', '/session-handoff', 'high', { skill: 'code-review' }],
+    ['ahead of one that does', '/code-review', { skill: 'checks' }, 'high'],
+  ] as [string, string, ...Step[]][]) {
+    test(`in the turn of one that may set a level (${name}) any other is taken for its own, and the person’s pick shows in the next`, async ($, on) => {
+      const { turn, isOff } = chat($, on)
+      await turn('rename this variable to userId', 'xhigh')
+      const [first, then] = await turn(text, ...steps, 'medium')
+      expect(first).toBe('high')
+      // At its own level or on at the one before: not at the one Auto picked.
+      expect(['high', 'medium']).toContain(then)
+      expect(isOff()).toBe(false)
+      expect(await turn('rename that one variable too', 'medium')).toEqual(['medium'])
+      expect(isOff()).toBe(true)
+    })
+  }
+
+  test('a level seen only in the rest of a turn, begun before the mod was loaded, is not taken for the app’s: a skill may have set it', async ($, on) => {
+    const { turn, rest, isOff } = chat($, on)
+    await rest('high', 'high')
+    expect(await turn('rename this variable to userId', 'xhigh')).toEqual(['low'])
+    expect(isOff()).toBe(false)
+    expect(await turn('rename that one variable too', 'high')).toEqual(['high'])
+    expect(isOff()).toBe(true)
+  })
+
+  test('after the person switched the model in the app its level is new, and no pick of an effort', async ($, on) => {
+    const { turn, switches, isOff } = chat($, on)
+    await turn('rename this variable to userId', 'xhigh')
+    await switches('claude-opus-5-5', SONNET)
+    expect(await turn('rename that one variable too', { model: SONNET, effort: 'medium' })).toEqual(['low'])
+    await switches(SONNET, 'claude-opus-5-5')
+    expect(await turn('and this one', 'high')).toEqual(['low'])
+    // There and back with no request in between as well.
+    await switches('claude-opus-5-5', SONNET)
+    await switches(SONNET, 'claude-opus-5-5')
+    expect(await turn('and the last one', 'medium')).toEqual(['low'])
+    expect(isOff()).toBe(false)
+  })
+
+  test('what the person asks for while it runs stands over it: a level named in a message, or picked in the band', async ($, on) => {
+    const { turn } = chat($, on)
+    await turn('rename this variable to userId', 'xhigh')
+    const names = (turnId: string) => $.prompt.submit({ text: 'max effort: and check the callers', wait: false, origin: { kind: 'composer' }, turnId } as never)
+    expect(await turn('/session-handoff', 'high', names, 'high')).toEqual(['high', 'max'])
+    const picks = async () => {
+      const rows = await $.ui.mount({ plugin: 'effortless', surface: 'terminal', ...BAND })
+      await rows.press({ key: 'e-medium' })
+      await rows.unmount()
+    }
+    expect(await turn('/code-review high', 'high', picks, 'high')).toEqual(['high', 'medium'])
+  })
+
+  test('with Auto off, the level picked by hand comes back after it', async ($, on) => {
+    const { turn } = chat($, on)
+    await turn('rename this variable to userId', 'xhigh')
+    const rows = await $.ui.mount({ plugin: 'effortless', surface: 'terminal', ...BAND })
+    await rows.press({ key: 'e-max' })
+    await rows.unmount()
+    expect(await turn('rename that one variable too', 'xhigh')).toEqual(['max'])
+    expect(await turn('/session-handoff', 'high', 'high')).toEqual(['high', 'high'])
+    expect(await turn('and the last one', 'xhigh')).toEqual(['max'])
+  })
+
+  test('with Auto off and none picked by hand, the app’s own level comes back after it', async ($, on) => {
+    const { turn, asked } = chat($, on)
+    await turn('rename this variable to userId', 'xhigh')
+    await $.command.run({ command: 'effortless', args: 'auto off' } as never)
+    expect(await turn('/session-handoff', 'high', 'high')).toEqual(['high', 'high'])
+    expect(await turn('/session-handoff', 'high')).toEqual(['high'])
+    expect(await turn('and the last one', 'xhigh')).toEqual(['xhigh'])
+    expect(asked).toHaveLength(1)
+  })
+
+  const DASHBOARD = { options: { layout: 'default' } } as never
+  test('typed again, it is known to set one: no judge is asked, and it counts as a level named in a message does', DASHBOARD, async ($, on) => {
+    const { turn, asked, stats, isOff } = chat($, on)
+    await turn('rename this variable to userId', 'xhigh')
+    expect(await turn('/checks', 'high')).toEqual(['high'])
+    expect(asked).toHaveLength(2)
+    expect(await turn('/checks the relay', 'high', 'high')).toEqual(['high', 'high'])
+    expect(asked).toHaveLength(2)
+    // The two that were judged under what the judge said, as ever.
+    expect(await stats()).toMatch(/メッセージごと: Low 2 件、[^/]* \/ High 1 件、/)
+    const band = await $.ui.mount(DESK_BAND)
+    expect((await linesAt(band, 'dash-name')).map(line => line.text)).toContain('スキルで指定')
+    await band.unmount()
+    expect(await turn('rename that one variable too', 'xhigh')).toEqual(['low'])
+    expect(asked).toHaveLength(3)
+    expect(isOff()).toBe(false)
+  })
+
+  test('typed after Claude used it, it is known as well: neither Jev nor Haiku is asked', { options: { judge: 'jev' } } as never, async ($, on) => {
+    const { turn, asked } = chat($, on, { TYPESAFE_API_KEY: 'k' })
+    expect(await turn('rename this variable to userId', 'xhigh', { skill: 'checks' }, 'high')).toEqual(['low', 'high'])
+    expect(asked).toHaveLength(1)
+    expect(await turn('/checks', 'high')).toEqual(['high'])
+    expect(asked).toHaveLength(1)
+  })
+
+  test('typed again after its file was changed: its turn runs at the level it sets now', DASHBOARD, async ($, on) => {
+    const { turn, files, isOff } = chat($, on)
+    await turn('rename this variable to userId', 'xhigh')
+    expect(await turn('/checks', 'high')).toEqual(['high'])
+    files.checks = { effort: 'medium' }
+    expect(await turn('/checks', 'medium')).toEqual(['medium'])
+    const band = await $.ui.mount(DESK_BAND)
+    expect((await linesAt(band, 'dash-name')).map(line => line.text)).toEqual(expect.arrayContaining(['Medium', 'スキルで指定']))
+    await band.unmount()
+    expect(isOff()).toBe(false)
+  })
+
+  test('typed again, one that sets none for the chat, or may, is judged each time', async ($, on) => {
+    const { turn, asked } = chat($, on)
+    const atTheApps = ['/plain', '/bare', '/apart', '/worded', '/moved'].map(command => [command, 'xhigh', 'low'] as const)
+    for (const [command, app, level] of [...atTheApps, ['/worded high', 'high', 'high'] as const]) {
+      const before = asked.length
+      for (let i = 0; i < 2; i++) expect(await turn(command, app), command).toEqual([level])
+      expect(asked.length, command).toBe(before + 2)
+    }
   })
 })
 
@@ -12928,6 +13566,9 @@ describe('settings panel', () => {
     // A key is text, not a replacement pattern.
     expect(withJevKey('TYPESAFE_API_KEY=old', "a$&b$'c")).toBe("TYPESAFE_API_KEY=a$&b$'c")
     expect(parseVerdict('{"model":"opus","effort":"high","sure":0.7,"why":"x"}')?.sure).toBe(0.7)
+    // Two characters too many at its end, as Haiku writes at times; cut off anywhere it is no answer.
+    expect(parseVerdict('{"model":"opus","effort":"high","sure":0.7,"why":"a, \\"b\\"","}')).toEqual({ effort: 'high', sure: 0.7, why: 'a, "b"' })
+    expect(parseVerdict('{"model":"opus","effort":"high","sure":0.7,"why":"}')).toBeUndefined()
   })
 
   test('Open settings opens the panel; the slider, range and key are saved from it', async ($, on) => {
@@ -16601,313 +17242,6 @@ describe('updates', () => {
     expect(steps.slice(-2).map(([r]) => r)).toEqual(['claude plugin marketplace update effortless-ayumu', 'claude plugin update effortless@effortless-ayumu --scope user'])
     for (const [, env] of steps) expect(env).toMatchObject({ GIT_CONFIG_KEY_0: 'url.https://github.com/AyumuIshihara/.insteadOf', GIT_CONFIG_VALUE_0: 'git@github.com:AyumuIshihara/' })
     await ui.unmount()
-  })
-
-})
-
-describe('subagents', () => {
-  const start = async ($: Engine, on: On) => {
-    engine(on)
-    const mocked = mock.clock(on)
-    on('session.start', (_$, e) => ({ cwd: e.cwd }) as never)
-    on('command.register', () => ({ value: undefined }) as never)
-    on('classic.SessionStart', () => ({}) as never)
-    await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
-    return mocked
-  }
-
-  test('with Helpers on, a helper on a model not cacheSafe (a Bedrock id) goes out at the app\'s effort', { options: { helpers: 'on' } } as never, async ($, on) => {
-    judgeSays(on, '{"model":"opus","effort":"low","why":"quick search"}')
-    on('agent.spawn', () => ({ agentId: 'b1', model: 'us.anthropic.claude-opus-5-5' }) as never)
-    on('turn.complete', () => ({ text: '' }))
-    const sent = recordSteps(on)
-    await start($, on)
-    await $.agent.spawn({ prompt: 'list the files under hooks', description: 'find files', subagentType: 'Explore' } as never)
-    for (const index of [0, 1]) {
-      for await (const _ of $.turn.step({ turnId: 't1', index, model: 'us.anthropic.claude-opus-5-5', effort: 'high', messageCount: 1, agentId: 'b1' } as never)) {
-        // drain
-      }
-    }
-    expect(sent.map(s => s.effort)).toEqual(['high', 'high'])
-  })
-
-  test('with Helpers on, a Bedrock chat asks no judge at a spawn: the level would not be sent', { options: { helpers: 'on' } } as never, async ($, on) => {
-    const asked = judgeSays(on, '{"model":"opus","effort":"low","why":"quick search"}')
-    on('agent.spawn', () => ({ agentId: 'b2', model: 'us.anthropic.claude-opus-5-5' }) as never)
-    on('turn.complete', () => ({ text: '' }))
-    // As start() does, with the chat on a Bedrock id.
-    engine(on, {}, 'us.anthropic.claude-opus-5-5')
-    mock.clock(on)
-    on('session.start', (_$, e) => ({ cwd: e.cwd }) as never)
-    on('command.register', () => ({ value: undefined }) as never)
-    on('classic.SessionStart', () => ({}) as never)
-    await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
-    await $.agent.spawn({ prompt: 'list the files under hooks', description: 'find files', subagentType: 'Explore' } as never)
-    expect(asked.some(p => p.includes('Explore subagent'))).toBe(false)
-  })
-
-  test('with Helpers on, the judge picks a subagent\'s effort at its spawn and every request of it runs at that', { options: { helpers: 'on' } } as never, async ($, on) => {
-    const asked = judgeSays(on, '{"model":"opus","effort":"low","why":"quick search"}')
-    on('agent.spawn', () => ({ agentId: 'h1', model: 'claude-opus-5-5' }) as never)
-    on('turn.complete', () => ({ text: '' }))
-    listsAgents(on, 'h1')
-    const sent = recordSteps(on)
-    await start($, on)
-    await $.agent.spawn({ prompt: 'list the files under hooks', description: 'find files', subagentType: 'Explore' } as never)
-    expect(asked.some(p => p.includes('Explore subagent'))).toBe(true)
-    for (const index of [0, 1]) {
-      for await (const _ of $.turn.step({ turnId: 't1', index, model: 'claude-opus-5-5', effort: 'high', messageCount: 1, agentId: 'h1' } as never)) {
-        // drain
-      }
-    }
-    // Helpers start at medium: a low verdict comes up to it.
-    expect(sent.map(s => s.effort)).toEqual(['medium', 'medium'])
-  })
-
-  test('with Helpers on, a helper on Opus 5.6 and one on Sonnet 5.6 run at the judged effort', { options: { helpers: 'on' } } as never, async ($, on) => {
-    judgeSays(on, '{"model":"opus","effort":"medium","why":"quick search"}')
-    let spawned = 0
-    const ids = ['claude-opus-5-6', 'claude-sonnet-5-6']
-    on('agent.spawn', () => ({ agentId: `n${spawned}`, model: ids[spawned++] }) as never)
-    listsAgents(on, 'n0', 'n1')
-    const sent = recordSteps(on)
-    await start($, on)
-    for (const [i, model] of ids.entries()) {
-      await $.agent.spawn({ prompt: 'list the files under hooks', description: 'find files', subagentType: 'Explore' } as never)
-      for await (const _ of $.turn.step({ turnId: 't1', index: 0, model, effort: 'high', messageCount: 1, agentId: `n${i}` } as never)) {
-        // drain
-      }
-    }
-    expect(sent).toEqual(ids.map(model => ({ model, effort: 'medium' })))
-  })
-
-  test('with Helpers on, a helper on Fable is judged within Fable max above Max; one on Opus keeps to Max', { options: { helpers: 'on', effortCeiling: 'medium', fableEffortCeiling: 'xhigh' } } as never, async ($, on) => {
-    judgeSays(on, '{"model":"opus","effort":"max","why":"deep work"}')
-    let spawned = 0
-    on('agent.spawn', () => ({ agentId: `f${++spawned}`, model: spawned === 1 ? 'claude-fable-5-2' : 'claude-opus-5-5' }) as never)
-    on('turn.complete', () => ({ text: '' }))
-    listsAgents(on, 'f1', 'f2')
-    const sent = recordSteps(on)
-    await start($, on)
-    await $.agent.spawn({ prompt: 'prove the scheduler never starves', description: 'proof', subagentType: 'general-purpose' } as never)
-    await $.agent.spawn({ prompt: 'prove the queue never drops', description: 'proof 2', subagentType: 'general-purpose' } as never)
-    for (const [agentId, model] of [['f1', 'claude-fable-5-2'], ['f2', 'claude-opus-5-5']]) {
-      for await (const _ of $.turn.step({ turnId: 't1', index: 0, model, effort: 'high', messageCount: 1, agentId } as never)) {
-        // drain
-      }
-    }
-    expect(sent.map(s => s.effort)).toEqual(['xhigh', 'medium'])
-  })
-
-  test('with Helpers on, a helper on Fable keeps to Fable max over a higher Min', { options: { helpers: 'on', effortFloor: 'high', fableEffortCeiling: 'low' } } as never, async ($, on) => {
-    judgeSays(on, '{"model":"opus","effort":"high","why":"careful check"}')
-    on('agent.spawn', () => ({ agentId: 'g1', model: 'claude-fable-5-2' }) as never)
-    on('turn.complete', () => ({ text: '' }))
-    listsAgents(on, 'g1')
-    const sent = recordSteps(on)
-    await start($, on)
-    await $.agent.spawn({ prompt: 'check every caller of the parser', description: 'check', subagentType: 'general-purpose' } as never)
-    for await (const _ of $.turn.step({ turnId: 't1', index: 0, model: 'claude-fable-5-2', effort: 'high', messageCount: 1, agentId: 'g1' } as never)) {
-      // drain
-    }
-    expect(sent.map(s => s.effort)).toEqual(['low'])
-  })
-
-  test('with Helpers on, a helper keeps its judged level: each request is held to the Max of the model it goes to', { options: { helpers: 'on', fableEffortCeiling: 'low' } } as never, async ($, on) => {
-    judgeSays(on, '{"model":"opus","effort":"high","why":"careful check"}')
-    on('agent.spawn', () => ({ agentId: 'k1', model: 'claude-fable-5-2' }) as never)
-    on('turn.complete', () => ({ text: '' }))
-    listsAgents(on, 'k1')
-    const sent = recordSteps(on)
-    await start($, on)
-    await $.agent.spawn({ prompt: 'check every caller of the parser', description: 'check', subagentType: 'general-purpose' } as never)
-    for (const [index, model] of [[0, 'claude-fable-5-2'], [1, 'claude-opus-5-5']] as const) {
-      for await (const _ of $.turn.step({ turnId: 't1', index, model, effort: 'medium', messageCount: 1, agentId: 'k1' } as never)) {
-        // drain
-      }
-    }
-    expect(sent.map(s => s.effort)).toEqual(['low', 'high'])
-  })
-
-  test('a subagent\'s first request before its spawn resolves still gets the picked effort', { options: { helpers: 'on' } } as never, async ($, on) => {
-    judgeSays(on, '{"model":"opus","effort":"low","why":"quick search"}')
-    const sent = recordSteps(on)
-    answers(on, 'agent.list', () => ({ value: [{ id: 'h2', description: 'find files', type: 'Explore', status: 'running' }] }) as never)
-    // The engine's own spawn: the subagent's first request goes out before the spawn answers with its id.
-    let early: Promise<void> | null = null
-    on('agent.spawn', async () => {
-      early = (async () => {
-        for await (const _ of $.turn.step({ turnId: 't1', index: 0, model: 'claude-opus-5-5', effort: 'high', messageCount: 1, agentId: 'h2' } as never)) {
-          // drain
-        }
-      })()
-      await early
-      return { agentId: 'h2', model: 'claude-opus-5-5' } as never
-    })
-    await start($, on)
-    await $.agent.spawn({ prompt: 'list the files under hooks', description: 'find files', subagentType: 'Explore' } as never)
-    expect(sent.map(s => s.effort)).toEqual(['medium'])
-  })
-
-  test('two subagents of one name started side by side: neither runs lower than it was judged', { options: { helpers: 'on' } } as never, async ($, on) => {
-    on('model.complete', (_$, e) => ({ value: { isAnswered: true as const, text: `{"effort":"${e.prompt.includes('scheduler') ? 'xhigh' : 'low'}","why":"x"}`, usage: USAGE } }) as never)
-    answers(on, 'agent.list', () => ({ value: ['p1', 'p2'].map(id => ({ id, description: 'check', type: 'Explore', status: 'running' })) }) as never)
-    const sent = { p1: [] as string[], p2: [] as string[] }
-    on('turn.step', async function* (_$, e) {
-      sent[e.agentId as 'p1' | 'p2'].push(String(e.effort))
-      return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'end_turn', usage: USAGE } as never
-    })
-    const ask = async (agentId: string) => {
-      for await (const _ of $.turn.step({ turnId: 't1', index: 0, model: 'claude-opus-5-5', effort: 'high', messageCount: 1, agentId } as never)) {
-        // drain
-      }
-    }
-    // Both first requests go out before either spawn says which id is whose, the second one's first.
-    let secondAsked = () => {}
-    const afterSecond = new Promise<void>(go => (secondAsked = go))
-    on('agent.spawn', async (_$, e) => {
-      const agentId = e.prompt.includes('scheduler') ? 'p1' : 'p2'
-      if (agentId === 'p1') await afterSecond
-      await ask(agentId)
-      secondAsked()
-      return { agentId, model: 'claude-opus-5-5' } as never
-    })
-    await start($, on)
-    await Promise.all(['prove the scheduler never starves', 'list the files under hooks'].map(prompt => $.agent.spawn({ prompt, description: 'check', subagentType: 'Explore' } as never)))
-    await ask('p1')
-    await ask('p2')
-    expect(sent.p1).toEqual(['xhigh', 'xhigh'])
-    expect(sent.p2.slice(1)).toEqual(['medium'])
-  })
-
-  test('Jev unsure about a subagent: Haiku makes the call', { options: { judge: 'jev', helpers: 'on', typesafeKey: 'k' } } as never, async ($, on) => {
-    const asked = judgeSays(on, '{"effort":"xhigh","why":"hard"}')
-    on('http.fetch', () => ({ value: { status: 200, ok: true, headers: {}, text: jevReply('low', 0.3) } }) as never)
-    on('agent.spawn', () => ({ agentId: 'j1', model: 'claude-opus-5-5' }) as never)
-    listsAgents(on, 'j1')
-    const sent = recordSteps(on)
-    await start($, on)
-    await $.agent.spawn({ prompt: 'prove the scheduler never starves', description: 'task j1', subagentType: 'general-purpose' } as never)
-    for await (const _ of $.turn.step({ turnId: 't1', index: 0, model: 'claude-opus-5-5', effort: 'medium', messageCount: 1, agentId: 'j1' } as never)) {
-      // drain
-    }
-    expect(asked.length).toBe(1)
-    expect(sent.map(s => s.effort)).toEqual(['xhigh'])
-  })
-
-  test('with Helpers on, a subagent given its own effort keeps it; one without is judged', { options: { helpers: 'on' } } as never, async ($, on) => {
-    judgeSays(on, '{"model":"opus","effort":"low","why":"quick search"}')
-    let spawned = 0
-    on('agent.spawn', () => ({ agentId: `r${++spawned}`, model: 'claude-opus-5-5' }) as never)
-    answers(on, 'agent.list', () => ({ value: [
-      { id: 'r1', description: 'review', type: 'general-purpose', status: 'running', effort: 'xhigh' },
-      { id: 'r2', description: 'find files', type: 'Explore', status: 'running' },
-    ] }) as never)
-    on('turn.complete', () => ({ text: '' }))
-    const sent = recordSteps(on)
-    await start($, on)
-    await $.agent.spawn({ prompt: 'review the whole diff', description: 'review', subagentType: 'general-purpose' } as never)
-    await $.agent.spawn({ prompt: 'list the files under hooks', description: 'find files', subagentType: 'Explore' } as never)
-    for (const agentId of ['r1', 'r1', 'r2']) {
-      for await (const _ of $.turn.step({ turnId: 't1', index: 0, model: 'claude-opus-5-5', effort: agentId === 'r1' ? 'xhigh' : 'high', messageCount: 1, agentId } as never)) {
-        // drain
-      }
-    }
-    expect(sent.map(s => s.effort)).toEqual(['xhigh', 'xhigh', 'medium'])
-  })
-
-  test('a subagent not listed yet goes out as the app sent it, and is steered or kept once it is listed', async ($, on) => {
-    engine(on)
-    judgeSays(on, '{"model":"opus","effort":"xhigh","why":"hard"}')
-    let listed = false
-    answers(on, 'agent.list', () => ({ value: listed ? [{ id: 'u1', description: 'review', type: 'general-purpose', status: 'running', effort: 'low' }] : [] }) as never)
-    const sent = recordSteps(on)
-    await $.prompt.submit({ text: 'find why the relay drops messages', wait: false, origin: { kind: 'composer' } })
-    await step($, 'medium')
-    for (const index of [0, 1]) {
-      for await (const _ of $.turn.step({ turnId: 't1', index, model: 'claude-opus-5-5', effort: 'low', messageCount: 1, agentId: 'u1' } as never)) {
-        // drain
-      }
-      listed = true
-    }
-    // Not listed at its first request: it may have an effort of its own, so the app's goes out. Listed at the next: its own.
-    expect(sent.map(s => s.effort)).toEqual(['xhigh', 'low', 'low'])
-  })
-
-  test('with Helpers off, a subagent given its own effort keeps it instead of the turn\'s', async ($, on) => {
-    engine(on)
-    judgeSays(on, '{"model":"opus","effort":"high","why":"hard"}')
-    on('agent.spawn', () => ({ agentId: 's1', model: 'claude-opus-5-5' }) as never)
-    answers(on, 'agent.list', () => ({ value: [{ id: 's1', description: 'review', type: 'general-purpose', status: 'running', effort: 'low' }] }) as never)
-    const sent = recordSteps(on)
-    await $.prompt.submit({ text: 'find why the relay drops messages', wait: false, origin: { kind: 'composer' } })
-    await step($, 'medium')
-    await $.agent.spawn({ prompt: 'review the diff', description: 'review', subagentType: 'general-purpose' } as never)
-    for await (const _ of $.turn.step({ turnId: 't1', index: 0, model: 'claude-opus-5-5', effort: 'low', messageCount: 1, agentId: 's1' } as never)) {
-      // drain
-    }
-    expect(sent.map(s => s.effort)).toEqual(['high', 'low'])
-  })
-
-  test("helperFloor: medium, the person's Min when higher, never above their Max", () => {
-    expect(helperFloor('low', 'max')).toBe('medium')
-    expect(helperFloor('high', 'max')).toBe('high')
-    expect(helperFloor('low', 'low')).toBe('low')
-  })
-
-  test('with Helpers off, a subagent runs at the chat\'s effort and the judge is not asked', async ($, on) => {
-    const asked = judgeSays(on, '{"model":"opus","effort":"low","why":"quick search"}')
-    on('agent.spawn', () => ({ agentId: 'h3', model: 'claude-opus-5-5' }) as never)
-    const sent = recordSteps(on)
-    await start($, on)
-    await $.agent.spawn({ prompt: 'list the files', description: 'find files', subagentType: 'Explore' } as never)
-    for await (const _ of $.turn.step({ turnId: 't1', index: 0, model: 'claude-opus-5-5', effort: 'high', messageCount: 1, agentId: 'h3' } as never)) {
-      // drain
-    }
-    expect(asked.some(p => p.includes('subagent'))).toBe(false)
-    expect(sent.map(s => s.effort)).toEqual(['high'])
-  })
-
-  test('with Helpers off, a subagent follows the turn where Min is above Max, as before Fable max', { options: { effortFloor: 'high', effortCeiling: 'medium' } } as never, async ($, on) => {
-    engine(on)
-    judgeSays(on, '{"model":"opus","effort":"low","why":"small"}')
-    on('agent.spawn', () => ({ agentId: 'm1', model: 'claude-opus-5-5' }) as never)
-    listsAgents(on, 'm1')
-    const sent = recordSteps(on)
-    await $.prompt.submit({ text: 'find why the relay drops messages', wait: false, origin: { kind: 'composer' } })
-    await step($, 'medium')
-    await $.agent.spawn({ prompt: 'read relay/worker.js', description: 'read relay', subagentType: 'Explore' } as never)
-    for await (const _ of $.turn.step({ turnId: 't1', index: 0, model: 'claude-opus-5-5', effort: 'medium', messageCount: 1, agentId: 'm1' } as never)) {
-      // drain
-    }
-    expect(sent.map(s => s.effort)).toEqual(['high', 'high'])
-  })
-
-  test('with Helpers off, a subagent of a judged turn runs at the turn\'s effort, never below medium', async ($, on) => {
-    engine(on)
-    let verdict = '{"model":"opus","effort":"xhigh","why":"hard"}'
-    const asked: string[] = []
-    on('model.complete', (_$, e) => {
-      asked.push(e.prompt)
-      return { value: { isAnswered: true as const, text: verdict, usage: USAGE } }
-    })
-    on('agent.spawn', () => ({ agentId: 'h4', model: 'claude-opus-5-5' }) as never)
-    listsAgents(on, 'h4')
-    const sent = recordSteps(on)
-    const sub = async () => {
-      for await (const _ of $.turn.step({ turnId: 't1', index: 0, model: 'claude-opus-5-5', effort: 'medium', messageCount: 1, agentId: 'h4' } as never)) {
-        // drain
-      }
-    }
-    await $.prompt.submit({ text: 'find why the relay drops messages', wait: false, origin: { kind: 'composer' } })
-    await $.agent.spawn({ prompt: 'read relay/worker.js', description: 'read relay', subagentType: 'Explore' } as never)
-    await sub()
-    verdict = '{"model":"opus","effort":"low","why":"small"}'
-    await $.prompt.submit({ text: 'list the files in hooks', wait: false, origin: { kind: 'composer' } })
-    await sub()
-    // No judge call for the subagent itself; it follows the turn, raised to medium at least.
-    expect(asked.some(p => p.includes('subagent'))).toBe(false)
-    expect(sent.map(s => s.effort)).toEqual(['xhigh', 'medium'])
   })
 
 })

@@ -2,7 +2,7 @@
 import { describe, expect, mock, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
 import type { Engine } from 'claude-code/testing'
-import type { Effort, Lane } from '../types'
+import type { Effort } from '../types'
 import { asSpent, cacheColor, HANDOFF_END, HANDOFF_PROMPT, heldToModel, judgeSystem, parseVerdict, readConfig, savedText, unlessRefused } from '../hooks/register'
 import { accentOf, chartSvg, ink, rainbowAt, setInk, THEMES } from '../hooks/look'
 import { type Ask, dollars, LANES, LONG_CHAT, routeTo } from '../hooks/route'
@@ -237,9 +237,11 @@ async function reopened($: Engine, w: { chatId: string; written: Set<string> }, 
 }
 
 /** The app under the mod: a chat it runs on `app`, the judge's reply (`says`, none where null) and what each request gets. */
-function chat(on: On, over: { app?: string; stored?: Record<string, unknown>; env?: Record<string, string>; route?: unknown; picks?: 'effort' | 'model'; ultra?: boolean; shared?: Record<string, unknown>; full?: boolean } = {}) {
+function chat(on: On, over: { app?: string; level?: string; stored?: Record<string, unknown>; env?: Record<string, string>; route?: unknown; picks?: 'effort' | 'model'; ultra?: boolean; shared?: Record<string, unknown>; full?: boolean } = {}) {
   const w = {
     app: over.app ?? OPUS,
+    /** The effort the app sends its requests at. */
+    level: over.level ?? 'medium',
     says: { effort: 'low', tier: 'sonnet' } as Says,
     /** What the chat's last answer read; none told where undefined (a chat opened again), and then the app's estimate, if any. */
     tokens: 50_000 as number | undefined,
@@ -279,11 +281,17 @@ function chat(on: On, over: { app?: string; stored?: Record<string, unknown>; en
     whenNamed: undefined as (() => Promise<unknown>) | undefined,
     /** What happens as a part of the mod's own state is read, and what is answered instead where it says so. */
     whenRead: undefined as ((key: string) => Promise<{ deny: string } | undefined>) | undefined,
+    /** What happens as Claude uses a skill. */
+    whenUsed: undefined as (() => Promise<unknown>) | undefined,
     /** What happens as a value of the store every chat shares is read, and as one is written. */
     whenStored: undefined as ((key: string) => Promise<unknown>) | undefined,
     whenKept: undefined as ((key: string) => Promise<unknown>) | undefined,
     /** The messages that went in. */
     entered: [] as string[],
+    /** What the app does as one goes in. */
+    whenEntered: undefined as (() => Promise<unknown>) | undefined,
+    /** What it does beneath as a turn ends. */
+    whenEnded: undefined as (() => Promise<unknown>) | undefined,
     /** The app lets none in. */
     isShut: false,
     /** It lets one in once this resolves. */
@@ -384,10 +392,23 @@ function chat(on: On, over: { app?: string; stored?: Record<string, unknown>; en
     if (w.isShut) return { drop: 'not now' } as never
     w.told.push(...((e as { context?: string[] }).context ?? []))
     w.entered.push(e.text)
+    const enters = w.whenEntered
+    w.whenEntered = undefined
+    await enters?.()
     return { text: e.text } as never
   })
   on('turn.start', (_$, e) => ({ turnId: e.turnId }) as never)
-  on('turn.complete', (_$, e) => ({ text: e.answer }) as never)
+  on('turn.complete', async (_$, e) => {
+    const ends = w.whenEnded
+    w.whenEnded = undefined
+    await ends?.()
+    return { text: e.answer } as never
+  })
+  on('skill.prompt', (_$, e) => ({ text: e.text }) as never)
+  on('tool.call', async (_$, e) => {
+    await w.whenUsed?.()
+    return { result: { success: true, commandName: (e as { skill?: string }).skill } } as never
+  })
   on('classic.PostModelSwitch', () => ({}) as never)
   on('model.fork', (_$, e) => {
     w.forked.push(e.prompt)
@@ -430,7 +451,7 @@ const turn = ($: Engine, turnId: string) => $.turn.complete({ turnId, answer: 'D
 /** One request, as the app sends it: the pieces the mod passed on. */
 async function step($: Engine, w: World, over: Record<string, unknown> = {}) {
   const pieces: { kind: string; text?: string }[] = []
-  for await (const piece of $.turn.step({ turnId: 't1', index: 0, model: w.app, effort: 'medium', messageCount: 1, ...over } as never)) pieces.push(piece as never)
+  for await (const piece of $.turn.step({ turnId: 't1', index: 0, model: w.app, effort: w.level, messageCount: 1, ...over } as never)) pieces.push(piece as never)
   return pieces
 }
 
@@ -755,6 +776,84 @@ describe('Auto picks the model too', () => {
     expect(w.told[3]).toBe(w.told[2])
     // The turn that runs may be moved up by a message typed after this one: nothing is said of where it ends.
     expect(w.told[3]).toContain('The turn running now stays on its model for now.')
+  })
+
+  /** A skill's text as it is read: `file`, what its file declares; the app's own have none. */
+  const reads = ($: Engine, skill: string, file?: object) =>
+    $.skill.prompt({ skill, text: 'do it', ...(file ? { source: 'userSettings', frontmatter: file } : { source: 'built-in', frontmatter: {} }) } as never)
+  /** A command typed, in the order the app has it: as the message goes in, its text is read and its turn begins; then the
+   * request, at the effort it sets. What went out. */
+  const command = async ($: Engine, w: World, text: string, says: Says, effort: string, file?: object) => {
+    const [name = '', args] = text.slice(1).split(/ (.*)/)
+    if (file && !w.commands.some(c => c.name === name)) w.commands.push({ name, source: 'user', description: 'Digs in.' })
+    w.says = says
+    w.whenEntered = async () => {
+      await reads($, name, file)
+      const tags = `<command-message>${name}</command-message>\n<command-name>/${name}</command-name>${args ? `\n<command-args>${args}</command-args>` : ''}`
+      await $.turn.start({ turnId: 't1', text: tags } as never)
+    }
+    await $.prompt.submit({ text, ...typed })
+    await step($, w, { effort })
+    await turn($, 't1')
+    return w.sent.at(-1)
+  }
+
+  test('a skill known to set an effort, typed again: the judge says which model alone, as where the message names the level', MODEL, async ($, on) => {
+    const w = chat(on)
+    const deep = { effort: 'xhigh' }
+    // Not known yet, it is judged as any other message, and its own level goes out on the model that gives.
+    expect(await command($, w, '/deep the parser', EASY, 'xhigh', deep)).toBe('sonnet xhigh')
+    // Known, its level counts for the model as well: Extra high is for Opus, whatever level the judge says.
+    expect(await command($, w, '/deep the parser', EASY, 'xhigh', deep)).toBe('opus xhigh')
+    expect(await ask($, w, 'xhigh effort: dig into the parser', EASY)).toBe('opus xhigh')
+    expect(w.asked).toHaveLength(3)
+    expect(w.asked.every(a => a.system.includes('"tier"'))).toBe(true)
+    expect(await say($, 'stats')).toMatch(/メッセージごと: Low 1 件、[^/]* \/ XHigh 2 件/)
+    // The judge down: the level alone, on the model the chat is on.
+    await cleared($, w)
+    expect(await ask($, w, 'rename this one variable for me', EASY)).toBe('sonnet low')
+    expect(await command($, w, '/deep the parser', null, 'xhigh', deep)).toBe('sonnet xhigh')
+    // Held to the model picked in the app, there is nothing left to ask.
+    await pickInApp($, w, SONNET)
+    w.asked.length = 0
+    expect(await command($, w, '/deep the parser', HARD, 'xhigh', deep)).toBe('sonnet xhigh')
+    expect(w.asked).toEqual([])
+  })
+
+  for (const [name, does] of [
+    ['the app’s own command, told the level', ($, w, effort) => command($, w, `/code-review ${effort}`, null, effort)],
+    ['a skill typed, judged as easy work', ($, w, effort) => command($, w, `/dig-${effort} the parser`, EASY, effort, { effort })],
+    ['a skill Claude used', async ($, w, effort) => {
+      const skill = `dig-${effort}`
+      w.whenUsed = () => reads($, skill, { effort })
+      await $.tool.call({ tool: 'Skill', skill } as never)
+      await step($, w, { index: 1, effort })
+      return w.sent.at(-1)
+    }],
+  ] as [string, ($: Engine, w: World, effort: string) => Promise<string | undefined>][])
+    test(`what failed is the work at the level a skill set, not at the one from before it (${name})`, withOptions({ mythos: 'on' }), async ($, on) => {
+      const w = chat(on)
+      const next: (string | undefined)[] = []
+      for (const [before, since] of [['max', 'high'], ['medium', 'max']] as const) {
+        expect(await ask($, w, 'redesign the whole pipeline', { effort: before, tier: 'opus' })).toBe(`opus ${before}`)
+        expect(await does($, w, since)).toBe(`opus ${since}`)
+        next.push(await ask($, w, 'the pipeline still drops rows', { effort: 'medium', tier: 'opus', redo: true }))
+        await cleared($, w)
+      }
+      // A step above it on Opus. Mythos is for what Opus failed at Max.
+      expect(next).toEqual(['opus xhigh', 'mythos max'])
+    })
+
+  test('a level that failed before a skill set its own is behind it as well: the next that fails goes up from the skill’s', MODEL, async ($, on) => {
+    const w = chat(on)
+    const still = { effort: 'medium', tier: 'opus', redo: true }
+    expect(await ask($, w, 'redesign the whole pipeline', { effort: 'xhigh', tier: 'opus' })).toBe('opus xhigh')
+    // Held under the level that failed, which is kept for the next to go up from.
+    await say($, 'save')
+    expect(await ask($, w, 'the pipeline still drops rows', still)).toBe('opus medium')
+    await say($, 'save')
+    expect(await command($, w, '/code-review high', null, 'high')).toBe('opus high')
+    expect(await ask($, w, 'it drops them all the same', still)).toBe('opus xhigh')
   })
 
   test('Mythos where it is allowed: by name, and for its own message alone', withOptions({ mythos: 'on' }), async ($, on) => {
@@ -1762,6 +1861,21 @@ describe('around the chat', () => {
     expect(w.sent).toEqual(['f1 sonnet medium', 'f1 opus medium', 'f1 opus medium'])
   })
 
+  const FABLE_LOWER = withOptions({ mythos: 'on', helpers: 'on', fableEffortCeiling: 'high' })
+  test('a fork whose model gives no answer counts under the level it went out at on the app’s', FABLE_LOWER, async ($, on) => {
+    const w = chat(on)
+    expect(await ask($, w, 'Mythos で原因を調べて', { effort: 'xhigh', tier: 'opus', use: 'mythos' })).toBe('mythos high')
+    w.agents.push({ id: 'f1', type: 'fork' })
+    w.refused.add(MYTHOS)
+    w.says = { effort: 'xhigh' }
+    w.sent.length = 0
+    await $.turn.start({ turnId: 't8', agentId: 'f1', text: 'Find where the export starts.' } as never)
+    await step($, w, { turnId: 't8', agentId: 'f1' })
+    expect(w.sent).toEqual(['f1 mythos high', 'f1 opus xhigh'])
+    await w.clock.settle()
+    expect(String((await $.command.run({ command: 'effortless', args: 'stats' } as never)).text)).toContain('サブエージェント: 1 件（XHigh 1）')
+  })
+
   test('a subagent’s answers do not move the chat’s cache', MODEL, async ($, on) => {
     const w = chat(on)
     await ask($, w, 'rename this one variable for me', EASY)
@@ -1818,6 +1932,37 @@ describe('around the chat', () => {
     // A smaller model at a higher level: the other way round.
     expect(await midTurn('t2', 'then with Sonnet check every row', { effort: 'high', tier: 'sonnet', use: 'sonnet' })).toBe('opus high')
     expect(await after('t2', 't3')).toBe('sonnet high')
+  })
+
+  test('a skill known to set a level, typed while a turn runs: the model as well as the level waits for the turn of its own', MODEL, async ($, on) => {
+    const w = chat(on)
+    w.commands.push({ name: 'checks', source: 'user' })
+    await $.skill.prompt({ skill: 'checks', text: 'Run them.', source: 'userSettings', frontmatter: { effort: 'high' } } as never)
+    expect(await ask($, w, 'rename this one variable for me', EASY)).toBe('sonnet low')
+    w.says = HARD
+    await $.prompt.submit({ text: '/checks', turnId: 't1', ...typed } as never)
+    await step($, w, { index: 1 })
+    expect(w.sent.at(-1)).toBe('sonnet low')
+    await turn($, 't1')
+    await $.turn.start({ turnId: 't2', text: '<command-message>checks</command-message>\n<command-name>/checks</command-name>' } as never)
+    await step($, w, { turnId: 't2', effort: 'high' })
+    expect(w.sent.at(-1)).toBe('opus high')
+  })
+
+  test('a skill known to set a level, typed while a turn runs, its own at work before that one’s end is put through: it stays on the model it began on', MODEL, async ($, on) => {
+    const w = chat(on)
+    w.commands.push({ name: 'checks', source: 'user' })
+    await $.skill.prompt({ skill: 'checks', text: 'Run them.', source: 'userSettings', frontmatter: { effort: 'xhigh' } } as never)
+    expect(await ask($, w, 'find why the parser hangs', HARD)).toBe('opus high')
+    w.says = { ...EASY, use: 'sonnet' }
+    await $.prompt.submit({ text: '/checks with Sonnet', turnId: 't1', ...typed } as never)
+    w.whenEnded = async () => {
+      await $.turn.start({ turnId: 't2', text: '<command-message>checks</command-message>\n<command-name>/checks</command-name>\n<command-args>with Sonnet</command-args>' } as never)
+      await step($, w, { turnId: 't2', effort: 'xhigh' })
+    }
+    await turn($, 't1')
+    await step($, w, { turnId: 't2', index: 1, effort: 'xhigh' })
+    expect(w.sent.slice(-2)).toEqual(['opus xhigh', 'opus xhigh'])
   })
 
   test('a model that waits for the end of the turn is not lost to a message that brings none', MODEL, async ($, on) => {
@@ -1889,7 +2034,6 @@ describe('around the chat', () => {
 
   test('Jev is not asked where the model is picked too, whatever is judged there', withOptions({ judge: 'jev', typesafeKey: 'k', helpers: 'on' }), async ($, on) => {
     const w = chat(on)
-    on('agent.spawn', () => ({ agentId: 'h1', model: OPUS }) as never)
     let fetched = 0
     on('http.fetch', () => {
       fetched++
@@ -1897,7 +2041,9 @@ describe('around the chat', () => {
     })
     expect(await ask($, w, 'rename this one variable for me', EASY)).toBe('sonnet low')
     // Nor where the effort alone is judged: a subagent's task, a chat held to a model, one on another model than the two.
-    await $.agent.spawn({ prompt: 'list the files under hooks', description: 'find files', subagentType: 'Explore' } as never)
+    w.agents.push({ id: 'h1', type: 'Explore' })
+    await $.turn.start({ text: 'list the files under hooks', turnId: 'h', agentId: 'h1' } as never)
+    await step($, w, { agentId: 'h1', turnId: 'h' })
     await pickInApp($, w, SONNET)
     await ask($, w, 'rename that one variable too', EASY)
     await pickInApp($, w, 'claude-fable-5-2')
@@ -1986,8 +2132,11 @@ describe('around the chat', () => {
     expect(text).toContain('Mythos 応答 1 件、リクエスト 2 件')
   })
 
+  /** The app at a level no work below is at: what goes on at the level of the work was handed on. */
+  const APART = { level: 'xhigh' }
+
   test('a handoff is written by the model whose cache holds the chat, and the work goes on on it', MODEL, async ($, on) => {
-    const w = chat(on)
+    const w = chat(on, APART)
     await start($)
     await wholeTurn($, w, 'add the export button to the page', { effort: 'medium', tier: 'sonnet' })
     await say($, 'handoff')
@@ -2010,7 +2159,7 @@ describe('around the chat', () => {
   }
 
   test('the fresh chat of a handoff goes on with the work on the model a break gives it, whatever small talk came last', MODEL, async ($, on) => {
-    const w = chat(on)
+    const w = chat(on, APART)
     await start($)
     // Up on Opus for the hang; then work for Sonnet, done on Opus since the chat was warm there.
     await wholeTurn($, w, 'find why the parser hangs', HARD)
@@ -2026,8 +2175,104 @@ describe('around the chat', () => {
     expect(await handedOff($, w)).toBe('opus high')
   })
 
+  test('a handoff written by a skill that sets an effort: the work goes on at the level it had, which that one is not', withOptions({ handoffSkill: 'session-handoff' }), async ($, on) => {
+    const w = chat(on, APART)
+    const name = 'session-handoff'
+    w.commands.push({ name, source: 'user' })
+    await start($)
+    await wholeTurn($, w, 'add the export button to the page', { effort: 'medium', tier: 'sonnet' })
+    await say($, 'handoff full')
+    await w.clock.advance(5000)
+    expect(w.ran).toEqual([name])
+    // What the app does with that (seen on 2.1.355).
+    w.whenEntered = async () => {
+      await $.skill.prompt({ skill: name, text: 'Hand off.', source: 'userSettings', frontmatter: { effort: 'high' } } as never)
+      await $.turn.start({ turnId: 't2', text: `<command-message>${name}</command-message>\n<command-name>/${name}</command-name>` } as never)
+    }
+    await $.prompt.submit({ text: `/${name}`, origin: { kind: 'plugin', name: 'effortless' }, command: { name, args: '' } } as never)
+    await step($, w, { turnId: 't2', effort: 'high' })
+    expect(w.sent.at(-1)).toBe('sonnet high')
+    await $.turn.complete({ turnId: 't2', answer: `Goal: by the skill.\n${'x'.repeat(120)}\n${HANDOFF_END}`, durationMs: 1, isAborted: false, reason: 'answer' } as never)
+    await w.clock.advance(8000)
+    expect(w.ran).toEqual([name, 'clear'])
+    await step($, w, { turnId: 't9' })
+    expect(w.sent.at(-1)).toBe('sonnet medium')
+  })
+
+  test('a command typed ahead of the handoff’s own message runs at the level it sets, and the work goes on after it', MODEL, async ($, on) => {
+    const w = chat(on, APART)
+    await start($)
+    await wholeTurn($, w, 'add the export button to the page', { effort: 'medium', tier: 'sonnet' })
+    await say($, 'handoff')
+    await w.clock.advance(5000)
+    expect(w.ran).toContain('clear')
+    const tags = '<command-message>code-review</command-message>\n<command-name>/code-review</command-name>\n<command-args>high</command-args>'
+    await $.turn.start({ turnId: 't8', text: tags } as never)
+    await step($, w, { turnId: 't8', effort: 'high' })
+    expect(w.sent.at(-1)).toBe('opus high')
+    await turn($, 't8')
+    await $.turn.start({ turnId: 't9', text: w.entered.at(-1) } as never)
+    await step($, w, { turnId: 't9' })
+    expect(w.sent.at(-1)).toBe('sonnet medium')
+  })
+
+  /** The fresh chat of a handoff, its own message sent and not begun yet, with the skills `/checks` (it sets High), `/plain` (it
+   * sets none) and `/unread` (nothing is known of it). What begins that message's turn, a skill's, and the next request of one. */
+  const freshChat = async ($: Engine, on: On) => {
+    const w = chat(on, APART)
+    w.commands.push(...['checks', 'plain', 'unread'].map(name => ({ name, source: 'user' })))
+    for (const [skill, frontmatter] of [['checks', { effort: 'high' }], ['plain', {}]] as const)
+      await $.skill.prompt({ skill, text: 'Do it.', source: 'userSettings', frontmatter } as never)
+    await start($)
+    await wholeTurn($, w, 'add the export button to the page', { effort: 'medium', tier: 'sonnet' })
+    await say($, 'handoff')
+    await w.clock.advance(5000)
+    expect(w.ran).toContain('clear')
+    const own = w.entered.at(-1)
+    const begins = (name?: string) =>
+      $.turn.start({ turnId: name ?? 'own', text: name ? `<command-message>${name}</command-message>\n<command-name>/${name}</command-name>` : own } as never)
+    const types = (name: string, says: Says, turnId?: string) => {
+      w.says = says
+      return $.prompt.submit({ text: `/${name}`, ...(turnId && { turnId }), ...typed } as never)
+    }
+    const sends = async (turnId = 'own', effort = w.level) => {
+      await step($, w, { turnId, effort })
+      return w.sent.at(-1)
+    }
+    return { begins, types, sends }
+  }
+
+  for (const [name, says] of [['checks', HARD], ['unread', EASY]] as const) {
+    const [what, level] = name === 'checks' ? ['known to set a level', 'high'] : ['that may set a level', 'low']
+    for (const isBegun of [false, true])
+      test(`a skill ${what}, typed before the ${isBegun ? 'first request' : 'start'} of the handoff’s own turn: the work goes on there all the same`, MODEL, async ($, on) => {
+        const { begins, types, sends } = await freshChat($, on)
+        if (isBegun) await begins()
+        await types(name, says, isBegun ? 'own' : undefined)
+        if (!isBegun) await begins()
+        expect(await sends()).toBe('sonnet medium')
+      })
+
+    test(`a skill ${what}, its turn ahead of the handoff’s own: it has its level, and the work goes on after it`, MODEL, async ($, on) => {
+      const { begins, types, sends } = await freshChat($, on)
+      await types(name, says)
+      await begins(name)
+      expect(await sends(name, name === 'checks' ? 'high' : undefined)).toMatch(new RegExp(` ${level}$`))
+      await turn($, name)
+      await begins()
+      expect(await sends()).toBe('sonnet medium')
+    })
+  }
+
+  test('a skill that sets no level, typed ahead of the handoff’s own message: its turn is judged, and not taken for the work that goes on', MODEL, async ($, on) => {
+    const { begins, types, sends } = await freshChat($, on)
+    await types('plain', EASY)
+    await begins('plain')
+    expect(await sends('plain')).toBe('sonnet low')
+  })
+
   test('a small ask is no work to go on with: with no other known, the fresh chat of a handoff starts as the app is set', MODEL, async ($, on) => {
-    const w = chat(on, { route: { lane: 'opus', why: 'hard' } })
+    const w = chat(on, { ...APART, route: { lane: 'opus', why: 'hard' } })
     await start($)
     // Opened again: what was done there before is not known.
     await wholeTurn($, w, 'how far did we get?', EASY)
@@ -2035,11 +2280,11 @@ describe('around the chat', () => {
     await w.clock.advance(5000)
     expect(w.ran).toContain('clear')
     await step($, w, { turnId: 't9' })
-    expect(w.sent.at(-1)).toBe('opus medium')
+    expect(w.sent.at(-1)).toBe('opus xhigh')
   })
 
   test('a message no verdict came for leaves the work before it as it was, or its model where the message names a level, in a handoff', MODEL, async ($, on) => {
-    const w = chat(on)
+    const w = chat(on, APART)
     await start($)
     for (const [says, then] of [
       [{ effort: 'medium', tier: 'opus' }, 'opus medium'],
@@ -2055,7 +2300,7 @@ describe('around the chat', () => {
   })
 
   test('work that failed under Save mode, or that Mythos was then asked for, is for Opus in a handoff as well', withOptions({ mythos: 'on' }), async ($, on) => {
-    const w = chat(on)
+    const w = chat(on, APART)
     const still = { effort: 'medium', tier: 'opus', redo: true }
     await start($)
     await wholeTurn($, w, 'add the export button to the page', { effort: 'medium', tier: 'opus' })
@@ -2072,7 +2317,7 @@ describe('around the chat', () => {
   })
 
   test('a level named for work that failed is the person’s say: a handoff goes on at it, and the next step up is from it', MODEL, async ($, on) => {
-    const w = chat(on)
+    const w = chat(on, APART)
     const still = { effort: 'medium', tier: 'opus', redo: true }
     await start($)
     await wholeTurn($, w, 'redesign the whole pipeline', { effort: 'xhigh', tier: 'opus' })
@@ -2085,7 +2330,7 @@ describe('around the chat', () => {
   })
 
   test('work held under the level that failed is handed on at the level it had, and still goes up from the one that failed', MODEL, async ($, on) => {
-    const w = chat(on)
+    const w = chat(on, APART)
     const still = { effort: 'medium', tier: 'opus', redo: true }
     await start($)
     await wholeTurn($, w, 'redesign the whole pipeline', { effort: 'xhigh', tier: 'opus' })
@@ -2132,7 +2377,7 @@ describe('around the chat', () => {
   })
 
   test('work that went up to Opus for having failed stays there in a handoff, at Medium as well', MODEL, async ($, on) => {
-    const w = chat(on)
+    const w = chat(on, APART)
     await start($)
     await wholeTurn($, w, 'rename the button on the page', EASY)
     await wholeTurn($, w, 'it still has the old name', { effort: 'medium', tier: 'opus', redo: true })
@@ -2204,7 +2449,7 @@ describe('around the chat', () => {
   })
 
   test('the work goes on from the first request on, and a message judged before that one comes first', MODEL, async ($, on) => {
-    const w = chat(on)
+    const w = chat(on, APART)
     await start($)
     await wholeTurn($, w, 'add the export button to the page', { effort: 'medium', tier: 'sonnet' })
     // Looked up once the handoff is in, not between the last look at the fresh chat and its sending.
@@ -2214,7 +2459,7 @@ describe('around the chat', () => {
     }
     expect(await handedOff($, w)).toBe('sonnet medium')
     expect(wasIn).toBe(true)
-    // And once: Auto off and on again, the app's model has the chat till a message is judged.
+    // And once: Auto off and on again, the app's model has the chat till a message is judged. (The level in force stays.)
     await say($, 'auto off')
     await say($, 'auto on')
     await step($, w, { turnId: 't9', index: 1 })
@@ -2236,23 +2481,36 @@ describe('around the chat', () => {
     w.app = SONNET
     await cleared($, w)
     await step($, w, { turnId: 't9' })
-    expect(w.sent.at(-1)).toBe('sonnet medium')
+    expect(w.sent.at(-1)).toBe('sonnet xhigh')
   })
 
-  test('the first request there is a subagent’s: the work is the chat’s all the same', MODEL, async ($, on) => {
-    const w = chat(on)
-    await start($)
-    await wholeTurn($, w, 'add the export button to the page', { effort: 'medium', tier: 'sonnet' })
-    await say($, 'handoff')
-    await w.clock.advance(5000)
-    expect(w.ran).toContain('clear')
-    await step($, w, { turnId: 't8', agentId: 'h1' })
-    await step($, w, { turnId: 't9' })
-    expect(w.sent.slice(-2)).toEqual(['h1 opus medium', 'sonnet medium'])
-  })
+  for (const [name, options, isListed, begins] of [
+    ['at work since before, and not listed', {}, false, false],
+    ['at work since before', {}, true, false],
+    ['begun there', {}, true, true],
+    ['begun there, and Auto picks for it too', { helpers: 'on' }, true, true],
+  ] as const)
+    test(`the first request there is a subagent’s (${name}): the work is the chat’s all the same`, withOptions(options), async ($, on) => {
+      const w = chat(on, APART)
+      await start($)
+      await wholeTurn($, w, 'add the export button to the page', { effort: 'medium', tier: 'sonnet' })
+      await say($, 'handoff')
+      await w.clock.advance(5000)
+      expect(w.ran).toContain('clear')
+      if (isListed) w.agents.push({ id: 'h1', type: 'general-purpose' })
+      w.says = HARD
+      if (begins) await $.turn.start({ turnId: 't8', agentId: 'h1', text: 'Find where the export starts.' } as never)
+      await step($, w, { turnId: 't8', agentId: 'h1' })
+      await step($, w, { turnId: 't8', agentId: 'h1', index: 1 })
+      // As the app sends it, or at what Auto picks for its own task: what goes on is not the subagent's work.
+      expect(w.sent.slice(-2)).toEqual(Array(2).fill('helpers' in options ? 'h1 opus high' : 'h1 opus xhigh'))
+      await step($, w, { turnId: 't9' })
+      await step($, w, { turnId: 't9', index: 1 })
+      expect(w.sent.slice(-2)).toEqual(['sonnet medium', 'sonnet medium'])
+    })
 
   test('where that cannot be put in force the fresh chat goes on as the app is set', MODEL, async ($, on) => {
-    const w = chat(on)
+    const w = chat(on, APART)
     await start($)
     await wholeTurn($, w, 'add the export button to the page', { effort: 'medium', tier: 'sonnet' })
     await say($, 'handoff')
@@ -2262,11 +2520,11 @@ describe('around the chat', () => {
     await step($, w, { turnId: 't9' })
     w.whenNamed = undefined
     await step($, w, { turnId: 't9', index: 1 })
-    expect(w.sent.slice(-2)).toEqual(['opus medium', 'opus medium'])
+    expect(w.sent.slice(-2)).toEqual(['opus xhigh', 'opus xhigh'])
   })
 
   test('a handoff that goes in long after it was sent brings its work all the same, unless a message judged came before it', MODEL, async ($, on) => {
-    const w = chat(on)
+    const w = chat(on, APART)
     await start($)
     for (const isFirst of [true, false]) {
       await wholeTurn($, w, 'add the export button to the page', { effort: 'medium', tier: 'sonnet' })
@@ -2295,7 +2553,7 @@ describe('around the chat', () => {
   })
 
   test('the end of the chat handed off, told late, takes nothing from the fresh one', MODEL, async ($, on) => {
-    const w = chat(on)
+    const w = chat(on, APART)
     await start($)
     await wholeTurn($, w, 'add the export button to the page', { effort: 'medium', tier: 'sonnet' })
     await say($, 'handoff')
@@ -2312,7 +2570,7 @@ describe('around the chat', () => {
   })
 
   test('a fresh chat whose start is told late goes by Auto and Save mode of the one before all the same', MODEL, async ($, on) => {
-    const w = chat(on, { app: SONNET })
+    const w = chat(on, { ...APART, app: SONNET })
     await start($)
     await wholeTurn($, w, 'find why the parser hangs', HARD)
     await say($, 'save')
@@ -2324,11 +2582,11 @@ describe('around the chat', () => {
     await wholeTurn($, w, 'find why the other parser hangs', HARD)
     expect(w.sent.at(-1)).toBe('opus high')
     await say($, 'auto off')
-    expect(await handedOff($, w)).toBe('sonnet medium')
+    expect(await handedOff($, w)).toBe('sonnet xhigh')
   })
 
   test('a handoff goes on by the settings of then: Save mode begun since holds its model and level', MODEL, async ($, on) => {
-    const w = chat(on)
+    const w = chat(on, APART)
     await start($)
     await wholeTurn($, w, 'find why the parser hangs', HARD)
     await say($, 'save')
@@ -2353,7 +2611,7 @@ describe('around the chat', () => {
   })
 
   test('a handoff called off just as it goes on does not hold up the next one', MODEL, async ($, on) => {
-    const w = chat(on)
+    const w = chat(on, APART)
     await start($)
     await wholeTurn($, w, 'add the export button to the page', { effort: 'medium', tier: 'sonnet' })
     let isOff = false
@@ -2367,7 +2625,9 @@ describe('around the chat', () => {
     await w.clock.advance(5000)
     w.whenRead = undefined
     expect(isOff).toBe(true)
-    expect(await handedOff($, w)).toMatch(/medium$/)
+    // The chat was cleared by then: none of its work is known there, and the next one starts as the app is set.
+    expect(w.ran).toContain('clear')
+    expect(await handedOff($, w)).toBe('opus xhigh')
   })
 
   test('Auto off, and Save mode, outlast a /clear and a handoff', MODEL, async ($, on) => {
@@ -3456,6 +3716,28 @@ test('the colour of the time left is of the face it is drawn on: the one given, 
   const given = (minutesLeft: number) => (cacheColor as (minutesLeft: number, ink?: object) => string | undefined)(minutesLeft, mine)
   expect([40, 15, 4, 0].map(given)).toEqual([undefined, '#111111', '#222222', '#111111'])
   expect([40, 15, 4, 0].map(minutesLeft => cacheColor(minutesLeft))).toEqual([undefined, ink().warn, ink().fault, ink().warn])
+})
+
+describe('what the band says a workflow’s subagents run at under ultracode', () => {
+  const says = (at: string) => `Ultracode がオンです。ワークフローのサブエージェントは、指定がなければ、アプリで選んだモデル${at}`
+  const [PICKED, APPS] = [says('で動きます。エフォートは自動で選びます。'), says('とエフォートで動きます。')]
+  for (const [what, helpers, app, isOff, said] of [
+    ['Helpers on', 'on', OPUS, false, PICKED],
+    ['Helpers off', 'off', OPUS, false, APPS],
+    ['Helpers on, Auto off', 'on', OPUS, true, APPS],
+    ['Helpers on, Auto paused', 'on', 'claude-fable-5-1', false, APPS],
+    ['Helpers on, the app on Haiku', 'on', 'claude-haiku-5-5', false, APPS],
+  ] as const)
+    test(what, { options: { layout: 'default', helpers } } as never, async ($, on) => {
+      const w = chat(on, { app, ultra: true, stored: { setupDone: true } })
+      await start($)
+      await w.clock.settle()
+      if (isOff) await say($, 'auto off')
+      await step($, w)
+      const band = await at($, 'desktop')
+      expect((await textsIn(band, 'dash-name')).filter(text => text.startsWith('Ultracode'))).toEqual([said])
+      await band.unmount()
+    })
 })
 
 describe('ultracode', () => {

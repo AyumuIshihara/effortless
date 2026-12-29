@@ -127,10 +127,24 @@ The effort levels (Low to Max) and the model names stay in English.
 | **the gear** | settings |
 
 Settings → Auto sets the range Auto picks within: **Min** and **Max** for every model, and **Fable/Mythos max**, a Max for
-Fable and Mythos alone (**Same as the others** by default; Mythos 5.2 is the same model as Fable 5.2, so one setting covers both). The chart beside them shows the efforts each model can then get, with the model picked too in a new chat. As with Max, a higher Min wins, except for a subagent whose effort Auto judges on its own (Helpers on), where Max wins as it always has. A level the prompt starts with ("max effort: ...") runs past both.
+Fable and Mythos alone (**Same as the others** by default; Mythos 5.2 is the same model as Fable 5.2, so one setting covers both). The chart beside them shows the efforts each model can then get, with the model picked too in a new chat. As with Max, a higher Min wins, except for a subagent whose effort Auto judges on its own (Helpers on), where Max wins as it always has. A level the prompt starts with ("max effort: ..."), or one a skill sets, runs past both, and past Save mode.
 
-With ultracode on, Auto goes on picking for each message as before. The subagents of the workflows Claude then starts run on
-the model and effort set in the app, unless the workflow gives them others; Helpers does not reach them.
+**Helpers** (off by default) has Auto pick an effort for each subagent too, by the task it was given: one the Agent tool starts,
+a fork of the chat, a teammate, a skill that runs on its own, and each agent of a workflow. Haiku judges the task, also where Jev
+is picked, and the subagent waits about a second for it. It gets medium at least, as Claude takes its answer unchecked, or your Max
+where that is lower, and keeps that effort until it is done. One that is sent more work is judged again, and goes below the effort it
+was judged at before only where Max or save mode holds it down. Its model stays as it is.
+
+An effort that the call, the workflow or the subagent's definition sets stands. So does a skill's, for the agents the chat itself
+starts in its turn and, where a subagent uses the skill, for the rest of what that subagent was asked. Whether a workflow sets one
+cannot always be told: an agent stays as Claude Code sends it where the script names that effort or a higher one for any of its
+agents, sets one that is not written out (a variable, say), runs another workflow or cannot be read, and where the agent is of a type
+that you or a plugin defined. With Helpers off, a subagent takes the chat's effort, medium at least, and a workflow's agent the one
+Claude Code sends it at. So they do where the judge gives no answer, but one judged before stays at the effort it had. With Auto off,
+all of them run as Claude Code sends them.
+
+With ultracode on, Auto goes on picking for each message as before. The subagents of the workflows Claude then starts run on the
+model set in the app and at the effort set there, or at the one Helpers picks for each, unless the workflow gives them others.
 
 Prefer it quiet? Settings → Display has a **Minimal** look with no bar: in the desktop app, what Auto picks (a press switches it off and on), the settings, Handoff, the model and effort, and the cache countdown are one line of words in the footer under the prompt. When Haiku says a fresh chat would pay off, Handoff is no longer dim there, and the handoff bar it opens says why. A terminal keeps its row of efforts, and VS Code and a phone show nothing until there is something to say. The same page sets the **Brightness** (match Claude Code, dark or light) and the **Accent** (violet, Claude orange or cherry blossom).
 
@@ -229,7 +243,7 @@ A value saved in the settings panel or the setup guide always goes before the sa
 
 A key set with `/plugin configure` is kept in Claude Code's secure storage. A key pasted in the setup guide or on the Judge page is written in plain text to `~/.config/jev/.env` (the file the jev skills read), never to a file of this repo. If Jev fails or takes longer than 3 seconds, Haiku judges that prompt. Once Jev has failed on two prompts in a row, effortless tells you why once per session for each kind of failure (out of credits, key rejected, no answer), with the reason the server gave when it sent one (a key echoed in it is masked). Test on the Judge page waits up to 15 seconds for Jev and says how long it took and, when the reply names it, which Jev version answered; an answer slower than 3 seconds counts as a failure there, since the judge would not have waited for it. A Test clears the Judge down band only when it answered with the key the judge itself uses; when the judge uses another key (this one is pasted and not saved, or TYPESAFE_API_KEY overrides it) the line ends with 「判定で使うキーとは別のキーです」 (not the key the judge uses) and the band stays.
 
-A bare "go on" ("go", "continue", 「続けて」) keeps the effort already picked, and the model, and asks no judge, unless the last reply ended on a question or the message carries a file. An approval such as "yes" or 「はい」 is judged, since it can start a big job. Start a message with `max effort: ...`, or put `effort: high` (or 「エフォート: high」) alone on its first line, and it runs at that level without a judge, as does what follows from it by itself (a background task that ends), until your next message. Where Auto picks the model too, Haiku is still asked, for the model alone. A level named in any other way (「エフォートは high で」) is left to the judge, which is told to follow it.
+A bare "go on" ("go", "continue", 「続けて」) keeps the effort already picked, and the model, and asks no judge, unless the last reply ended on a question or the message carries a file. An approval such as "yes" or 「はい」 is judged, since it can start a big job. Start a message with `max effort: ...`, or put `effort: high` (or 「エフォート: high」) alone on its first line, and it runs at that level without a judge, as does what follows from it by itself (a background task that ends), until your next message. Where Auto picks the model too, Haiku is still asked, for the model alone. A level named in any other way (「エフォートは high で」) is left to the judge, which is told to follow it. A skill that sets an effort (`effort:` in its frontmatter), or a command given one (`/code-review high`), runs at that one as if you had named it in the message (past Min, Max and Save mode), as does what follows from it by itself, until your next message.
 
 ## Keys and trust
 
@@ -319,7 +333,7 @@ prices of that day), so it was taken out in 1.73.1.
   the app's model, or on the one it was given; only a fork of the chat runs on the chat's model. A compaction runs on the
   app's model when Compact with is set to the session's model. In a terminal, a chat resumed without `--model` starts on
   the model that answered last.
-- **Haiku judges** every message there, and a subagent's task with Helpers on, also where Jev is picked.
+- **Haiku judges** every message there, also where Jev is picked.
 - **Each chat keeps what Auto picks.** Switching between the effort alone and the model too holds in this chat and for the
   chats opened later, not in the others that are open. A chat opened again does not bring its own back: in a new window it
   starts from what was set last, with `/resume` from what that window had.
@@ -408,7 +422,7 @@ The bands were tested at 80 and 120 columns.
 ## Open source
 
 effortless is MIT licensed. Like any Claude Code plugin it runs code on your machine, so the whole mod is here to read:
-[`hooks/`](hooks/). Haiku runs on your own Claude login. If you pick Jev, TypeSafe gets what the judge reads: your message (up to 4,000 characters), your message before it and the end of the last reply, and, with Helpers on, the task given to a subagent. Without Jev nothing goes to another company.
+[`hooks/`](hooks/). Haiku runs on your own Claude login. If you pick Jev, TypeSafe gets what the judge reads: your message (up to 4,000 characters), your message before it and the end of the last reply. Jev is not asked about a subagent's task: Haiku alone judges that. Without Jev nothing goes to another company.
 
 ## Develop
 

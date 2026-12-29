@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Effort for helpers on and off, on tasks where Claude sends off subagents. Every run gets a fresh copy of this repo,
 # effortless loaded with Auto on and the app at the given effort; the only difference is the Helpers setting:
-#   off = subagents run at the app's effort (what Claude Code does without effortless)
-#   on  = the judge picks each subagent's effort before it starts
+#   off = subagents run at the chat's effort, medium at least
+#   on  = the judge picks each subagent's effort by its task, medium at least
 # Billed to an API key, never your plan: put ANTHROPIC_API_KEY=... in ~/.config/effortless-bench.env.
 # Usage: bash bench/helpers/run.sh [model] [effort] [reps] [jobs] [tasks] [setups]   e.g. bash bench/helpers/run.sh opus high 2 4
 # Then:  node bench/helpers/score.cjs

@@ -21,7 +21,8 @@ export type Spent = {
   byEffort: Partial<Record<Effort, { prompts: number; cost: number }>>
   /** How often each judge decided, the time it took in all (ms), and its tokens. */
   judge: { jev: number; haiku: number; ms: number; tokens: number }
-  /** Subagents the judge picked an effort for: how many per effort, their requests, and what those cost (weighted). */
+  /** Subagents at an effort Auto gave them apart from the chat's: what they were asked to do (a task, or more work later) per effort,
+   * the requests, and what those cost (weighted). */
   helpers: { runs: Partial<Record<Effort, number>>; requests: number; cost: number }
   /** While Auto picks the model too, per model: the prompts, those the person then said did not work, the requests and
    * their cost in dollars at the public API prices. */
@@ -37,7 +38,7 @@ export type Pick = {
   effort: Effort
   /** A few words on why, shown dim in the band. */
   why: string
-  /** named: the person said the level in the prompt ("max effort: ..."). kept: the one before, no judge having answered. */
+  /** named: the person said the level in the prompt ("max effort: ..."), or a skill they used sets it. kept: the one before, no judge having answered. */
   by: 'jev' | 'haiku' | 'manual' | 'named' | 'kept'
   /** How sure the judge was of the effort, 0-1, when it said. */
   sure?: number
@@ -71,7 +72,8 @@ export type SettingsDraft = {
   handoffButton?: string
   /** off, or 40 to 80: the share of the compaction window from which an idle chat is handed off by itself: a handoff written, the chat cleared and carried on. */
   autoHandoff?: string
-  /** on: each subagent gets an effort picked by the judge before it starts; off: it runs at the chat's effort. */
+  /** on: each subagent gets an effort the judge picks for its task, at its first request; off: it runs at the chat's effort, medium at
+   * least, and a workflow's as Claude Code sends it. Either way, one that was given an effort keeps it. */
   helpers?: string
   /** effort (Auto picks the effort alone) or model (the model too). */
   autoPicks?: string
