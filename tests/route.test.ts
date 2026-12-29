@@ -3,7 +3,8 @@ import { describe, expect, mock, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
 import type { Engine } from 'claude-code/testing'
 import type { Effort, Lane } from '../types'
-import { asSpent, HANDOFF_END, HANDOFF_PROMPT, heldToModel, judgeSystem, parseVerdict, readConfig, savedText, unlessRefused } from '../hooks/register'
+import { asSpent, cacheColor, HANDOFF_END, HANDOFF_PROMPT, heldToModel, judgeSystem, parseVerdict, readConfig, savedText, unlessRefused } from '../hooks/register'
+import { accentOf, chartSvg, ink, rainbowAt, setInk, THEMES } from '../hooks/look'
 import { type Ask, dollars, LANES, LONG_CHAT, routeTo } from '../hooks/route'
 
 const OPUS = 'claude-opus-5-6'
@@ -236,7 +237,7 @@ async function reopened($: Engine, w: { chatId: string; written: Set<string> }, 
 }
 
 /** The app under the mod: a chat it runs on `app`, the judge's reply (`says`, none where null) and what each request gets. */
-function chat(on: On, over: { app?: string; stored?: Record<string, unknown>; env?: Record<string, string>; route?: unknown; picks?: 'effort' | 'model'; shared?: Record<string, unknown>; full?: boolean } = {}) {
+function chat(on: On, over: { app?: string; stored?: Record<string, unknown>; env?: Record<string, string>; route?: unknown; picks?: 'effort' | 'model'; ultra?: boolean; shared?: Record<string, unknown>; full?: boolean } = {}) {
   const w = {
     app: over.app ?? OPUS,
     says: { effort: 'low', tier: 'sonnet' } as Says,
@@ -258,18 +259,29 @@ function chat(on: On, over: { app?: string; stored?: Record<string, unknown>; en
     /** What happens as the subagents are listed. That fails where this does. */
     whenListed: undefined as (() => Promise<unknown>) | undefined,
     commands: [{ name: 'model' }, { name: 'effort' }] as { name: string; source?: string; description?: string }[],
+    /** What a command of the app's answers. */
+    answers: 'ok',
+    /** The app's settings. */
+    settings: {} as Record<string, unknown>,
     forked: [] as string[],
     /** What the chat's model was asked over the chat as it stands. */
     over: [] as { model?: string; prompt: string }[],
     seen: 60_000,
+    /** How full the plan's usage windows are, as the app tells it. */
+    limits: [] as { kind: string; percentUsed: number; resetsAt?: string }[],
     /** What happens as the length of the chat is read. */
     whenMeasured: undefined as (() => Promise<unknown>) | undefined,
+    /** What happens as the chat's messages are read. */
+    whenReadBack: undefined as (() => Promise<unknown>) | undefined,
+    /** What happens as the commands are listed. */
+    whenLookedUp: undefined as (() => Promise<unknown>) | undefined,
     /** What happens as the app's model is read. The read fails where this does. */
     whenNamed: undefined as (() => Promise<unknown>) | undefined,
     /** What happens as a part of the mod's own state is read, and what is answered instead where it says so. */
     whenRead: undefined as ((key: string) => Promise<{ deny: string } | undefined>) | undefined,
-    /** What happens as a value of the store every chat shares is read. */
+    /** What happens as a value of the store every chat shares is read, and as one is written. */
     whenStored: undefined as ((key: string) => Promise<unknown>) | undefined,
+    whenKept: undefined as ((key: string) => Promise<unknown>) | undefined,
     /** The messages that went in. */
     entered: [] as string[],
     /** The app lets none in. */
@@ -280,6 +292,8 @@ function chat(on: On, over: { app?: string; stored?: Record<string, unknown>; en
     dialog: undefined as string | undefined,
     /** The judge answers once this resolves. */
     hold: undefined as Promise<void> | undefined,
+    /** Why a fresh chat would suit now, where that is asked of a long one; it would not where null. */
+    advice: null as string | null,
     chatId: 'chat-a',
     /** The start of a cleared chat is not told by the time the /clear is back. */
     startsLate: false,
@@ -299,7 +313,8 @@ function chat(on: On, over: { app?: string; stored?: Record<string, unknown>; en
       await w.whenStored?.(e.key)
       return { value: shared[e.key] ?? null, version }
     }) as never)
-    on('store.set', ((_$: unknown, e: { key: string; value: unknown }) => {
+    on('store.set', (async (_$: unknown, e: { key: string; value: unknown }) => {
+      await w.whenKept?.(e.key)
       if (over.full) throw new Error('store unwritable')
       shared[e.key] = e.value
       return { value: { isSet: true, version: ++version } }
@@ -313,7 +328,7 @@ function chat(on: On, over: { app?: string; stored?: Record<string, unknown>; en
     if (instead) return instead
     const got = await next(e)
     if (w.written.has(e.key)) return got
-    const seeded: Record<string, unknown> = w.chatId === 'chat-a' ? { route: over.route, autoPicks: over.picks } : {}
+    const seeded: Record<string, unknown> = w.chatId === 'chat-a' ? { route: over.route, autoPicks: over.picks, isUltra: over.ultra } : {}
     return { value: { ...got.value, value: seeded[e.key] } }
   }) as never)
   on('state.set', { plugin: 'effortless' } as never, ((_$: unknown, e: { key: string }, next: (e: unknown) => unknown) => {
@@ -334,23 +349,31 @@ function chat(on: On, over: { app?: string; stored?: Record<string, unknown>; en
     await w.whenNamed?.()
     return { value: w.app } as never
   })
-  on('session.messages', () => ({ value: [{ role: 'user', text: 'build the parser' }, { role: 'assistant', text: 'Built it.' }] }) as never)
+  on('session.messages', async () => {
+    await w.whenReadBack?.()
+    return { value: [{ role: 'user', text: 'build the parser' }, { role: 'assistant', text: 'Built it.' }] } as never
+  })
   on('session.usage', async (_$, e) => {
     await w.whenMeasured?.()
     const context = { tokens: w.tokens, window: 1_000_000, percent: w.tokens === undefined ? undefined : w.tokens / 10_000 }
-    return { value: { context: (e as { breakdown?: string }).breakdown ? { ...context, breakdown: w.estimate === undefined ? undefined : { totalTokens: w.estimate } } : context } } as never
+    return { value: { context: (e as { breakdown?: string }).breakdown ? { ...context, breakdown: w.estimate === undefined ? undefined : { totalTokens: w.estimate } } : context, rateLimits: w.limits } } as never
   })
   on('session.start', (_$, e) => ({ cwd: e.cwd }) as never)
   on('session.end', (_$, e) => ({ sessionId: e.sessionId }) as never)
   on('session.compact', (_$, e) => ({ messages: e.messages }) as never)
-  on('command.list', () => ({ value: w.commands }) as never)
+  on('command.list', async () => {
+    await w.whenLookedUp?.()
+    return { value: w.commands } as never
+  })
   on('command.register', () => ({ value: undefined }) as never)
   on('classic.SessionStart', () => ({}) as never)
   on('command.run', async (_$, e) => {
     w.ran.push(e.command)
     if (e.command === 'clear') await cleared(w.engine!, w)
-    return { text: 'ok' }
+    return { text: w.answers }
   })
+  on('settings.read', () => ({ value: w.settings }) as never)
+  on('prompt.attachment', (_$, e) => ({ text: e.text }) as never)
   on('ui.status', () => ({ value: undefined }) as never)
   on('ui.toast', (_$, e) => {
     w.toasts.push(String((e as { text?: string }).text ?? e))
@@ -376,7 +399,7 @@ function chat(on: On, over: { app?: string; stored?: Record<string, unknown>; en
       w.over.push({ model: asked.model, prompt: asked.prompt })
       return { value: { isAnswered: true as const, text: `Goal: by the chat's model.\n${'x'.repeat(120)}\n${HANDOFF_END}`, usage: { ...USAGE, cache_read_input_tokens: w.seen } } } as never
     }
-    if (!asked.system?.includes('"effort"')) return { value: { isAnswered: true as const, text: '{"advise":false}', usage: USAGE } } as never
+    if (!asked.system?.includes('"effort"')) return { value: { isAnswered: true as const, text: JSON.stringify(w.advice ? { handoff: w.advice } : { advise: false }), usage: USAGE } } as never
     w.asked.push({ system: asked.system, prompt: asked.prompt, maxTokens: asked.maxTokens })
     if (w.hold) await w.hold
     if (!w.says) return { value: { isAnswered: false, reason: 'api-error', status: 529, error: 'overloaded', usage: USAGE } } as never
@@ -420,6 +443,12 @@ async function ask($: Engine, w: World, text: string, says: Says) {
 }
 const EASY = { effort: 'low', tier: 'sonnet' }
 const HARD = { effort: 'high', tier: 'opus' }
+/** A message, and the request it starts with the app on this effort: what went out. */
+async function askAt($: Engine, w: World, effort: Effort, text: string) {
+  await $.prompt.submit({ text, ...typed })
+  await step($, w, { effort })
+  return w.sent.at(-1)
+}
 
 /** The app put on another model: by its picker, or by what `source` names. */
 const pickInApp = ($: Engine, w: World, to: string, source = 'picker') => {
@@ -431,6 +460,58 @@ const pickInApp = ($: Engine, w: World, to: string, source = 'picker') => {
 const BAND = { plugin: 'effortless', surface: 'desktop', component: 'AbovePrompt', props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 12, bodyColumns: 100, scroll: { offset: 0, bodyRows: 12 }, view: {} } } as never
 async function drawn(ui: { drawn: () => Promise<unknown> }): Promise<string> {
   return JSON.stringify(await ui.drawn())
+}
+type Drawing = Awaited<ReturnType<Engine['ui']['mount']>>
+const at = ($: Engine, surface: string, component = 'AbovePrompt', props = {}) => $.ui.mount({ ...(BAND as object), surface, component, props: { ...(BAND as { props: object }).props, ...props } } as never)
+const narrowBand = ($: Engine, bodyColumns = 60) => at($, 'desktop', 'AbovePrompt', { bodyColumns })
+/** An effort picked with the terminal's button, whose /effort is left in the prompt box: the app goes on at its own. */
+async function pressEffort($: Engine, effort: Effort) {
+  const rows = await at($, 'terminal')
+  await rows.press({ key: `e-${effort}` })
+  await rows.unmount()
+}
+/** The footer of the minimal look, and the terminal's line under a reply. */
+const footerOf = ($: Engine) => at($, 'desktop', 'SessionMode', { modes: [] })
+const replyLine = ($: Engine) => at($, 'terminal', 'TurnDuration', { word: 'Baked', durationMs: 3000 })
+/** The app in a theme of its own, light or dark: the mod reads it as it draws its band. */
+const themed = (on: On, value: string) => on('config.list', () => ({ value: [{ key: 'theme', label: 'テーマ', kind: 'choice', value, provider: { kind: 'engine' }, isLocked: false }] }) as never)
+/** The chat taken up again so many minutes after its last response: what is left of its cache is known before the next. */
+const resumed = ($: Engine, minutes: number) =>
+  $.classic.SessionStart({ hook_event_name: 'SessionStart', source: 'resume', session_id: 'chat-a', seconds_since_last_response: minutes * 60, prompt_cache_likely_expired: false } as never)
+type Words = { text: string; color?: unknown }[]
+/** The words drawn, a colour at a time; what a resting pointer reads is among them. */
+const words = (node: unknown, color?: unknown): Words => {
+  if (typeof node === 'string') return [{ text: node, color }]
+  const { type, props, children = [] } = (node ?? {}) as { type?: string; props?: Record<string, unknown>; children?: unknown[] }
+  return children.flat(9).flatMap(child => words(child, type === 'Text' ? props?.color ?? color : color))
+}
+const textsOf = (node: unknown) => words(node).map(({ text }) => text)
+const textsIn = async (ui: Drawing, key?: string) => textsOf(key ? await ui.find({ key }) : await ui.drawn())
+/** The colours for a dark face and for a light one, read here, before anything is drawn in them. `letters`: those of a
+ * word of so many letters, under ultracode. */
+const FACES = [false, true].map(isLight => {
+  setInk('violet', isLight)
+  return { ...ink(), letters: Array.from({ length: 9 }, (_, length) => Array.from({ length }, (_, i) => rainbowAt(i, length))) }
+})
+setInk('violet', false)
+/** A word in every colour, a letter in each: on a dark face, or on a light one where told. */
+const rainbow = (word: string, isLight = false) => [...word].map((text, i) => ({ text, color: FACES[Number(isLight)]!.letters[word.length]![i] }))
+
+/** How often a word is among these with a colour to each letter. */
+const inRainbow = (all: Words, word: string, isLight?: boolean) => all.filter((_, i) => JSON.stringify(all.slice(i, i + word.length)) === JSON.stringify(rainbow(word, isLight))).length
+/** The pictures drawn, each with what a screen reader says of it. */
+const pictures = (node: unknown): { source: string; alt: string }[] => {
+  const { type, props, children = [] } = (node ?? {}) as { type?: string; props?: { source: string; alt: string }; children?: unknown[] }
+  return [...(type === 'Svg' ? [props!] : []), ...children.flat(9).flatMap(pictures)]
+}
+const MARKS = [1, 2, 3].flatMap(rows => Array.from({ length: rows * 5 }, (_, i) => ({ rows, at: { row: Math.floor(i / 5), col: i % 5 } })))
+  .flatMap(spot => (['auto', 'hand'] as const).flatMap(state => [false, true].map(isUltra => ({ ...spot, state, isUltra }))))
+/** The chart of dots in a band: the place it marks and how ("auto": the large dot of what Auto picked, "hand": a ring; none
+ * while it moves or the judge is at work), what a screen reader says of it, and what a resting pointer reads. */
+async function chartIn(band: Drawing) {
+  const cell = await band.find({ key: 'chart' })
+  const { source, alt } = pictures(cell)[0]!
+  return { mark: MARKS.find(chart => chartSvg(chart) === source), alt, says: textsOf(cell).join('') }
 }
 
 describe('Auto picks the model too', () => {
@@ -520,6 +601,33 @@ describe('Auto picks the model too', () => {
     await w.clock.advance(2 * 60 * 60_000)
     expect(await ask($, w, '続けて', EASY)).toBe('opus high')
     expect(w.asked).toHaveLength(1)
+  })
+
+  for (const [what, sends] of [
+    ['with Auto off', async ($: Engine, w: World) => {
+      await say($, 'auto off')
+      expect(await ask($, w, 'find why the parser hangs', HARD)).toBe('opus medium')
+      await say($, 'auto on')
+    }],
+    ['to a model Auto pauses on', async ($: Engine, w: World) => {
+      await pickInApp($, w, 'claude-opus-4-8')
+      expect(await ask($, w, 'find why the parser hangs', HARD)).toBe('claude-opus-4-8 medium')
+      await pickInApp($, w, OPUS)
+    }],
+  ] as const)
+    test(`a follow-up to a message sent ${what} is judged: what Auto picked last was for the one before that`, async ($, on) => {
+      const w = chat(on)
+      expect(await ask($, w, 'rename this one variable for me', EASY)).toBe('opus low')
+      await sends($, w)
+      expect([await ask($, w, '続けて', HARD), w.asked.length]).toEqual(['opus high', 2])
+    })
+
+  test('a follow-up with Auto switched off and on again, and nothing sent between, goes on at the same level with no judge', async ($, on) => {
+    const w = chat(on)
+    expect(await ask($, w, 'rename this one variable for me', EASY)).toBe('opus low')
+    await say($, 'auto off')
+    await say($, 'auto on')
+    expect([await ask($, w, '続けて', HARD), w.asked.length]).toEqual(['opus low', 1])
   })
 
   test('what no person typed runs where the chat is', MODEL, async ($, on) => {
@@ -830,6 +938,59 @@ describe('what changed while the judge was asked', () => {
     expect(await ask($, w, 'find why the parser hangs', HARD)).toBe('sonnet high')
     await ask($, w, 'find why the other parser hangs', HARD)
     expect(w.asked.at(-1)!.system).not.toContain('"tier"')
+  })
+})
+
+describe('what the app does not answer', () => {
+  const never = () => new Promise(() => undefined)
+  /** What went in and out by just before the five seconds it is waited for, and once they are over. */
+  async function waitedFor($: Engine, w: World, text: string) {
+    w.says = EASY
+    const sending = $.prompt.submit({ text, ...typed })
+    await w.clock.advance(4_900)
+    const seen = [w.asked.length, w.entered.length]
+    await w.clock.advance(200)
+    await sending
+    await step($, w)
+    return [...seen, w.asked.length, w.entered.length, w.sent.at(-1)]
+  }
+
+  test('the chat’s messages: the judge goes by the message alone after five seconds, and it goes in', async ($, on) => {
+    const w = chat(on)
+    await ask($, w, 'find why the parser hangs', HARD)
+    expect(w.asked.at(-1)!.prompt).toContain('Built it.')
+    w.whenReadBack = never
+    expect(await waitedFor($, w, 'rename this one variable for me')).toEqual([1, 1, 2, 2, 'opus low'])
+    expect(w.asked.at(-1)!.prompt).toContain('rename this one variable for me')
+    expect(w.asked.at(-1)!.prompt).not.toContain('Built it.')
+  })
+
+  test('which command a typed name is: after five seconds it goes in as one of the app’s own, which is not judged', async ($, on) => {
+    const w = chat(on)
+    w.commands.push({ name: 'tidy', source: 'user', description: 'Tidies a file.' })
+    expect(await ask($, w, '/tidy the parser', EASY)).toBe('opus low')
+    w.whenLookedUp = never
+    w.says = HARD
+    expect(await waitedFor($, w, '/tidy the lexer')).toEqual([1, 1, 1, 2, 'opus low'])
+  })
+
+  test('the store, as what Auto picked is kept: neither the message nor its request waits for it', async ($, on) => {
+    const w = chat(on, { shared: { toldRouted: true, setupDone: true } })
+    w.whenKept = never
+    expect(await ask($, w, 'rename this one variable for me', EASY)).toBe('opus low')
+    expect(w.toasts).toEqual([])
+  })
+
+  test('the store, as an effort picked in the app is kept: the request goes out at it after five seconds, and it is said to hold here alone', async ($, on) => {
+    const w = chat(on, { shared: { toldRouted: true, setupDone: true } })
+    await ask($, w, 'rename this one variable for me', EASY)
+    w.whenKept = never
+    const sending = step($, w, { index: 1, effort: 'high' })
+    await w.clock.advance(4_900)
+    const seen = w.sent.length
+    await w.clock.advance(200)
+    await sending
+    expect([seen, w.sent.slice(1), w.toasts[0]]).toEqual([1, ['opus high'], 'effortless: 自動のオン・オフとエフォートを保存できませんでした。この会話だけに効きます。'])
   })
 })
 
@@ -1197,7 +1358,7 @@ describe('the person’s own choice', () => {
     const w = chat(on)
     await ask($, w, 'rename this one variable for me', EASY)
     const off = await say($, 'auto')
-    expect(off).toBe('自動をオフにしました。ここからは、アプリで選んだ Opus 5.6 が答えます。エフォートは手動で選びます。')
+    expect(off).toBe('自動をオフにしました。ここからは、アプリで選んだ Opus 5.6 が答えます。エフォートは自動では変えません。')
     // The turn that runs as well.
     await step($, w, { index: 1 })
     expect(w.sent.at(-1)).toBe('opus medium')
@@ -1215,8 +1376,8 @@ describe('the person’s own choice', () => {
     expect(await ask($, w, 'rename this one variable for me', EASY)).toBe('sonnet low')
     expect(await run('auto effort')).toBe('自動をオンにしました。メッセージごとにエフォートを選びます。')
     expect(await ask($, w, 'rename that one variable too', EASY)).toBe('opus low')
-    expect(await run('auto off')).toBe('自動をオフにしました。エフォートは手動で選びます。')
-    expect(await run('auto off')).toBe('自動をオフにしました。エフォートは手動で選びます。')
+    expect(await run('auto off')).toBe('自動をオフにしました。エフォートは自動では変えません。')
+    expect(await run('auto off')).toBe('自動をオフにしました。エフォートは自動では変えません。')
     expect(await run('auto')).toBe('自動をオンにしました。メッセージごとにエフォートを選びます。')
     const unknown = await run('auto modle')
     for (const word of ['on', 'off', 'model', 'effort']) expect(unknown).toContain(`auto ${word}`)
@@ -1236,6 +1397,18 @@ describe('the person’s own choice', () => {
       // And that is what it does.
       const isJudged = says.includes('だけを選びます')
       expect(await ask($, w, 'rename this one variable for me', EASY)).toBe(`${NAMES[app] ?? app} ${isJudged ? 'low' : 'medium'}`)
+    })
+
+  for (const [app, says, went] of [
+    ['claude-haiku-5-5', 'アプリで Haiku 5.5 を選んでいる間は、エフォートを変えません。', 'claude-haiku-5-5 medium'],
+    ['claude-opus-4-8', 'アプリで Opus 4.8 を選んでいる間は、自動を一時停止します。', 'claude-opus-4-8 medium'],
+    ['claude-fable-5-2', 'メッセージごとにエフォートを選びます。', 'claude-fable-5-2 low'],
+  ] as const)
+    test(`/effortless auto on, for the effort alone, with the app on another model: it says what Auto does there, and nothing of picking a model (${app})`, async ($, on) => {
+      const w = chat(on, { app })
+      await say($, 'auto off')
+      for (const args of ['auto on', 'auto effort']) expect(await say($, args)).toBe(`自動をオンにしました。${says}`)
+      expect(await ask($, w, 'rename this one variable for me', EASY)).toBe(went)
     })
 
   test('what Auto picks is this chat’s own: another chat’s choice stays out, and is where the next chat starts', async ($, on) => {
@@ -1263,6 +1436,167 @@ describe('the person’s own choice', () => {
     expect(shared.savedSettings).toEqual({ autoPicks: 'effort' })
   })
 
+  /** A reload: what the chat keeps stays, and the module starts afresh. A mock's module goes on instead: here it is made to
+   * forget the app's effort, as it does where the model is news to it. */
+  async function reloaded($: Engine, w: World) {
+    w.written.delete('model')
+    await start($)
+    await w.clock.settle()
+  }
+  /** What another chat has set for the chats begun after it. */
+  const ELSEWHERE = {
+    byHand: { isAuto: false, pick: { model: 'opus', effort: 'max', why: 'ボタンで選択', by: 'manual' } },
+    auto: { isAuto: true, pick: { model: 'opus', effort: 'low', why: 'x', by: 'haiku' } },
+  }
+
+  test('a reload leaves a chat with Auto on as it is, whatever another chat has set since', async ($, on) => {
+    const shared: Record<string, unknown> = { toldRouted: true, setupDone: true }
+    const w = chat(on, { shared })
+    await start($)
+    expect(await ask($, w, 'rename this one variable for me', EASY)).toBe('opus low')
+    Object.assign(shared, ELSEWHERE.byHand)
+    await reloaded($, w)
+    const band = await $.ui.mount(BAND)
+    expect((await textsIn(band, 'dash-name')).slice(0, 3)).toEqual(['Opus', 'Low', 'エフォートは自動'])
+    await band.unmount()
+    expect([await ask($, w, 'find why the parser hangs', HARD), w.asked.length]).toEqual(['opus high', 2])
+  })
+
+  test('nor does it touch an effort picked by hand there, and Auto off with it', async ($, on) => {
+    const shared: Record<string, unknown> = { toldRouted: true, setupDone: true }
+    const w = chat(on, { shared })
+    await start($)
+    await ask($, w, 'rename this one variable for me', EASY)
+    await step($, w, { index: 1, effort: 'high' })
+    Object.assign(shared, ELSEWHERE.auto)
+    await reloaded($, w)
+    const band = await $.ui.mount(BAND)
+    expect((await textsIn(band, 'dash-name')).slice(0, 3)).toEqual(['Opus', 'High', '手で選択'])
+    await band.unmount()
+    expect([await askAt($, w, 'high', 'rename that one variable too'), w.asked.length]).toEqual(['opus high', 1])
+  })
+
+  test('a chat with no answer in it yet starts from what was set last, in whichever chat, after a reload too', async ($, on) => {
+    const shared: Record<string, unknown> = { toldRouted: true, setupDone: true }
+    const w = chat(on, { shared })
+    await start($)
+    Object.assign(shared, ELSEWHERE.byHand)
+    await reloaded($, w)
+    const band = await $.ui.mount(BAND)
+    expect((await textsIn(band, 'dash-name')).slice(0, 3)).toEqual(['Opus', 'Max', '手で選択'])
+    await band.unmount()
+    expect([await askAt($, w, 'max', 'rename this one variable for me'), w.asked.length]).toEqual(['opus max', 0])
+  })
+
+  for (const [what, ends] of [['a reload', reloaded], ['a /clear', cleared]] as const) {
+    test(`after ${what}, an effort changed in the app before the next message is the one it goes out at, and that is said`, async ($, on) => {
+      const w = chat(on, { stored: { setupDone: true } })
+      await start($)
+      await ask($, w, 'rename this one variable for me', EASY)
+      await step($, w, { index: 1, effort: 'high' })
+      w.toasts.length = 0
+      await ends($, w)
+      expect([await askAt($, w, 'max', 'rename that one variable too'), w.toasts]).toEqual(['opus max', ['effortless: エフォートを、アプリで選んでいる Max に合わせました。']])
+    })
+
+    test(`after ${what}, an effort picked by hand goes on where the app’s is left as it was`, async ($, on) => {
+      const w = chat(on, { stored: { setupDone: true } })
+      await start($)
+      await ask($, w, 'rename this one variable for me', EASY)
+      await step($, w, { index: 1, effort: 'high' })
+      w.toasts.length = 0
+      await ends($, w)
+      expect([await askAt($, w, 'high', 'rename that one variable too'), w.toasts, w.asked.length]).toEqual(['opus high', [], 1])
+      // As the person's, not as the app's own.
+      const band = await $.ui.mount(BAND)
+      expect((await textsIn(band, 'dash-name')).slice(0, 3)).toEqual(['Opus', 'High', '手で選択'])
+      await band.unmount()
+    })
+
+    test(`after ${what}, an effort picked with the terminal’s button alone goes on: the app’s was another already`, async ($, on) => {
+      const w = chat(on, { stored: { setupDone: true } })
+      await start($)
+      await ask($, w, 'rename this one variable for me', EASY)
+      await pressEffort($, 'max')
+      expect(await askAt($, w, 'medium', 'rename that one variable too')).toBe('opus max')
+      w.toasts.length = 0
+      await ends($, w)
+      expect([await askAt($, w, 'medium', 'and the third one as well'), w.toasts]).toEqual(['opus max', []])
+    })
+
+    test(`after ${what}, an effort picked with the terminal’s button alone gives way to one changed in the app before the next message`, async ($, on) => {
+      const w = chat(on, { stored: { setupDone: true } })
+      await start($)
+      await ask($, w, 'rename this one variable for me', EASY)
+      await pressEffort($, 'max')
+      expect(await askAt($, w, 'medium', 'rename that one variable too')).toBe('opus max')
+      w.toasts.length = 0
+      await ends($, w)
+      expect([await askAt($, w, 'high', 'and the third one as well'), w.toasts]).toEqual(['opus high', ['effortless: エフォートを、アプリで選んでいる High に合わせました。']])
+    })
+
+    test(`after ${what} and a message, an effort picked by hand goes on over another model picked in the app, whose own is another`, async ($, on) => {
+      const w = chat(on, { stored: { setupDone: true } })
+      await start($)
+      await ask($, w, 'rename this one variable for me', EASY)
+      await step($, w, { index: 1, effort: 'high' })
+      await ends($, w)
+      expect(await askAt($, w, 'high', 'rename that one variable too')).toBe('opus high')
+      w.toasts.length = 0
+      await pickInApp($, w, SONNET)
+      expect([await askAt($, w, 'medium', 'and the third one as well'), w.toasts]).toEqual(['sonnet high', []])
+    })
+
+    for (const when of ['before', 'after'] as const)
+      test(`another model picked in the app right ${when} ${what}: at the next message an effort picked by hand goes on, whatever that model’s own is`, async ($, on) => {
+        const w = chat(on, { stored: { setupDone: true } })
+        await start($)
+        await ask($, w, 'rename this one variable for me', EASY)
+        await step($, w, { index: 1, effort: 'high' })
+        w.toasts.length = 0
+        if (when === 'before') await pickInApp($, w, SONNET)
+        await ends($, w)
+        if (when === 'after') await pickInApp($, w, SONNET)
+        expect([await askAt($, w, 'medium', 'rename that one variable too'), w.toasts]).toEqual(['sonnet high', []])
+        // As the person's, with the app's own told by that request.
+        const band = await $.ui.mount(BAND)
+        expect((await textsIn(band, 'dash-name')).slice(0, 3)).toEqual(['Sonnet', 'High', '手で選択'])
+        await band.unmount()
+      })
+
+    test(`after ${what}, the same model picked in the app by its other name: an effort changed there before the next message still wins`, async ($, on) => {
+      const w = chat(on, { stored: { setupDone: true } })
+      await start($)
+      await ask($, w, 'rename this one variable for me', EASY)
+      await step($, w, { index: 1, effort: 'high' })
+      w.toasts.length = 0
+      await ends($, w)
+      await pickInApp($, w, `${OPUS}[1m]`)
+      expect([await askAt($, w, 'max', 'rename that one variable too'), w.toasts]).toEqual([`${OPUS}[1m] max`, ['effortless: エフォートを、アプリで選んでいる Max に合わせました。']])
+    })
+  }
+
+  test('an effort picked with the terminal’s button before a chat’s first message goes on after a /clear', async ($, on) => {
+    const w = chat(on, { stored: { setupDone: true } })
+    await start($)
+    await pressEffort($, 'max')
+    await cleared($, w)
+    expect([await askAt($, w, 'medium', 'rename this one variable for me'), w.toasts]).toEqual(['opus max', []])
+  })
+
+  for (const [what, before] of [
+    ['right after it opens', async () => undefined],
+    ['after the switch of model the app sets it up with', ($: Engine, w: World) => pickInApp($, w, SONNET, 'sdk')],
+    ['after a /clear', cleared],
+  ] as const)
+    test(`a window that starts from an effort picked by hand in another: the app’s own is what its first message goes out at, ${what}`, async ($, on) => {
+      const w = chat(on, { stored: { setupDone: true, ...ELSEWHERE.byHand } })
+      await start($)
+      await before($, w)
+      expect(await askAt($, w, 'medium', 'rename this one variable for me')).toBe(`${NAMES[w.app]} medium`)
+      expect(w.toasts).toEqual(['effortless: エフォートを、アプリで選んでいる Medium に合わせました。'])
+    })
+
   test('a choice the store does not take holds in this chat, and says that it does so only here', async ($, on) => {
     const w = chat(on, { shared: { toldRouted: true, setupDone: true }, full: true })
     await start($)
@@ -1272,10 +1606,57 @@ describe('the person’s own choice', () => {
   })
 
   for (const [picks, more] of [['effort', ''], ['model', '。自動では Opus に切り替えません']] as const)
-    test(`what Save mode says it does, where Auto picks ${picks === 'model' ? 'the model too' : 'the effort alone'}`, { options: { autoPicks: picks } } as never, async ($, on) => {
-      chat(on)
-      expect(await say($, 'save')).toBe(`節約モードを開始しました。上限がリセットされるまで、自動で選ぶ水準を medium 以下にします${more}`)
+    test(`what Save mode says it does, and for how long, where Auto picks ${picks === 'model' ? 'the model too' : 'the effort alone'}`, { options: { autoPicks: picks } } as never, async ($, on) => {
+      const w = chat(on)
+      const till: unknown[] = []
+      on('state.set', { plugin: 'effortless', key: 'saveUntil' } as never, ((_$: unknown, e: { value?: unknown }, next: (e: unknown) => unknown) => {
+        till.push(e.value)
+        return next(e)
+      }) as never)
+      const said = (howLong: string) => `節約モードを開始しました。${howLong}、自動で選ぶエフォートを Medium 以下に抑えます${more}`
+      expect([await say($, 'save'), till]).toEqual([said('これから 5 時間'), [w.clock.now() + 5 * 3600_000]])
+      expect(await say($, 'save')).toBe('節約モードを終了しました')
+      // With a limit close: till that is reset.
+      await say($, 'hot')
+      expect(await say($, 'save')).toBe(said('上限がリセットされるまで'))
     })
+
+  for (const [isTold, whenOff, whenOn] of [
+    [true, '上限がリセットされるまで、', '上限がリセットされるまで、'],
+    [false, 'これから 5 時間、', ''],
+  ] as const)
+    test(`Save mode’s button on the running-hot band, where the app ${isTold ? 'tells' : 'does not tell'} when the limit resets: for how long`, async ($, on) => {
+      const w = chat(on, { stored: { setupDone: true } })
+      w.limits = [{ kind: 'five_hour', percentUsed: 84, ...(isTold && { resetsAt: '2026-10-06T14:20:00Z' }) }]
+      await start($)
+      await w.clock.advance(16_000)
+      const band = await at($, 'desktop')
+      const says = async () => (await band.find({ key: 'hot-save-box' }))!.text
+      const WHAT = '自動で選ぶエフォートを Medium 以下に'
+      expect(await says()).toBe(`節約モード${whenOff}${WHAT}抑えます。`)
+      await band.press({ key: 'hot-save' })
+      expect(await says()).toBe(`節約モードを終了${whenOn}${WHAT}抑えています。`)
+      await band.unmount()
+    })
+
+  test('the running-hot band closed, then a /clear: it stays closed in the fresh chat, till that window is nearly full', async ($, on) => {
+    const w = chat(on, { stored: { setupDone: true } })
+    const isShown = async (percentUsed: number, closes = false) => {
+      w.limits = [{ kind: 'five_hour', percentUsed, resetsAt: '2026-10-06T14:20:00Z' }]
+      await w.clock.advance(16_000)
+      const band = await at($, 'desktop')
+      const isThere = Boolean(await band.find({ key: 'hot' }))
+      if (closes) await band.press({ key: 'hot-close' })
+      await band.unmount()
+      return isThere
+    }
+    await start($)
+    expect(await isShown(84, true)).toBe(true)
+    expect(await isShown(85)).toBe(false)
+    await cleared($, w)
+    expect(await isShown(86)).toBe(false)
+    expect(await isShown(96)).toBe(true)
+  })
 
   test('settings read late are kept with the chat all the same: a reload does not take what another chat has set since', async ($, on) => {
     const w = chat(on, { shared: { toldRouted: true, setupDone: true, savedSettings: { autoPicks: 'model' } } })
@@ -2006,6 +2387,24 @@ describe('around the chat', () => {
     expect(await say($, 'save')).toContain('節約モードを終了しました')
   })
 
+  test('Auto off, then a /clear: an effort Auto had picked stays with the chat it was picked in, one picked by hand goes on', async ($, on) => {
+    const w = chat(on, { stored: { setupDone: true } })
+    expect(await ask($, w, 'rename this one variable for me', EASY)).toBe('opus low')
+    await say($, 'auto off')
+    await cleared($, w)
+    await say($, 'auto on')
+    const band = await at($, 'desktop')
+    expect(await textsIn(band, 'dash-name')).toContain('次の依頼で選びます')
+    // The judge gives no answer.
+    expect(await ask($, w, 'and rename that one too', null)).toBe('opus medium')
+    await band.unmount()
+    const rows = await at($, 'terminal')
+    await rows.press({ key: 'e-max' })
+    await rows.unmount()
+    await cleared($, w)
+    expect(await ask($, w, 'then the third one as well', EASY)).toBe('opus max')
+  })
+
   test('what waited for the end of a turn is not carried into the next chat', MODEL, async ($, on) => {
     const w = chat(on)
     await ask($, w, 'find why the parser hangs', HARD)
@@ -2134,10 +2533,11 @@ describe('what is shown', () => {
     const w = chat(on)
     await ask($, w, 'rename this one variable for me', EASY)
     const band = await $.ui.mount(BAND)
-    expect(await drawn(band)).toContain('Sonnet')
-    expect(await drawn(band)).not.toContain('Opus')
+    // The model's word comes first, what a resting pointer reads after it.
+    const named = async () => (await band.find({ key: 'dash-name' }))?.text
+    expect(await named()).toMatch(/^Sonnet/)
     await ask($, w, 'find why the parser hangs', HARD)
-    expect(await drawn(band)).toContain('Opus')
+    expect(await named()).toMatch(/^Opus/)
     await band.unmount()
   })
 
@@ -2146,8 +2546,7 @@ describe('what is shown', () => {
     await start($)
     await w.clock.advance(1000)
     const band = await $.ui.mount(BAND)
-    expect(await drawn(band)).toContain('Opus')
-    expect(await drawn(band)).not.toContain('Sonnet')
+    expect((await band.find({ key: 'dash-name' }))?.text).toMatch(/^Opus/)
     await band.unmount()
     expect(await say($, 'debug')).toContain('行き先 アプリのモデル')
   })
@@ -2156,9 +2555,9 @@ describe('what is shown', () => {
     const w = chat(on)
     const band = await $.ui.mount(BAND)
     await ask($, w, 'find why the parser hangs', { ...HARD, why: '原因不明の不具合' })
-    expect(await drawn(band)).toContain('Haiku: 原因不明の不具合')
+    expect(await drawn(band)).toContain('Haiku の判定: 原因不明の不具合')
     await ask($, w, 'rename this one variable for me', { ...EASY, why: '小さな変更' })
-    expect(await drawn(band)).toContain('Haiku: 小さな変更。会話の読み直しを避けるため Opus のまま')
+    expect(await drawn(band)).toContain('Haiku の判定: 小さな変更。会話の読み直しを避けるため Opus のまま')
     await ask($, w, 'it still hangs as before', { ...HARD, redo: true, why: 'まだ直らない' })
     expect(await drawn(band)).toContain('Opus でやり直します')
     await band.unmount()
@@ -2187,14 +2586,12 @@ describe('what is shown', () => {
     chat(on)
     await say($, 'settings')
     const band = await $.ui.mount(BAND)
-    expect(await drawn(band)).not.toContain('Haiku + Jev')
     await band.press({ key: 'settings-card-judge' })
-    expect(await drawn(band)).toContain('Haiku + Jev（エフォートだけのとき）')
-    await band.press({ key: 'settings-back' })
+    expect(await drawn(band)).toContain('Jev を選んでいても Haiku が判定します')
     await band.press({ key: 'settings-card-effort' })
-    await band.select({ key: 'settings-auto-picks', value: 'effort' })
-    await band.press({ key: 'settings-back' })
-    expect(await drawn(band)).toContain('Haiku + Jev')
+    await band.press({ key: 'settings-auto-picks-effort' })
+    await band.press({ key: 'settings-card-judge' })
+    expect(await drawn(band)).not.toContain('Jev を選んでいても Haiku が判定します')
     await band.unmount()
   })
 
@@ -2204,11 +2601,1058 @@ describe('what is shown', () => {
     const band = await $.ui.mount(BAND)
     await band.press({ key: 'settings-card-effort' })
     expect(await band.find({ key: 'settings-mythos' })).toBeUndefined()
-    await band.select({ key: 'settings-auto-picks', value: 'model' })
+    await band.press({ key: 'settings-auto-picks-model' })
     await band.press({ key: 'settings-mythos' })
     await band.press({ key: 'settings-save' })
     await band.unmount()
     expect(await ask($, w, 'Mythos に設計を頼みたい', { ...HARD, use: 'mythos' })).toBe('mythos high')
     expect(await ask($, w, 'rename this one variable for me', EASY)).toBe('sonnet low')
+  })
+})
+
+describe('Auto where there is room for one button', () => {
+  /** What Auto picks, its name, what hard work goes out as where the app is on Sonnet, and what is said of it. */
+  const RANGES = [
+    ['effort', 'エフォート', 'sonnet high', 'モデルはアプリのまま、考える深さだけを選びます。'],
+    ['model', 'モデルも', 'opus high', 'やさしい依頼は Sonnet、難しい依頼は Opus で動かし、考える深さも選びます。'],
+  ] as const
+  const PLACES = [
+    ['a narrow desktop', 'dash-auto', 'default', narrowBand],
+    ['VS Code', 'dash-auto', 'default', ($: Engine) => at($, 'vscode')],
+    ['a phone', 'dash-auto', 'default', ($: Engine) => at($, 'mobile', 'AbovePrompt', { bodyColumns: 44 })],
+    ['the footer of the minimal look', 'auto', 'minimal', footerOf],
+  ] as const
+  for (const [where, key, layout, mount] of PLACES) for (const [picks, name, goes] of RANGES) {
+    test(`${where}: the button is called by what is in force (${name})`, { options: { layout, autoPicks: picks } } as never, async ($, on) => {
+      chat(on, { stored: { setupDone: true } })
+      await start($)
+      const ui = await mount($)
+      const label = async () => (await ui.find({ key }))?.props.label
+      const seen = [await label()]
+      await say($, 'auto off')
+      seen.push(await label())
+      expect(seen).toEqual([`自動: ${name}`, '自動: オフ'])
+      await ui.unmount()
+    })
+
+    test(`${where}: a press takes Auto off, the next one on again, and what it picks stays as it was set (${name})`, { options: { layout } } as never, async ($, on) => {
+      const shared: Record<string, unknown> = { toldRouted: true, setupDone: true, savedSettings: { autoPicks: picks } }
+      const w = chat(on, { app: SONNET, shared })
+      await start($)
+      const ui = await mount($)
+      await ui.press({ key })
+      const off = await ask($, w, 'find why the parser hangs', HARD)
+      const savedThen = shared.savedSettings
+      await ui.press({ key })
+      const back = await ask($, w, 'find why the other parser hangs', HARD)
+      expect({ off, savedThen, back, saved: shared.savedSettings }).toEqual({ off: 'sonnet medium', savedThen: { autoPicks: picks }, back: goes, saved: { autoPicks: picks } })
+      await ui.unmount()
+    })
+  }
+
+  test('what this chat was set to pick stays its own there, and what another chat has set since stays as well', async ($, on) => {
+    const shared: Record<string, unknown> = { toldRouted: true, setupDone: true, savedSettings: { autoPicks: 'effort' } }
+    const w = chat(on, { shared, picks: 'model' })
+    await start($)
+    const band = await narrowBand($)
+    for (let i = 0; i < 2; i++) await band.press({ key: 'dash-auto' })
+    expect([await ask($, w, 'rename this one variable for me', EASY), shared.savedSettings]).toEqual(['sonnet low', { autoPicks: 'effort' }])
+    await band.unmount()
+  })
+
+  for (const [where, key, layout, mount] of PLACES)
+    test(`${where}: on again, with the app on a model Auto does not replace: what it picks there is said, as where the three are`, withOptions({ layout }), async ($, on) => {
+      const w = chat(on, { app: 'claude-fable-5-2', stored: { setupDone: true } })
+      await start($)
+      const ui = await mount($)
+      await ui.press({ key })
+      const off = w.toasts.length
+      await ui.press({ key })
+      expect([off, w.toasts]).toEqual([0, [expect.stringContaining('アプリで Fable 5.2 を選んでいる間は、エフォートだけを選びます。')]])
+      await ui.unmount()
+    })
+
+  for (const [what, app, picks] of [['the app on a model Auto replaces', OPUS, 'model'], ['Auto to pick the effort alone', 'claude-fable-5-2', 'effort']] as const)
+    test(`on again with ${what}: there is nothing to say`, { options: { autoPicks: picks } } as never, async ($, on) => {
+      const w = chat(on, { app, stored: { setupDone: true } })
+      await start($)
+      const band = await narrowBand($)
+      for (let i = 0; i < 2; i++) await band.press({ key: 'dash-auto' })
+      expect([(await band.find({ key: 'dash-auto' }))?.props.label, w.toasts]).toEqual([`自動: ${picks === 'model' ? 'モデルも' : 'エフォート'}`, []])
+      await band.unmount()
+    })
+
+  for (const [picks, name, , says] of RANGES)
+    test(`a resting pointer reads there what is in force, and then what a press does (${name})`, { options: { autoPicks: picks } } as never, async ($, on) => {
+      chat(on, { stored: { setupDone: true } })
+      await start($)
+      const band = await narrowBand($)
+      expect((await textsIn(band)).join('')).toContain(`${says}押すとオフになります。何を選ぶかは、設定で替えられます。`)
+      await say($, 'auto off')
+      expect((await textsIn(band)).join('')).toContain(`アプリで選んだモデルとエフォートで動かします。押すと「${name}」に戻ります。何を選ぶかは、設定で替えられます。`)
+      await band.unmount()
+    })
+
+  /** A chat Auto answers on the one model, held to the other since: that was picked in the app. */
+  const held = async ($: Engine, on: On, from: string, to: string) => {
+    const w = chat(on, { app: from, stored: { setupDone: true } })
+    await start($)
+    await ask($, w, 'find why the parser hangs', from === OPUS ? HARD : EASY)
+    await pickInApp($, w, to)
+    return w
+  }
+  test('held to the model picked in the app, it says how the model is given back to Auto', MODEL, async ($, on) => {
+    await held($, on, SONNET, OPUS)
+    const band = await narrowBand($)
+    const read = (await textsIn(band)).join('')
+    expect(read).toContain('アプリで Opus 5.6 を選んだため、この会話はそのモデルのままです。オフにしてからオンに戻すと、モデルも自動に戻ります。')
+    expect(read).not.toContain('もう一度押すと')
+    await band.unmount()
+  })
+
+  for (const [where, key, layout, mount] of PLACES)
+    test(`${where}: off and on again gives the model back to Auto, where the chat was held to the one picked in the app`, withOptions({ layout }), async ($, on) => {
+      const w = await held($, on, OPUS, SONNET)
+      expect(await ask($, w, 'find why the other parser hangs', HARD)).toBe('sonnet high')
+      const ui = await mount($)
+      for (let i = 0; i < 2; i++) await ui.press({ key })
+      expect(await ask($, w, 'find why the third parser hangs', HARD)).toBe('opus high')
+      await ui.unmount()
+    })
+
+  test('the wide band keeps its three choices; there one more press on the one in force gives the model back', MODEL, async ($, on) => {
+    const w = await held($, on, OPUS, SONNET)
+    const band = await $.ui.mount(BAND)
+    const names = async () => Promise.all(['off', 'effort', 'model'].map(async range => (await band.find({ key: `dash-auto-${range}` }))?.props.label))
+    expect(await names()).toEqual(['自動: オフ', '自動: エフォート', '自動: モデルも（選択中）'])
+    expect((await textsIn(band)).join('')).toContain('を選んだため、この会話はそのモデルのままです。もう一度押すと、モデルも自動に戻ります。')
+    await band.press({ key: 'dash-auto-model' })
+    expect(await ask($, w, 'find why the other parser hangs', HARD)).toBe('opus high')
+    await band.press({ key: 'dash-auto-effort' })
+    expect(await names()).toEqual(['自動: オフ', '自動: エフォート（選択中）', '自動: モデルも'])
+    await band.unmount()
+  })
+})
+
+describe('the chart of dots: a large dot for what Auto picked, a ring for anything else', () => {
+  const ON_ULTRA = 'Ultracode がオンの間は、虹色になります。'
+  const RING = '輪が今の選択です。自動で選んだ物ではありません。'
+  const WAITS = '輪が今の選択です。判定が終わると、替わることがあります。'
+  const DOT = '大きい点が今の選択です。'
+  const hasRing = async (band: Drawing) => pictures(await band.find({ key: 'chart' }))[0]!.source.includes('fill="none"')
+  /** What is said of the mark and of ultracode, of all that is read of the chart. */
+  const said = (says: string) => [RING, WAITS, DOT].flatMap(one => (says.includes(`${one}${ON_ULTRA}`) ? [one, ON_ULTRA] : says.includes(one) ? [one] : []))
+
+  for (const [picks, rows] of [['effort', 1], ['model', 2]] as const) for (const isUltra of [false, true])
+    test(`a level the message names is a ring, and what Auto picks a dot (${picks}${isUltra ? ', under ultracode' : ''})`, { options: { autoPicks: picks } } as never, async ($, on) => {
+      const w = chat(on, { ultra: isUltra, stored: { setupDone: true } })
+      const band = await $.ui.mount(BAND)
+      const lit = isUltra ? [ON_ULTRA] : []
+      const under = isUltra ? '、Ultracode がオン' : ''
+      expect(await ask($, w, 'max effort: check every row', HARD)).toBe('opus max')
+      const named = await chartIn(band)
+      expect({ ...named, says: said(named.says) }).toEqual({ mark: { rows, at: { row: 0, col: 4 }, state: 'hand', isUltra }, alt: `Opus Max${under}`, says: [RING, ...lit] })
+      expect(await ask($, w, 'find why the parser hangs', HARD)).toBe('opus high')
+      // Past the moment in which the light goes over.
+      await w.clock.advance(3000)
+      const picked = await chartIn(band)
+      expect({ ...picked, says: said(picked.says) }).toEqual({ mark: { rows, at: { row: 0, col: 2 }, state: 'auto', isUltra }, alt: `Opus High（自動）${under}`, says: [DOT, ...lit] })
+      await band.unmount()
+    })
+
+  test('what Auto picked is the large dot, and said to be its own', async ($, on) => {
+    const w = chat(on, { stored: { setupDone: true } })
+    const band = await $.ui.mount(BAND)
+    await ask($, w, 'rename this one variable for me', EASY)
+    const { mark, alt, says } = await chartIn(band)
+    expect([mark, alt, said(says)]).toEqual([{ rows: 1, at: { row: 0, col: 0 }, state: 'auto', isUltra: false }, 'Opus Low（自動）', [DOT]])
+    await band.unmount()
+  })
+
+  for (const [what, app, sets, shown] of [
+    ['an effort picked by hand', OPUS, async ($: Engine) => {
+      const rows = await at($, 'terminal')
+      await rows.press({ key: 'e-high' })
+      await rows.unmount()
+    }, 'Opus High'],
+    ['the app’s effort with Auto off', OPUS, ($: Engine) => say($, 'auto off'), 'Opus Medium'],
+    ['the app’s effort with Auto paused', 'claude-fable-5-1', async () => undefined, 'Fable Medium'],
+  ] as const) for (const isUltra of [false, true])
+    test(`a ring is said to be no pick of Auto’s: ${what}${isUltra ? ', under ultracode' : ''}`, async ($, on) => {
+      const w = chat(on, { app, ultra: isUltra, stored: { setupDone: true } })
+      await start($)
+      await w.clock.settle()
+      await step($, w)
+      await sets($)
+      const band = await $.ui.mount(BAND)
+      const { mark, alt, says } = await chartIn(band)
+      expect([mark?.state, alt, said(says)]).toEqual(['hand', `${shown}${isUltra ? '、Ultracode がオン' : ''}`, [RING, ...(isUltra ? [ON_ULTRA] : [])]])
+      await band.unmount()
+    })
+
+  for (const isUltra of [false, true])
+    test(`while the judge is at work, the ring is said to be what is in use till it has decided${isUltra ? ', under ultracode' : ''}`, async ($, on) => {
+      const w = chat(on, { ultra: isUltra, stored: { setupDone: true } })
+      const band = await $.ui.mount(BAND)
+      await ask($, w, 'rename this one variable for me', EASY)
+      let decide = () => {}
+      w.hold = new Promise<void>(resolve => { decide = resolve })
+      const asked = ask($, w, 'find why the parser hangs', HARD)
+      await w.clock.settle()
+      const [{ alt, says }, isRing] = [await chartIn(band), await hasRing(band)]
+      decide()
+      expect(await asked).toBe('opus high')
+      expect([alt, isRing, said(says)]).toEqual(['判定中', true, [WAITS, ...(isUltra ? [ON_ULTRA] : [])]])
+      await band.unmount()
+    })
+
+  test('while the judge is at work on the first message, no mark is drawn, and none is spoken of', async ($, on) => {
+    const w = chat(on, { stored: { setupDone: true } })
+    const band = await $.ui.mount(BAND)
+    let decide = () => {}
+    w.hold = new Promise<void>(resolve => { decide = resolve })
+    const asked = ask($, w, 'rename this one variable for me', EASY)
+    await w.clock.settle()
+    const [{ alt, says }, isRing] = [await chartIn(band), await hasRing(band)]
+    decide()
+    expect(await asked).toBe('opus low')
+    expect([alt, isRing, says.includes('今の選択です')]).toEqual(['判定中', false, false])
+    await band.unmount()
+  })
+})
+
+describe('the level shown is the one that goes out', () => {
+  /** What the places the default look has say of what the chat runs at. */
+  async function shownIn($: Engine) {
+    const [band, terminal, line] = [await $.ui.mount(BAND), await at($, 'terminal'), await replyLine($)]
+    const { mark, alt } = await chartIn(band)
+    const got = {
+      band: (await textsIn(band, 'dash-name')).slice(0, 3),
+      chart: [mark?.state, mark?.at.col, alt],
+      terminal: (await textsIn(terminal)).find(text => /^(Opus|Sonnet|Fable)/.test(text)),
+      steps: (await terminal.findAll({ type: 'Button' })).filter(b => b.key?.startsWith('e-') && b.props.variant === 'primary').map(b => b.key),
+      line: (await textsIn(line)).flatMap(text => /^· (\w+)/.exec(text)?.[1] ?? [])[0],
+    }
+    for (const ui of [band, terminal, line]) await ui.unmount()
+    return got
+  }
+  const LEFT = [
+    ['the effort Auto picked last', 'effort', 'rename this one variable for me', 'opus low', 'Low'],
+    ['the model and the effort Auto picked last', 'model', 'rename this one variable for me', 'sonnet low', 'Low'],
+    ['a level a message named', 'effort', 'max effort: check every row', 'opus max', 'Max'],
+  ] as const
+
+  for (const [what, picks, text, went, name] of LEFT) {
+    test(`Auto off: the app’s, not ${what}, on the band, its chart and the terminal`, { options: { autoPicks: picks } } as never, async ($, on) => {
+      const w = chat(on, { stored: { setupDone: true } })
+      expect(await ask($, w, text, EASY)).toBe(went)
+      await say($, 'auto off')
+      await step($, w)
+      expect(w.sent.at(-1)).toBe('opus medium')
+      expect(await shownIn($)).toEqual({ band: ['Opus', 'Medium', '自動はオフ'], chart: ['hand', 1, 'Opus Medium'], terminal: 'Opus Medium', steps: ['e-medium'], line: 'Medium' })
+    })
+
+    test(`Auto paused: the app’s, not ${what}, on the band, its chart and the terminal`, { options: { autoPicks: picks } } as never, async ($, on) => {
+      const w = chat(on, { stored: { setupDone: true } })
+      expect(await ask($, w, text, EASY)).toBe(went)
+      await pickInApp($, w, 'claude-fable-5-1')
+      await step($, w)
+      expect(w.sent.at(-1)).toBe('claude-fable-5-1 medium')
+      expect(await shownIn($)).toEqual({ band: ['Fable', 'Medium', '自動は一時停止中'], chart: ['hand', 1, 'Fable Medium'], terminal: 'Fable Medium · 自動は一時停止中', steps: ['e-medium'], line: 'Medium' })
+    })
+
+    for (const stops of ['off', 'paused'] as const)
+      test(`Auto ${stops}: the footer of the minimal look says the app’s as well, not ${what}`, { options: { layout: 'minimal', autoPicks: picks } } as never, async ($, on) => {
+        const w = chat(on, { stored: { setupDone: true } })
+        expect(await ask($, w, text, EASY)).toBe(went)
+        if (stops === 'off') await say($, 'auto off')
+        else await pickInApp($, w, 'claude-fable-5-1')
+        await step($, w)
+        const footer = await footerOf($)
+        const level = (await textsIn(footer)).find(said => /^(Opus|Fable)/.test(said))
+        expect(level).toMatch(stops === 'off' ? /^Opus Medium$/ : /^Fable( 5\.1)? Medium\b/)
+        expect(level).not.toContain(name)
+        await footer.unmount()
+      })
+  }
+
+  for (const isOn of [true, false]) {
+    const stops = isOn ? ' · 自動は一時停止中' : ''
+    /** An effort picked by hand, and then a model Auto pauses on. */
+    const paused = async ($: Engine, w: World) => {
+      await ask($, w, 'rename this one variable for me', EASY)
+      await pressEffort($, 'max')
+      expect(await askAt($, w, 'medium', 'rename that one variable too')).toBe('opus max')
+      if (isOn) await say($, 'auto on')
+      await pickInApp($, w, 'claude-opus-4-8')
+      await step($, w)
+      expect(w.sent.at(-1)).toBe('claude-opus-4-8 medium')
+    }
+    test(`on a model Auto pauses on: the app’s, not an effort picked by hand before, on the band, its chart and the terminal (Auto ${isOn ? 'on' : 'off'})`, async ($, on) => {
+      const w = chat(on, { stored: { setupDone: true } })
+      await paused($, w)
+      expect(await shownIn($)).toEqual({ band: ['Opus', 'Medium', isOn ? '自動は一時停止中' : '自動はオフ'], chart: ['hand', 1, 'Opus Medium'], terminal: `Opus Medium${stops}`, steps: ['e-medium'], line: 'Medium' })
+    })
+
+    test(`on a model Auto pauses on: the footer of the minimal look says the app’s as well, not an effort picked by hand before (Auto ${isOn ? 'on' : 'off'})`, { options: { layout: 'minimal' } } as never, async ($, on) => {
+      const w = chat(on, { stored: { setupDone: true } })
+      await paused($, w)
+      const footer = await footerOf($)
+      expect((await textsIn(footer)).find(text => text.startsWith('Opus'))).toBe(`Opus Medium${stops}`)
+      await footer.unmount()
+    })
+  }
+
+  test('on Haiku the terminal gives no reason for an effort picked by hand before: the app’s goes out', { options: { layout: 'minimal', hide: 'swamp' } } as never, async ($, on) => {
+    const w = chat(on, { stored: { setupDone: true } })
+    await ask($, w, 'rename this one variable for me', EASY)
+    await pressEffort($, 'medium')
+    const rows = await at($, 'terminal')
+    const reason = async () => (await textsIn(rows)).filter(text => /手動|アプリの設定/.test(text))
+    const seen = [await reason()]
+    await pickInApp($, w, 'claude-haiku-5-5')
+    await step($, w)
+    seen.push(await reason())
+    expect([w.sent.at(-1), seen]).toEqual(['claude-haiku-5-5 medium', [['手動: ボタンで選択'], ['アプリの設定のまま']]])
+    await rows.unmount()
+  })
+
+  for (const [what, sets] of [
+    ['after a /clear', async ($: Engine, w: World) => {
+      await ask($, w, 'rename this one variable for me', EASY)
+      await cleared($, w)
+    }],
+    ['switched on after a message sent with it off', async ($: Engine, w: World) => {
+      await say($, 'auto off')
+      await ask($, w, 'rename this one variable for me', EASY)
+      await say($, 'auto on')
+    }],
+  ] as const)
+    test(`Auto with nothing picked yet, ${what}: neither the terminal nor the settings say the app’s effort is in use`, async ($, on) => {
+      const w = chat(on, { stored: { setupDone: true } })
+      await sets($, w)
+      const terminal = await at($, 'terminal')
+      const steps = (await terminal.findAll({ type: 'Button' })).filter(b => b.key?.startsWith('e-')).map(b => b.props.variant)
+      const isSaid = (await textsIn(terminal)).includes('次の依頼で選びます')
+      await terminal.unmount()
+      await say($, 'settings')
+      const panel = await $.ui.mount(BAND)
+      await panel.press({ key: 'settings-card-effort' })
+      const plan = await panel.find({ key: 'settings-plan' })
+      const now = [textsOf(plan).join(''), pictures(plan)[0]!.alt].map(said => said.includes('今は'))
+      expect({ steps, isSaid, now }).toEqual({ steps: Array(5).fill(undefined), isSaid: true, now: [false, false] })
+      await panel.unmount()
+    })
+
+  for (const isOn of [true, false])
+    test(`on Haiku the terminal’s line under a reply says nothing of an effort, nor of Auto (Auto ${isOn ? 'on' : 'off'})`, async ($, on) => {
+      const w = chat(on, { app: 'claude-haiku-5-5', stored: { setupDone: true } })
+      if (!isOn) await say($, 'auto off')
+      await ask($, w, 'rename this one variable for me', EASY)
+      const line = await replyLine($)
+      expect((await textsIn(line)).filter(text => !text.startsWith('· キャッシュ'))).toEqual(['Baked 3秒'])
+      await line.unmount()
+    })
+
+  test('a reply the judge gave no verdict for: the line under it says the app’s effort, which it ran at', async ($, on) => {
+    const w = chat(on, { stored: { setupDone: true } })
+    expect(await ask($, w, 'rename this one variable for me', null)).toBe('opus medium')
+    const line = await replyLine($)
+    expect(await textsIn(line)).toContain('· Medium')
+    await line.unmount()
+  })
+
+  for (const [stops, to, name, says] of [['off', SONNET, 'Sonnet', '自動はオフ'], ['paused', 'claude-opus-4-8', 'Opus', '自動は一時停止中']] as const) {
+    const more = stops === 'paused' ? ` · ${says}` : ''
+    /** The app put on that model since the last request. */
+    const moved = async ($: Engine, w: World) => {
+      await ask($, w, 'rename this one variable for me', EASY)
+      if (stops === 'off') await say($, 'auto off')
+      await step($, w)
+      await pickInApp($, w, to)
+    }
+    test(`Auto ${stops}, another model picked in the app: no effort is said of it till its first request tells the app’s`, async ($, on) => {
+      const w = chat(on, { stored: { setupDone: true } })
+      await moved($, w)
+      const { band, ...before } = await shownIn($)
+      expect({ ...before, band: band.slice(0, 2) }).toEqual({
+        band: [name, stops === 'off' ? 'アプリの設定のまま' : says], chart: [undefined, undefined, 'アプリの設定のまま'], terminal: `${name}${more}`, steps: [], line: undefined,
+      })
+      await step($, w, { effort: 'high' })
+      expect(await shownIn($)).toEqual({ band: [name, 'High', says], chart: ['hand', 2, `${name} High`], terminal: `${name} High${more}`, steps: ['e-high'], line: 'High' })
+    })
+
+    test(`Auto ${stops}, another model picked in the app: nor in the footer of the minimal look`, { options: { layout: 'minimal' } } as never, async ($, on) => {
+      const w = chat(on, { stored: { setupDone: true } })
+      await moved($, w)
+      const footer = await footerOf($)
+      const level = async () => (await textsIn(footer)).find(text => text.startsWith(name))
+      const seen = [await level()]
+      await step($, w, { effort: 'high' })
+      seen.push(await level())
+      expect(seen).toEqual([stops === 'off' ? 'Sonnet · アプリの設定のまま' : `Opus${more}`, `${name} High${more}`])
+      await footer.unmount()
+    })
+  }
+
+  test('Auto off, the same model picked in the app by another name: its effort stays shown', async ($, on) => {
+    const w = chat(on, { stored: { setupDone: true } })
+    await say($, 'auto off')
+    await ask($, w, 'rename this one variable for me', EASY)
+    await pickInApp($, w, `${OPUS}[1m]`)
+    expect(await shownIn($)).toMatchObject({ band: ['Opus', 'Medium', '自動はオフ'], steps: ['e-medium'] })
+  })
+
+  test('Auto on, another model picked in the app: the terminal says what /effort is once its first request tells it', async ($, on) => {
+    const w = chat(on, { stored: { setupDone: true } })
+    await ask($, w, 'rename this one variable for me', EASY)
+    const rows = await at($, 'terminal')
+    const note = async () => (await textsIn(rows)).find(text => text.startsWith('/effort'))
+    const seen = [await note()]
+    await pickInApp($, w, SONNET)
+    seen.push(await note())
+    await step($, w, { effort: 'high' })
+    seen.push(await note())
+    expect(seen).toEqual(['/effort は Medium', undefined, '/effort は High'])
+    await rows.unmount()
+  })
+
+  test('Auto off: the chart in the settings says the app’s as well', async ($, on) => {
+    const w = chat(on, { stored: { setupDone: true } })
+    await ask($, w, 'rename this one variable for me', EASY)
+    await say($, 'auto off')
+    await step($, w)
+    await say($, 'settings')
+    const panel = await $.ui.mount(BAND)
+    await panel.press({ key: 'settings-card-effort' })
+    expect((await textsIn(panel, 'settings-plan')).join('')).toContain('今は Medium。')
+    await panel.unmount()
+  })
+
+  test('on again, what Auto picked last is back; and an effort picked by hand stays shown with Auto off', async ($, on) => {
+    const w = chat(on, { stored: { setupDone: true } })
+    await ask($, w, 'rename this one variable for me', EASY)
+    await say($, 'auto off')
+    await step($, w)
+    await say($, 'auto on')
+    expect(await shownIn($)).toMatchObject({ band: ['Opus', 'Low', 'エフォートは自動'], chart: ['auto', 0, 'Opus Low（自動）'], steps: ['e-low'], line: 'Low' })
+    const rows = await at($, 'terminal')
+    await rows.press({ key: 'e-xhigh' })
+    await rows.unmount()
+    await step($, w)
+    expect(w.sent.at(-1)).toBe('opus xhigh')
+    expect(await shownIn($)).toMatchObject({ band: ['Opus', 'XHigh', '手で選択'], chart: ['hand', 3, 'Opus XHigh'], steps: ['e-xhigh'], line: 'XHigh' })
+  })
+})
+
+describe('the guide’s first step with Auto off', () => {
+  const WAYS = ['setup-range-effort', 'setup-range-model']
+  /** The guide open in a chat where Auto is off. */
+  async function opened($: Engine, on: On, surface: string) {
+    const w = chat(on, { stored: { setupDone: true } })
+    await start($)
+    await say($, 'auto off')
+    await say($, 'setup')
+    return { w, guide: await at($, surface) }
+  }
+  /** How a way is drawn, but for its name. */
+  const lookOf = async (guide: Drawing, key: string) => {
+    const { key: _, label: __, ...look } = (await guide.find({ key }))!.props as Record<string, unknown>
+    return look
+  }
+  /** Whether a dot is lit in the picture of each way; none is where there is no picture. */
+  const litIn = async (guide: Drawing) =>
+    Promise.all(WAYS.map(async key => pictures(await guide.find({ key })).some(({ source }) => [...source.matchAll(/(?:fill|stroke)="(#\w+)"/g)].some(m => m[1] !== FACES[0]!.dot))))
+
+  for (const surface of ['desktop', 'vscode', 'terminal'] as const) {
+    for (const picks of ['effort', 'model'] as const)
+      test(`neither way is the one picked, and it is said that a press switches Auto on (${surface}, Auto last on ${picks})`, { options: { autoPicks: picks } } as never, async ($, on) => {
+        const { guide } = await opened($, on, surface)
+        const labels = await Promise.all(WAYS.map(async key => (await guide.find({ key }))?.props.label))
+        expect([labels, await litIn(guide)]).toEqual([['エフォート', 'モデルも'], [false, false]])
+        expect(await lookOf(guide, WAYS[0]!)).toEqual(await lookOf(guide, WAYS[1]!))
+        expect((await textsIn(guide)).join('')).toContain('自動は今オフです。どちらかを選ぶと、オンになります。')
+        await guide.unmount()
+      })
+
+    test(`gone past with no press on either, Auto stays off (${surface})`, async ($, on) => {
+      const { w, guide } = await opened($, on, surface)
+      await guide.press({ key: 'setup-next' })
+      expect(await guide.find({ key: WAYS[0]! })).toBeUndefined()
+      expect(await guide.find({ key: 'setup-back' })).toBeDefined()
+      expect(await ask($, w, 'find why the parser hangs', HARD)).toBe('opus medium')
+      expect(w.asked).toEqual([])
+      await guide.unmount()
+    })
+  }
+
+  test('a press on one of them switches Auto on and marks it, and a guide opened with Auto on has its mark', async ($, on) => {
+    const { w, guide } = await opened($, on, 'desktop')
+    const marks = async (ui: Drawing) => [await Promise.all(WAYS.map(async key => (await ui.find({ key }))?.props.label)), await litIn(ui)]
+    await guide.press({ key: 'setup-range-model' })
+    expect(await marks(guide)).toEqual([['エフォート', 'モデルも（選択中）'], [false, true]])
+    expect((await textsIn(guide)).join('')).not.toContain('自動は今オフです')
+    expect(await ask($, w, 'rename this one variable for me', EASY)).toBe('sonnet low')
+    await guide.press({ key: 'setup-range-effort' })
+    await guide.press({ key: 'setup-next' })
+    await guide.unmount()
+    await say($, 'setup')
+    const again = await at($, 'desktop')
+    expect(await marks(again)).toEqual([['エフォート（選択中）', 'モデルも'], [true, false]])
+    expect((await textsIn(again)).join('')).not.toContain('自動は今オフです')
+    await again.unmount()
+  })
+})
+
+test('a change is shown for its two and a half seconds, though another came just before it', { options: { layout: 'minimal' } } as never, async ($, on) => {
+  const w = chat(on, { stored: { setupDone: true } })
+  await start($)
+  const footer = await footerOf($)
+  const level = async () => (await textsIn(footer)).find(text => /^(Opus|Low|Medium|High)\b/.test(text))
+  await ask($, w, 'rename this one variable for me', { effort: 'low' })
+  await ask($, w, 'find why the parser hangs', { effort: 'high' })
+  expect(await level()).toBe('Low → High')
+  await w.clock.advance(1500)
+  await ask($, w, 'add the export button to the page', { effort: 'medium' })
+  const seen = [await level()]
+  // The first change is 2.7 s old by now, and the second 1.2 s, then 2.4 and 2.6.
+  for (const ms of [1200, 1200, 200]) {
+    await w.clock.advance(ms)
+    seen.push(await level())
+  }
+  expect(seen).toEqual(['High → Medium', 'High → Medium', 'High → Medium', 'Opus Medium'])
+  await footer.unmount()
+})
+
+describe('the settings’ chart, and Haiku', () => {
+  const HEADS = ['この設定で選ばれる範囲', '新しい会話で選ばれる範囲', 'Opus・Sonnet のときの範囲']
+  /** The page of the settings about the effort, over the chat as it is. */
+  async function effortPage($: Engine, w: World) {
+    await w.clock.settle()
+    await say($, 'settings')
+    const panel = await $.ui.mount(BAND)
+    await panel.press({ key: 'settings-card-effort' })
+    return panel
+  }
+  const headOf = async (panel: Drawing) => (await textsIn(panel)).filter(text => HEADS.includes(text))
+
+  for (const [app, head] of [
+    [OPUS, '新しい会話で選ばれる範囲'],
+    [SONNET, '新しい会話で選ばれる範囲'],
+    ['claude-haiku-5-5', 'Opus・Sonnet のときの範囲'],
+    ['claude-fable-5-2', 'Opus・Sonnet のときの範囲'],
+    ['claude-opus-5-5', 'Opus・Sonnet のときの範囲'],
+  ] as const)
+    test(`what the levels in the chart are of is said over it, where the model is picked too (${app})`, async ($, on) => {
+      const w = chat(on, { app, stored: { setupDone: true } })
+      await start($)
+      const panel = await effortPage($, w)
+      // For the effort alone, as it was; then as picked there, saved or not.
+      const seen = [await headOf(panel)]
+      await panel.press({ key: 'settings-auto-picks-model' })
+      seen.push(await headOf(panel))
+      expect(seen).toEqual([['この設定で選ばれる範囲'], [head]])
+      await panel.unmount()
+    })
+
+  test('Mythos at work: its row says so and what it costs, and no more', withOptions({ mythos: 'on' }), async ($, on) => {
+    const w = chat(on, { stored: { setupDone: true } })
+    await start($)
+    let panel = await effortPage($, w)
+    const row = async () => (await textsIn(panel, 'settings-plan')).join('')
+    expect(await row()).toContain('Opus の Max でうまくいかなかったとき（費用は 2〜4 倍）')
+    await panel.press({ key: 'settings-close' })
+    await panel.unmount()
+    expect(await ask($, w, 'Mythos に設計を頼みたい', { effort: 'max', tier: 'opus', use: 'mythos' })).toBe('mythos max')
+    panel = await effortPage($, w)
+    expect(await row()).toContain('今は Max。費用は Opus の 2〜4 倍です。')
+    expect(await row()).not.toContain('うまくいかなかったとき')
+    expect(await row()).not.toContain('（費用は 2〜4 倍）')
+    await panel.unmount()
+  })
+
+  for (const [isOn, says, other] of [
+    [true, '自動は一時停止中', '自動をオンにしても一時停止します'],
+    [false, '自動をオンにしても一時停止します', '自動は一時停止中'],
+  ] as const)
+    test(`on a model Auto pauses on, the row of the chart says that it is paused, or that it would be (Auto ${isOn ? 'on' : 'off'})`, async ($, on) => {
+      const w = chat(on, { app: 'claude-opus-4-8', stored: { setupDone: true } })
+      await start($)
+      if (!isOn) await say($, 'auto off')
+      const panel = await effortPage($, w)
+      const row = (await textsIn(panel, 'settings-plan')).join('')
+      expect([row.includes(says), row.includes(other)]).toEqual([true, false])
+      await panel.unmount()
+    })
+
+  test('on Haiku Auto picks nothing, and it is never said to have no effort', async ($, on) => {
+    const w = chat(on, { app: 'claude-haiku-5-5', stored: { setupDone: true } })
+    await start($)
+    await w.clock.settle()
+    expect(await ask($, w, 'rename this one variable for me', EASY)).toBe('claude-haiku-5-5 medium')
+    const band = await $.ui.mount(BAND)
+    const seen = { chart: (await chartIn(band)).alt, name: await textsIn(band, 'dash-name'), all: await drawn(band) }
+    await band.unmount()
+    const panel = await effortPage($, w)
+    const row = (await textsIn(panel, 'settings-plan')).join('')
+    expect(seen.chart).toBe('自動の対象外（アプリの設定のまま）')
+    expect(seen.name).toContain('Haiku では自動で選びません。エフォートはアプリの設定のままです。')
+    expect(row).toContain('自動の対象外（アプリの設定のまま）')
+    for (const said of [seen.all, await drawn(panel)]) expect(said).not.toMatch(/エフォートがありません|エフォートがない/)
+    await panel.unmount()
+  })
+
+  for (const [appearance, app, face] of [['dark', 'light', 'dark'], ['light', 'dark', 'light'], ['auto', 'light', 'light'], ['auto', 'dark', 'dark']] as const)
+    test(`the accents to pick from are in the colours of the face they lie on, whatever is picked for later (${appearance}, in a ${app} app)`, { options: { appearance } } as never, async ($, on) => {
+      const w = chat(on, { stored: { setupDone: true } })
+      themed(on, app)
+      await start($)
+      const band = await $.ui.mount(BAND)
+      await w.clock.advance(100)
+      await band.unmount()
+      await say($, 'settings')
+      const panel = await $.ui.mount(BAND)
+      await panel.press({ key: 'settings-card-show' })
+      /** Which of the accents are drawn, and for which face. */
+      const swatches = async () => Promise.all(THEMES.map(async theme => {
+        const source = pictures(await panel.find({ key: `settings-theme-${theme}` }))[0]!.source
+        return [false, true].filter(light => source.includes(`"${accentOf(theme, light)}"`)).map(light => `${theme} ${light ? 'light' : 'dark'}`).join()
+      }))
+      const seen = [await swatches()]
+      for (const other of ['dark', 'light', 'auto']) {
+        await panel.press({ key: `settings-appearance-${other}` })
+        seen.push(await swatches())
+      }
+      expect(seen).toEqual(seen.map(() => THEMES.map(theme => `${theme} ${face}`)))
+      await panel.unmount()
+    })
+})
+
+describe('what is drawn straight on the app’s own face', () => {
+  /** The colours of the words that start so. */
+  const colours = async (ui: Drawing, start: string) => [...new Set(words(await ui.drawn()).filter(({ text }) => text.startsWith(start)).map(({ color }) => color))]
+
+  for (const [app, faces] of [['light', 'dark'], ['dark', 'light'], ['light', 'auto'], ['dark', 'auto']] as const) {
+    const isLight = app === 'light'
+    const face = FACES[Number(isLight)]!
+    const where = `a ${app} app, the mod’s own faces set to ${faces}`
+    const LOOK = { options: { layout: 'minimal', autoPicks: 'effort', appearance: faces } } as never
+    /** The chat under that app, whose theme the mod has had the time to read: the footer, and the terminal's line. */
+    async function opened($: Engine, on: On, isUltra = false) {
+      const w = chat(on, { ultra: isUltra, stored: { setupDone: true } })
+      themed(on, app)
+      await start($)
+      const band = await $.ui.mount(BAND)
+      await w.clock.advance(100)
+      const places = [await footerOf($), await replyLine($)]
+      return { w, places, close: () => Promise.all([band, ...places].map(ui => ui.unmount())) }
+    }
+
+    test(`${where}: a change of the effort, and save mode, in the accent and the amber of the app’s`, { options: { ...(LOOK as { options: object }).options, theme: 'rose' } } as never, async ($, on) => {
+      const { w, places: [footer, line], close } = await opened($, on)
+      await ask($, w, 'rename this one variable for me', EASY)
+      await ask($, w, 'find why the parser hangs', HARD)
+      const seen = { moved: await colours(footer!, 'Low → High'), line: await colours(line!, '· High') }
+      await w.clock.advance(3000)
+      await say($, 'save')
+      const accent = accentOf('rose', isLight)
+      expect({ ...seen, saving: await colours(footer!, 'Opus High') }).toEqual({ moved: [accent], line: [accent], saving: [face.warn] })
+      await close()
+    })
+
+    test(`${where}: the cache as it runs out, in the amber and the red of the app’s`, { ...(LOOK as object), timeoutMs: 20_000 } as never, async ($, on) => {
+      const { w, places, close } = await opened($, on)
+      await resumed($, 45)
+      const seen = async (left: string) => [await colours(places[0]!, `キャッシュ ${left}`), await colours(places[1]!, `· キャッシュ ${left}`)]
+      const late = await seen('14分')
+      await w.clock.advance(10.5 * 60_000)
+      expect([late, await seen('4分')]).toEqual([[[face.warn], [face.warn]], [[face.fault], [face.fault]]])
+      await close()
+    })
+
+    test(`${where}: ultracode in the colours of the app’s`, LOOK, async ($, on) => {
+      const { w, places, close } = await opened($, on, true)
+      await ask($, w, 'rename this one variable for me', EASY)
+      const seen = await Promise.all(places.map(async ui => {
+        const all = words(await ui.drawn())
+        return [isLight, !isLight].map(light => inRainbow(all, 'Low', light))
+      }))
+      expect(seen).toEqual([[1, 0], [1, 0]])
+      await close()
+    })
+  }
+
+  test('Auto paused: the footer of the minimal look says so after the level', { options: { layout: 'minimal' } } as never, async ($, on) => {
+    const w = chat(on, { app: 'claude-fable-5-1', stored: { setupDone: true } })
+    await start($)
+    await w.clock.settle()
+    await step($, w)
+    const footer = await footerOf($)
+    expect((await textsIn(footer)).join(' ')).toMatch(/(^| )Fable( 5\.1)? Medium · 自動は一時停止中( |$)/)
+    await footer.unmount()
+  })
+})
+
+describe('save mode where Auto picks nothing', () => {
+  for (const [what, app] of [['on Haiku', 'claude-haiku-5-5'], ['on a model Auto pauses on', 'claude-opus-4-8']] as const) {
+    test(`${what} it holds nothing down: neither the band nor its narrow one says so`, async ($, on) => {
+      const w = chat(on, { stored: { setupDone: true } })
+      await ask($, w, 'add the export button to the page', { effort: 'medium', tier: 'opus' })
+      await say($, 'save')
+      const seen = async () => {
+        const [wide, narrow] = [await $.ui.mount(BAND), await narrowBand($)]
+        const said = [(await textsIn(wide, 'dash-name')).some(text => text.startsWith('節約モード中です')), (await textsIn(narrow, 'dash-name')).includes('節約')]
+        for (const band of [wide, narrow]) await band.unmount()
+        return said
+      }
+      const held = await seen()
+      await pickInApp($, w, app)
+      await step($, w)
+      expect([held, await seen()]).toEqual([[true, true], [false, false]])
+    })
+
+    test(`${what} the footer of the minimal look is not in the amber of an effort held down`, { options: { layout: 'minimal' } } as never, async ($, on) => {
+      const w = chat(on, { stored: { setupDone: true } })
+      await ask($, w, 'add the export button to the page', { effort: 'medium', tier: 'opus' })
+      await say($, 'save')
+      const footer = await footerOf($)
+      const colour = async () => words(await footer.drawn()).filter(({ text }) => /^(Opus|Haiku)/.test(text)).map(({ color }) => color)
+      const held = await colour()
+      await pickInApp($, w, app)
+      await step($, w)
+      expect([held, await colour()]).toEqual([[FACES[0]!.warn], [undefined]])
+      await footer.unmount()
+    })
+  }
+})
+
+describe('a band too narrow for a line of small words', () => {
+  const PAUSED = ['停止中', '自動は一時停止中']
+  const SAVING = ['節約', '節約モード']
+  /** What the band says after the effort, at widths from a narrow one to a wide one. */
+  async function saidAfter($: Engine, level: string) {
+    const seen: (string | undefined)[] = []
+    for (let columns = 44; columns <= 100; columns += 4) {
+      const band = await narrowBand($, columns)
+      const [, effort, next] = await textsIn(band, 'dash-name')
+      expect(effort).toBe(level)
+      seen.push(next)
+      await band.unmount()
+    }
+    return seen
+  }
+
+  for (const [what, [short, long], app, sets] of [
+    ['Auto paused', PAUSED, 'claude-fable-5-1', async () => undefined],
+    ['save mode', SAVING, OPUS, ($: Engine) => say($, 'save')],
+  ] as const)
+    test(`${what} is said at every width: after the effort, and in short where that has the second line`, async ($, on) => {
+      const w = chat(on, { app, stored: { setupDone: true } })
+      await start($)
+      await w.clock.settle()
+      await ask($, w, 'add the export button to the page', { effort: 'medium', tier: 'opus' })
+      await sets($)
+      const seen = await saidAfter($, 'Medium')
+      expect([[...new Set(seen)].sort(), seen.at(-1)]).toEqual([[short, long].sort(), long])
+    })
+
+  for (const [what, app, sets] of [
+    ['Auto at work', OPUS, async () => undefined],
+    ['Auto off on a model it would pause on', 'claude-fable-5-1', ($: Engine) => say($, 'auto off')],
+    ['save mode with Auto off', OPUS, async ($: Engine) => { await say($, 'save'); await say($, 'auto off') }],
+  ] as const)
+    test(`neither is said where it is not so: ${what}`, async ($, on) => {
+      const w = chat(on, { app, stored: { setupDone: true } })
+      await start($)
+      await w.clock.settle()
+      await ask($, w, 'add the export button to the page', { effort: 'medium', tier: 'opus' })
+      await sets($)
+      const seen = await saidAfter($, 'Medium')
+      expect(seen.filter(said => [...PAUSED, ...SAVING].includes(said ?? ''))).toEqual([])
+    })
+})
+
+for (const surface of ['vscode', 'mobile'] as const) {
+  test(`a button with a key of its own has it where only its name is drawn: the handoff that is advised (${surface})`, async ($, on) => {
+    const w = chat(on, { stored: { setupDone: true } })
+    await start($)
+    w.tokens = 450_000
+    const band = await at($, surface)
+    const key = async () => (await band.find({ key: 'dash-handoff' }))?.props.hotkey
+    // Where nothing advises it, the button takes no key.
+    expect(await key()).toBeUndefined()
+    w.advice = '前の作業は終わっています'
+    for (let i = 0; i < 4; i++) {
+      await ask($, w, `add the export button to page ${i}`, { effort: 'medium', tier: 'opus' })
+      await turn($, `t${i}`)
+      await w.clock.settle()
+    }
+    expect(await key()).toBe('h')
+    await band.unmount()
+  })
+
+  test(`and so has the one that calls an automatic handoff off (${surface})`, { options: { autoHandoff: '40' }, timeoutMs: 30_000 } as never, async ($, on) => {
+    on('classic.Stop', () => ({}) as never)
+    on('prompt.read', () => ({ value: { text: '', cursor: 0 } }) as never)
+    const w = chat(on, { stored: { setupDone: true } })
+    w.tokens = 450_000
+    await start($, surface)
+    await $.classic.Stop({ hook_event_name: 'Stop', stop_hook_active: false, background_tasks: [], session_crons: [] } as never)
+    const band = await at($, surface)
+    let button
+    // The notice stands for ten seconds, once the chat has been quiet for three minutes.
+    for (let gone = 0; !button && gone < 5 * 60_000; gone += 5000) {
+      await w.clock.advance(5000)
+      button = await band.find({ key: 'auto-handoff-cancel' })
+    }
+    expect([button?.props.label, button?.props.hotkey]).toEqual(['今はしない', 'n'])
+    await band.unmount()
+  })
+}
+
+test('with no cache to show, before the first reply, a narrow band gives up the scale of the chat’s length as well, a wide one does not', async ($, on) => {
+  const w = chat(on, { stored: { setupDone: true } })
+  await start($)
+  await w.clock.settle()
+  const seen: unknown[] = []
+  for (const columns of [60, 100]) {
+    const band = await narrowBand($, columns)
+    expect(await band.find({ key: 'dash-cache-time' })).toBeUndefined()
+    const length = await band.find({ key: 'dash-context' })
+    seen.push([textsOf(length).join('').includes('5%'), pictures(length).length > 0])
+    await band.unmount()
+  }
+  expect(seen).toEqual([[true, false], [true, true]])
+})
+
+test('with a cache to show, a narrow band gives up both scales, and keeps what is read beside them', async ($, on) => {
+  chat(on, { stored: { setupDone: true } })
+  await start($)
+  await resumed($, 15)
+  const seen: unknown[] = []
+  for (const columns of [60, 100]) {
+    const band = await narrowBand($, columns)
+    const [length, left] = [await band.find({ key: 'dash-context' }), await band.find({ key: 'dash-cache-time' })]
+    // The time left is read off a clock, a picture of its own.
+    seen.push([textsOf(length).join('').includes('5%'), pictures(length).length, pictures(left).length])
+    await band.unmount()
+  }
+  expect(seen).toEqual([[true, 0, 1], [true, 1, 2]])
+})
+
+test('the scale of the time left turns amber and red with the clock beside it', async ($, on) => {
+  chat(on, { stored: { setupDone: true } })
+  await start($)
+  await resumed($, 15)
+  const band = await $.ui.mount(BAND)
+  const turns = pictures(await band.find({ key: 'dash-cache-time' })).map(({ source }) => [...source.matchAll(/class="[ab]" style="animation-delay:(-?[\d.]+)s/g)].map(m => Number(m[1])))
+  // Of an hour 45 minutes are left: amber at 21, red at 6.
+  expect(turns).toEqual([[24 * 60, 39 * 60], [24 * 60, 39 * 60]])
+  await band.unmount()
+})
+
+test('the colour of the time left is of the face it is drawn on: the one given, or the one drawn now', () => {
+  const mine = { ...FACES[1]!, warn: '#111111', fault: '#222222' }
+  const given = (minutesLeft: number) => (cacheColor as (minutesLeft: number, ink?: object) => string | undefined)(minutesLeft, mine)
+  expect([40, 15, 4, 0].map(given)).toEqual([undefined, '#111111', '#222222', '#111111'])
+  expect([40, 15, 4, 0].map(minutesLeft => cacheColor(minutesLeft))).toEqual([undefined, ink().warn, ink().fault, ink().warn])
+})
+
+describe('ultracode', () => {
+  /** Another mod, whose /reads has the settings read: a test's $ cannot, and every mod is told of a read as of the app's own. */
+  const reader = {
+    name: 'reader',
+    register(on: On) {
+      on('command.run', { command: 'reads' }, async ($, e, next) => {
+        await (e.args ? $.settings.read({ source: 'user' }) : $.settings.read())
+        return next(e)
+      })
+    },
+  }
+  const withReader = (options: Record<string, string> = {}) => ({ options: { autoPicks: 'model', ...options }, plugins: [reader] }) as never
+  const readOver = ($: Engine, args = '') => $.command.run({ command: 'reads', args } as never)
+  /** The app's switch: a setting, read over as it is pressed. */
+  const switched = ($: Engine, w: World, is: boolean) => {
+    w.settings = { ultracode: is }
+    return readOver($)
+  }
+  /** What Claude is told with the next message once it was switched, however that was. */
+  const told = ($: Engine, is: boolean, over = {}) => $.prompt.attachment({ type: `ultra_effort_${is ? 'enter' : 'exit'}`, text: 'Ultracode.', origin: { kind: 'engine' }, ...over } as never)
+  const typedCommand = ($: Engine, w: World, args: string, answer: string) => {
+    w.answers = answer
+    return $.command.run({ command: 'effort', args } as never)
+  }
+  const isLit = async (ui: { drawn: () => Promise<unknown> }) => (await drawn(ui)).includes('url(#all)')
+
+  test('Auto picks as it would without it; the effort in use is in every colour, dot and word', withReader({ hide: '' }), async ($, on) => {
+    const w = chat(on, { stored: { setupDone: true } })
+    expect(await ask($, w, 'rename this one variable for me', { effort: 'medium', tier: 'sonnet' })).toBe('sonnet medium')
+    const places = { band: await at($, 'desktop'), terminal: await at($, 'terminal'), line: await replyLine($) }
+    /** How often each place has the word with a colour to each letter. */
+    const seen = async () => Object.fromEntries(await Promise.all(Object.entries(places).map(async ([name, ui]) => {
+      const all = words(await ui.drawn())
+      return [name, inRainbow(all, 'Medium') + inRainbow(all, 'medium')]
+    })))
+    expect(await seen()).toEqual({ band: 0, terminal: 0, line: 0 })
+    expect(await isLit(places.band)).toBe(false)
+    await switched($, w, true)
+    // The terminal has it twice: what the chat runs at, and the button of that effort.
+    expect(await seen()).toEqual({ band: 1, terminal: 2, line: 1 })
+    expect(await isLit(places.band)).toBe(true)
+    expect(await ask($, w, 'rename that one variable too', EASY)).toBe('sonnet low')
+    expect(await ask($, w, 'find why the parser hangs', HARD)).toBe('opus high')
+    expect(w.toasts).toEqual([])
+    await switched($, w, false)
+    expect(await isLit(places.band)).toBe(false)
+    for (const ui of Object.values(places)) await ui.unmount()
+  })
+
+  test('the footer of the minimal look: the effort in force in every colour, a piece of its own; the one it came from is plain', withReader({ layout: 'minimal' }), async ($, on) => {
+    const w = chat(on, { stored: { setupDone: true } })
+    await ask($, w, 'rename this one variable for me', EASY)
+    const footer = await footerOf($)
+    const plain = words(await footer.drawn())
+    expect(plain.map(({ text }) => text)).toContain('Sonnet Low')
+    await switched($, w, true)
+    const said = (all: Words) => all.slice(all.findIndex(({ text }) => text.startsWith('Sonnet')))
+    expect(said(words(await footer.drawn())).slice(0, 4)).toEqual([{ text: 'Sonnet', color: undefined }, ...rainbow('Low')])
+    await ask($, w, 'find why the parser hangs', HARD)
+    const moved = said(words(await footer.drawn()))
+    expect(moved.map(({ text }) => text).slice(0, 6)).toEqual(['Sonnet Low →', 'Opus', ...'High'])
+    expect([moved[0]!.color, moved[1]!.color, ...moved.slice(2, 6)]).toEqual([FACES[0]!.on, FACES[0]!.on, ...rainbow('High')])
+    await switched($, w, false)
+    expect(words(await footer.drawn()).map(({ text }) => text)).toContain('Sonnet Low → Opus High')
+    await footer.unmount()
+  })
+
+  test('typed as /effort ultracode, it is heard in the answer, and the setting that stays as it was takes nothing back', withReader(), async ($, on) => {
+    const w = chat(on, { stored: { setupDone: true } })
+    const band = await $.ui.mount(BAND)
+    await ask($, w, 'rename this one variable for me', EASY)
+    await switched($, w, true)
+    await typedCommand($, w, 'ultracode off', 'Ultracode off. Effort stays medium.')
+    expect(await isLit(band)).toBe(false)
+    await readOver($)
+    expect(await isLit(band)).toBe(false)
+    await typedCommand($, w, 'ultracode', 'Ultracode on (this session only): …. Effort stays medium.')
+    expect(await isLit(band)).toBe(true)
+    // Another answer of the command is about the effort alone.
+    await typedCommand($, w, 'high', 'Set effort level to high (this session only)')
+    expect(await isLit(band)).toBe(true)
+    await switched($, w, false)
+    expect(await isLit(band)).toBe(false)
+    await band.unmount()
+  })
+
+  test('switched any other way, it is known from what Claude is told with the next message; what a subagent is told is its own', MODEL, async ($, on) => {
+    const w = chat(on, { stored: { setupDone: true } })
+    const band = await $.ui.mount(BAND)
+    await ask($, w, 'rename this one variable for me', EASY)
+    await told($, true, { agentId: 'g1' })
+    expect(await isLit(band)).toBe(false)
+    expect(await say($, 'debug')).toContain('Ultracode: 不明')
+    await told($, true)
+    expect(await isLit(band)).toBe(true)
+    await told($, false, { agentId: 'g1' })
+    expect(await isLit(band)).toBe(true)
+    await told($, false)
+    expect(await isLit(band)).toBe(false)
+    await band.unmount()
+  })
+
+  test('what one source of the settings holds is not what the app runs under', withReader(), async ($, on) => {
+    const w = chat(on, { stored: { setupDone: true } })
+    const band = await $.ui.mount(BAND)
+    await ask($, w, 'rename this one variable for me', EASY)
+    w.settings = { ultracode: true }
+    await readOver($, 'user')
+    expect(await isLit(band)).toBe(false)
+    await readOver($)
+    expect(await isLit(band)).toBe(true)
+    await band.unmount()
+  })
+
+  for (const is of [true, false])
+    test(`a /clear leaves it ${is ? 'on' : 'off'}, whatever the settings say when they are read next`, withReader(), async ($, on) => {
+      const w = chat(on, { stored: { setupDone: true } })
+      await start($)
+      await ask($, w, 'rename this one variable for me', EASY)
+      await told($, is)
+      await cleared($, w)
+      await ask($, w, 'rename that one variable too', EASY)
+      const band = await $.ui.mount(BAND)
+      const seen = [await isLit(band)]
+      await switched($, w, !is)
+      seen.push(await isLit(band))
+      expect(seen).toEqual([is, is])
+      await band.unmount()
+    })
+
+  for (const [kept, says] of [[undefined, true], [undefined, false], [false, true], [true, false]] as const)
+    test(
+      kept === undefined
+        ? `at the start of a chat the settings, as they are first read, tell that it is ${says ? 'on' : 'off'}`
+        : `after a reload the chat keeps it ${kept ? 'on' : 'off'}, as it was last told of it, though the settings first read say ${says ? 'on' : 'off'}`,
+      withReader(),
+      async ($, on) => {
+        const w = chat(on, { stored: { setupDone: true }, ultra: kept })
+        await ask($, w, 'rename this one variable for me', EASY)
+        await switched($, w, says)
+        const band = await $.ui.mount(BAND)
+        const is = kept ?? says
+        expect(await isLit(band)).toBe(is)
+        expect(await say($, 'debug')).toContain(`Ultracode: ${is}`)
+        await band.unmount()
+      },
+    )
+
+  for (const first of ['start', 'end'] as const)
+    test(`another chat opened in the same window, where the setting stayed on, is lit as its settings are read (the ${first === 'start' ? 'start of the one' : 'end of the other'} told first)`, withReader(), async ($, on) => {
+      const w = chat(on, { stored: { setupDone: true } })
+      await start($)
+      await switched($, w, true)
+      await reopened($, w, first)
+      await ask($, w, 'rename this one variable for me', EASY)
+      const band = await $.ui.mount(BAND)
+      await readOver($)
+      const seen = [await isLit(band)]
+      // Off by the command, which leaves the setting as it is: that takes nothing back here either.
+      await typedCommand($, w, 'ultracode off', 'Ultracode off. Effort stays medium.')
+      await readOver($)
+      seen.push(await isLit(band))
+      expect(seen).toEqual([true, false])
+      await band.unmount()
+    })
+
+  for (const isKnown of [false, true])
+    test(`where a change of it could not be kept, the settings read next tell it again (${isKnown ? 'known to be off till then' : 'nothing known till then'})`, withReader(), async ($, on) => {
+      const w = chat(on, { stored: { setupDone: true } })
+      let isFull = false
+      on('state.set', { plugin: 'effortless', key: 'isUltra' } as never, ((_$: unknown, e: unknown, next: (e: unknown) => unknown) => (isFull ? { deny: 'state unwritable' } : next(e))) as never)
+      const band = await $.ui.mount(BAND)
+      await ask($, w, 'rename this one variable for me', EASY)
+      if (isKnown) await switched($, w, false)
+      isFull = true
+      await switched($, w, true)
+      const seen = [await isLit(band)]
+      isFull = false
+      await readOver($)
+      seen.push(await isLit(band))
+      expect(seen).toEqual([false, true])
+      await band.unmount()
+    })
+
+  test('the terminal’s button of the effort in use: in every colour, on no filled ground, while it is on', withReader(), async ($, on) => {
+    const w = chat(on, { stored: { setupDone: true } })
+    await ask($, w, 'add the export button to the page', { effort: 'medium', tier: 'opus' })
+    const terminal = await at($, 'terminal')
+    const seen: unknown[] = []
+    for (const is of [false, true, false]) {
+      await switched($, w, is)
+      const [button, other] = [await terminal.find({ key: 'e-medium' }), await terminal.find({ key: 'e-high' })]
+      seen.push([button?.props.variant, inRainbow(words(button), 'medium'), other?.props.variant])
+    }
+    expect(seen).toEqual([['primary', 0, undefined], ['secondary', 1, undefined], ['primary', 0, undefined]])
+    await terminal.unmount()
   })
 })

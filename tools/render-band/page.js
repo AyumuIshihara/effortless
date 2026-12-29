@@ -130,6 +130,7 @@
         root.insertBefore(drawn, root.children[1] ?? null)
       }
       app.applyHover(root, marks.hoverRules, marks.allRules ?? [])
+      app.hoverCards?.().bind(root)
     }
     draw(R.tree)
     // --trace: replay the recorded redraws at their clock times (ms after the first act). Renders inside one act come
@@ -141,9 +142,18 @@
     await document.fonts.ready
     // Images (the Svg leaves are <img> with data: URLs) decode before the screenshot.
     await Promise.all([...root.querySelectorAll('img')].map((i) => i.decode().catch(() => undefined)))
-    window.RIG_MEASURE = { ...measure(root), ...(stubbed.length ? { stubbed } : {}) }
+    window.RIG_MEASURE = { ...measure(root), texts: textsOf(root), ...(stubbed.length ? { stubbed } : {}) }
     // --hit: render.mjs calls this right before the shot (after --wait), so it sees what a click would see then.
     window.RIG_HIT = () => R.hit.map((key) => hitTest(root, R.tree, key))
+    // --hover: the middle of the button or box keyed so, for render.mjs to put the pointer on.
+    window.RIG_POINT = () => {
+      const leaves = { buttons: [], texts: [], alts: [] }
+      collect(findNode(R.tree, R.hover), leaves)
+      const found = root.querySelector(`button[data-press-key="${CSS.escape(R.hover)}"]`)
+        ?? [...root.querySelectorAll('div')].reverse().find((el) => el.offsetWidth && leaves.texts.length && leaves.texts.every((t) => el.textContent.includes(t)))
+      const box = found?.getBoundingClientRect()
+      return box ? { x: box.x + box.width / 2, y: box.y + box.height / 2 } : null
+    }
     status('ready')
   } catch (err) {
     console.error(err)
@@ -243,6 +253,23 @@
     }
     left = Math.max(left, 0), top = Math.max(top, 0), right = Math.min(right, innerWidth), bottom = Math.min(bottom, innerHeight)
     return right - left < 1 || bottom - top < 1 ? null : { left, top, right, bottom, width: right - left, height: bottom - top }
+  }
+
+  /** The band's words: where each run of text stands (CSS px relative to the band) and in what colour. */
+  function textsOf(root) {
+    const band = root.querySelector('[data-engine-tree]')
+    const base = band.getBoundingClientRect()
+    const out = []
+    const walk = document.createTreeWalker(band, NodeFilter.SHOW_TEXT)
+    while (walk.nextNode()) {
+      const el = walk.currentNode.parentElement
+      if (!walk.currentNode.data.trim() || !el.checkVisibility()) continue
+      const range = document.createRange()
+      range.selectNodeContents(walk.currentNode)
+      const r = range.getBoundingClientRect()
+      if (r.width >= 2) out.push({ words: walk.currentNode.data, x: r.left - base.left, y: r.top - base.top, w: r.width, h: r.height, color: getComputedStyle(el).color })
+    }
+    return out
   }
 
   /** Boxes of the parts worth comparing with a screenshot of the app, in CSS px relative to the band. */

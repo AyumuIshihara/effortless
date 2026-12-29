@@ -22,7 +22,7 @@ one() {
   [ -f "$dir/hooks/register.tsx" ] || { echo "$tag: repo copy failed"; return 1; }
   case $id in
     t1) P="Find where the threshold for showing the cold-cache band is defined and explain in three sentences how it is used. Do not change any files.";;
-    t2) P="In hooks/theme.ts, add a one-line JSDoc comment above every exported function that does not have one. Change nothing else.";;
+    t2) P="In hooks/look.ts, add a one-line JSDoc comment above every exported function that does not have one. Change nothing else.";;
     t3) P="Write tools/count-tests.mjs: it prints how many test(...) calls tests/effortless.test.ts contains. Run it with node and tell me the number.";;
     t4) P="Explain the full flow when a person presses the Update button in the update card, from the click until the new version runs in the chat. Name every function it goes through, in order, and say what each one does. Do not change any files.";;
   esac

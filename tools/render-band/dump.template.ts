@@ -9,6 +9,11 @@ type Params = {
   cacheMinutes: number | null
   effort: 'low' | 'medium' | 'high' | 'xhigh' | 'max'
   reason: string
+  // The model the app is set to, and the one the judge gives the work to (Auto picking the model too).
+  model: string
+  tier: string
+  // --then EFFORT[:TIER]: one more message, judged so, drawn while the change shows.
+  then: string
   // --handoff "...": the Haiku judge's reason that a fresh chat would suit now (lights up Handoff).
   handoff?: string
   judged: boolean
@@ -16,7 +21,12 @@ type Params = {
   working: boolean
   auto: boolean
   bodyColumns: number
+  // The app is set to a light look.
+  isLight: boolean
   options: Record<string, string>
+  // --state JSON: what the mod reads for these of its state values, whatever it holds itself. An `at` in one is how
+  // many ms ago it was.
+  state: Record<string, unknown>
   // Buttons pressed on the band, by key, before the dump (e.g. dash-settings opens the settings panel).
   press: string[]
   // An /effortless subcommand run before the dump (e.g. 'cold' or 'swamp' to show a test band).
@@ -52,22 +62,26 @@ describe('render rig', () => {
     on('store.delete', ((_$: unknown, e: { key: string }) => (kept.delete(e.key), { value: undefined })) as never)
     on('store.keys', (() => ({ value: [...kept.keys()] })) as never)
     mock.env(on, {})
+    on('config.list', () => ({ value: [{ key: 'theme', value: P.isLight ? 'light' : 'dark' }] }) as never)
     on('prompt.submit', (_$, e) => ({ text: e.text }))
     on('ui.status', () => ({ value: undefined }))
     on('session.messages', () => ({ value: [] }) as never)
-    on('session.model', () => ({ value: 'claude-opus-5-5' }))
+    on('session.model', () => ({ value: P.model }))
     on('command.list', () => ({ value: [{ name: 'model' }, { name: 'effort' }] as never }))
     on('command.run', () => ({ text: 'ok' }))
     on('agent.list', () => ({ value: [] }) as never)
     on('session.id', () => ({ value: 'rig' }) as never)
     const usage = { input_tokens: 1, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }
-    const verdict = JSON.stringify({ effort: P.effort, why: P.reason, ...(P.handoff ? { handoff: P.handoff } : {}) })
+    const answer = (effort: string, tier: string) => JSON.stringify({ effort, why: P.reason, ...(tier ? { tier } : {}), ...(P.handoff ? { handoff: P.handoff } : {}) })
+    let verdict = answer(P.effort, P.tier)
     let hold = false
     on('model.complete', () =>
       hold
         ? (new Promise(() => undefined) as never)
         : { value: { isAnswered: true as const, text: verdict, usage } },
     )
+    on('turn.start', (_$, e) => ({ turnId: e.turnId }) as never)
+    on('turn.complete', (_$, e) => ({ text: e.answer }) as never)
     on('turn.step', async function* (_$, e) {
       return {
         turnId: e.turnId,
@@ -82,6 +96,15 @@ describe('render rig', () => {
     on('session.usage', () => ({ value: { context: { tokens: P.percent * 10_000, window: 1_000_000, percent: P.percent } } }) as never)
     on('session.start', (_$, e) => ({ cwd: e.cwd }) as never)
     on('command.register', () => ({ value: undefined }) as never)
+    let posedAt: number | undefined
+    on('state.get', { plugin: 'effortless' } as never, (async (_$: unknown, e: { key: string }, next: (e: unknown) => Promise<{ value: object }>) => {
+      const held = await next(e)
+      if (posedAt === undefined || !(e.key in P.state)) return held
+      const value = P.state[e.key] as { at?: number; until?: number | null } | null
+      const at = value?.at === undefined ? {} : { at: posedAt - value.at }
+      const until = typeof value?.until === 'number' ? { until: posedAt + value.until } : {}
+      return { value: { ...held.value, value: value !== null && typeof value === 'object' ? { ...value, ...at, ...until } : value } }
+    }) as never)
     await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
 
     // The first band is the setup guide: close it, as a person does once.
@@ -91,22 +114,23 @@ describe('render rig', () => {
 
     if (P.judged) {
       await $.prompt.submit({ text: 'fix the bug', wait: false, origin: { kind: 'composer' } } as never)
-      const stream = $.turn.step({ turnId: 't1', index: 0, model: 'claude-opus-5-5', effort: P.effort, messageCount: 1 } as never)
+      const stream = $.turn.step({ turnId: 't1', index: 0, model: P.model, effort: P.effort, messageCount: 1 } as never)
       for await (const _ of stream) {
         // drain
       }
+      if (!P.working) await $.turn.complete({ turnId: 't1', answer: 'Done.', durationMs: 1, isAborted: false, reason: 'answer' } as never)
+      // Haiku is asked about a handoff at every second message.
+      if (P.handoff) await $.prompt.submit({ text: 'and the next one', wait: false, origin: { kind: 'composer' } } as never)
     }
-    if (!P.auto) {
-      const band = await $.ui.mount(IDLE_BAND)
-      await band.press({ key: 'dash-auto' })
-      await band.unmount()
-    }
-    // The app redraws the band all the time, so the word's flash (a new word glows, then fades) is long over: draw it
-    // once here, then wait past the flash and down to the cache time asked for (a 1 h cache started at the step).
-    const before = await $.ui.mount(IDLE_BAND)
-    await before.unmount()
+    if (!P.auto) await $.command.run({ command: 'effortless', args: 'auto off' } as never)
+    // Past what shows for a moment after a change, and down to the cache time asked for (a 1 h cache started at the step).
     const settle = P.cacheMinutes === null ? 16_000 : Math.max(16_000, (60 - P.cacheMinutes) * 60_000)
     await clock.advance(settle)
+    if (P.then) {
+      const [effort, tier = ''] = P.then.split(':')
+      verdict = answer(effort!, tier)
+      await $.prompt.submit({ text: 'and now the hard part', wait: false, origin: { kind: 'composer' } } as never)
+    }
     if (P.judging) {
       hold = true
       void $.prompt.submit({ text: 'and now the next one', wait: false, origin: { kind: 'composer' } } as never)
@@ -139,6 +163,7 @@ describe('render rig', () => {
       await b.press({ key })
       await b.unmount()
     }
+    posedAt = clock.now()
     const band = await $.ui.mount(DESK_BAND)
     console.log('DUMP-TREE ' + JSON.stringify(await band.drawn()))
   })

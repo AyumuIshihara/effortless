@@ -21,14 +21,14 @@ for (const f of fs.readdirSync(path.join(B, 'r')).filter(f => f.startsWith('ab2-
   let ok = false, why = ''
   if (task === 't1') { ok = ch.length === 0 && /COLD_MIN_TOKENS|150[_,.]?000|150k/i.test(text); why = ch.length ? 'changed files' : ok ? '' : 'did not name the threshold' }
   if (task === 't2') {
-    const after = fs.readFileSync(path.join(dir, 'hooks/theme.ts'), 'utf8')
-    const sameCode = JSON.stringify(codeLines(after)) === JSON.stringify(codeLines(pristine('hooks/theme.ts')))
+    const after = fs.readFileSync(path.join(dir, 'hooks/look.ts'), 'utf8')
+    const sameCode = JSON.stringify(codeLines(after)) === JSON.stringify(codeLines(pristine('hooks/look.ts')))
     const L = after.split(/\r?\n/)
     const exp = L.map((l, i) => [l, i]).filter(([l]) => /^export (async )?function |^export const \w+ = (\(|async)/.test(l))
     const documented = exp.every(([, i]) => { let k = i - 1; while (k >= 0 && L[k].trim() === '') k--; return k >= 0 && L[k].trim().endsWith('*/') })
-    const others = ch.filter(x => x !== 'hooks/theme.ts')
-    ok = sameCode && documented && others.length === 0 && ch.includes('hooks/theme.ts')
-    why = !sameCode ? 'changed code' : !documented ? 'missed exports' : others.length ? 'other files' : !ch.includes('hooks/theme.ts') ? 'no change' : ''
+    const others = ch.filter(x => x !== 'hooks/look.ts')
+    ok = sameCode && documented && others.length === 0 && ch.includes('hooks/look.ts')
+    why = !sameCode ? 'changed code' : !documented ? 'missed exports' : others.length ? 'other files' : !ch.includes('hooks/look.ts') ? 'no change' : ''
   }
   if (task === 't3') {
     let out = ''

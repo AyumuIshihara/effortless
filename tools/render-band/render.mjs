@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Render rig for the effortless dashboard band, as the Claude desktop app (Code tab) draws it above the prompt.
 //
-//   node tools/render-band/render.mjs --percent 45 --width 768 --glow
+//   node tools/render-band/render.mjs --percent 45 --width 768
 //
 // 1. Runs the real mod (hooks/register.tsx) in a temporary copy under `claude plugin test`, drives it into the asked
 //    state and dumps the element tree it returns for the desktop band.
@@ -10,7 +10,7 @@
 // 3. Opens it in headless Chrome at the app's zoom (as the device scale factor) and saves a PNG of the band plus a
 //    JSON of measured boxes (CSS px).
 //
-// Nothing in hooks/ is changed. --glow flips HANDOFF_GLOW in the temporary copy only.
+// Nothing in hooks/ is changed.
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { createServer } from 'node:http'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
@@ -32,31 +32,36 @@ if (flag('help')) {
   console.log(readFileSync(join(HERE, 'README.md'), 'utf8'))
   process.exit(0)
 }
+const width = Number(opt('width', '768')) // CSS px of the band slot (the composer column; 768 at a wide window)
 const params = {
   percent: Number(opt('percent', '19')),
   cacheMinutes: opt('cache', '59') === 'off' ? null : Number(opt('cache', '59')),
   effort: opt('effort', 'medium'),
   reason: opt('reason', 'a small fix in one file'),
-  model: opt('model', 'opus'),
+  // The model the app is set to; what the judge answers for the message, and for one more after it (--then high:opus).
+  model: opt('model', 'claude-opus-5-6'),
+  tier: opt('tier', '') || '',
+  then: opt('then', '') || '',
   handoff: opt('handoff', '') || '',
   judged: !flag('fresh'),
   judging: flag('judging'),
   working: flag('working'),
   auto: opt('auto', 'on') !== 'off',
-  bodyColumns: Number(opt('columns', '100')),
+  // As the app counts them: the band is the slot less its padding, a column 8.4 px.
+  bodyColumns: Number(opt('columns', String(Math.floor((width - 16) / 8.4)))),
+  isLight: opt('mode', 'dark') === 'light',
   press: (opt('press', '') || '').split(',').filter(Boolean),
   command: opt('command', '') || '',
   trace: Number(opt('trace', '0')),
-  options: Object.fromEntries((opt('options', '') || '').split(',').filter(Boolean).map((kv) => kv.split('='))),
+  state: JSON.parse(opt('state', '{}')),
+  options: Object.fromEntries((opt('options', '') || '').split(/,(?=\w+=)/).filter(Boolean).map((kv) => kv.split('='))),
 }
-const width = Number(opt('width', '768')) // CSS px of the band slot (the composer column; 768 at a wide window)
 const zoom = opt('zoom', 'app') === 'app' ? appZoom() : Number(opt('zoom'))
 const mode = opt('mode', 'dark')
 // The Code tab's CDS provider sets data-density on its own root (compact unless the person or a touch screen asks
 // for comfortable; index.html's comfortable is only the boot page). 152.png/157.png match compact.
 const density = opt('density', 'compact')
-const glow = flag('glow')
-const out = resolve(opt('out', join(HERE, 'out', `band-${params.percent}-${width}${glow ? '-glow' : ''}.html`)))
+const out = resolve(opt('out', join(HERE, 'out', `band-${params.percent}-${width}.html`)))
 const serveOnly = flag('serve')
 const treeFile = opt('tree', null)
 
@@ -106,8 +111,8 @@ const names = rendererNames(rendererSource)
 
 // --- 1. The tree, from the real mod -------------------------------------------------------------------------------------
 const dumped = treeFile ? JSON.parse(readFileSync(treeFile, 'utf8')) : dumpTree()
-// --at <seconds>: hold every CSS animation inside the Svg leaves (the glow's pulse, the thinking dots) at that moment,
-// so a screenshot is repeatable. Without it they run, and the shot lands wherever the pulse is.
+// --at <seconds>: hold every CSS animation inside the Svg leaves (the judge's dots, the countdown) at that moment, so a
+// screenshot is repeatable. Without it they run, and the shot lands wherever they are.
 const at = opt('at', null)
 const trace = dumped.trace ?? null
 const tree = trace ? trace[0].tree : at === null ? dumped : freeze(dumped, Number(at))
@@ -125,6 +130,7 @@ const rig = {
   elementImport: keyOf(elementImport),
   names,
   hit: (opt('hit', '') || '').split(',').filter(Boolean),
+  hover: opt('hover', '') || '',
   used: [],
   trace,
 }
@@ -137,7 +143,7 @@ ${stylesheets.map((h) => `<link rel="stylesheet" href="${h}">`).join('\n')}
 ${inlineStyles.map((s) => `<style>${s}</style>`).join('\n')}
 <style>
   /* The rig's own frame: the page around the band slot. Everything inside [data-rig-band] is the app's. */
-  body { margin: 0; padding: 16px; }
+  body { margin: 0; padding: ${opt('hover', '') ? '150px 16px 16px' : '16px'}; }
   [data-rig-frame] { width: ${width}px; }
 </style>
 </head>
@@ -172,12 +178,12 @@ if (serveOnly) {
 } else {
   const png = out.replace(/\.html$/, '.png')
   const shot = await screenshot(url, png)
-  writeFileSync(out.replace(/\.html$/, '.measure.json'), JSON.stringify({ zoom, width, params, glow, renderer, ...shot.measure }, null, 1))
+  writeFileSync(out.replace(/\.html$/, '.measure.json'), JSON.stringify({ zoom, width, params, renderer, ...shot.measure }, null, 1))
   console.log(`renderer  ${renderer} (${ionDist})`)
-  console.log(`state     ${JSON.stringify({ ...params, glow })}`)
+  console.log(`state     ${JSON.stringify(params)}`)
   console.log(`page      ${out}`)
   console.log(`png       ${png}  (${shot.size}, zoom ${zoom.toFixed(4)})`)
-  const { hit, ...boxes } = shot.measure
+  const { hit, texts, ...boxes } = shot.measure
   console.log(`measure   ${JSON.stringify(boxes)}`)
   if (hit) console.log(hitTable(hit))
   server.close()
@@ -274,6 +280,10 @@ function rendererNames(src) {
   // Newer builds take a third list, the rules that hold with or without a pointer (the collector's allRules).
   find('applyHover', 'the hover-rule writer (one <style> with @media (hover:hover){...})',
     `function (${id})\\((${id}),(${id})(?:,${id})?\\)\\{(?:let|var) ${id}=\\(?\\3\\.length===0\\?"":\`@media \\(hover:hover\\)\\{`)
+  // Opens a hover card where the pointer rests: the binder the app runs over each drawn band. Only --hover needs it.
+  if (opt('hover', ''))
+    find('hoverCards', 'the hover-card binder (() => ({ bind, drop }))',
+      `function (${id})\\(\\)\\{(?:let|var) ${id}=new WeakMap;function ${id}\\(${id},${id}=new Set\\)\\{for\\(let ${id} of ${id}\\.querySelectorAll\\("\\[data-hover-card\\]"\\)`)
   return names
 }
 
@@ -332,13 +342,6 @@ function dumpTree() {
   try {
     for (const part of ['.claude-plugin', 'hooks', 'commands', 'sounds', 'types', 'tsconfig.json'])
       if (existsSync(join(REPO, part))) cpSync(join(REPO, part), join(work, part), { recursive: true })
-    if (glow) {
-      const file = join(work, 'hooks', 'register.tsx')
-      const src = readFileSync(file, 'utf8')
-      const patched = src.replace(/const HANDOFF_GLOW = false/, 'const HANDOFF_GLOW = true')
-      if (patched === src && !/const HANDOFF_GLOW = true/.test(src)) fail('--glow: no HANDOFF_GLOW constant in hooks/register.tsx')
-      writeFileSync(file, patched)
-    }
     if (params.trace) {
       // Each ui.render of the band says so on stdout, between the template's RIG-STEP lines.
       const file = join(work, 'hooks', 'register.tsx')
@@ -445,11 +448,19 @@ async function screenshot(pageUrl, png) {
       if (res.exceptionDetails) fail(`--hit: ${res.exceptionDetails.exception?.description ?? res.exceptionDetails.text}`)
       measure.hit = JSON.parse(res.result.value)
     }
+    // --hover: the pointer rests on that button, and what the app shows for it is in the shot: the card opens above.
+    if (rig.hover) {
+      const point = (await send('Runtime.evaluate', { expression: 'RIG_POINT()', returnByValue: true })).result.value
+      if (!point) fail(`--hover: no button or box keyed ${rig.hover} on the band`)
+      await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: point.x, y: point.y })
+      await sleep(500)
+    }
     const rect = JSON.parse(
       (await send('Runtime.evaluate', { expression: 'JSON.stringify(document.querySelector("[data-rig-band]").getBoundingClientRect())', returnByValue: true })).result.value,
     )
     const pad = 12
-    const clip = { x: Math.max(0, rect.x - pad), y: Math.max(0, rect.y - pad), width: rect.width + 2 * pad, height: rect.height + 2 * pad, scale: 1 }
+    const above = rig.hover ? 140 : pad
+    const clip = { x: Math.max(0, rect.x - pad), y: Math.max(0, rect.y - above), width: rect.width + 2 * pad, height: rect.height + above + pad, scale: 1 }
     if (trace) {
       // --trace: start the replay and shoot frames as fast as the browser gives them, each named by its time (ms).
       const frames = png.replace(/\.png$/, '-frames')
@@ -466,7 +477,8 @@ async function screenshot(pageUrl, png) {
       console.log(`frames    ${frames}`)
       console.log(`redraws   ${trace.map((s) => `${s.t}ms ${s.label}: ${s.renders}`).filter((l) => !l.endsWith(': 0')).join(', ')}`)
     }
-    const { data } = await send('Page.captureScreenshot', { format: 'png', clip, captureBeyondViewport: true })
+    // A capture beyond the viewport closes the open card.
+    const { data } = await send('Page.captureScreenshot', { format: 'png', clip, captureBeyondViewport: !rig.hover })
     writeFileSync(png, Buffer.from(data, 'base64'))
     ws.close()
     return { measure, size: `${Math.round(clip.width * zoom)}x${Math.round(clip.height * zoom)} px` }

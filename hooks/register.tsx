@@ -1,12 +1,11 @@
 import { atom, read, update } from 'claude-code'
-import type { EngineInterface, HookStream, ModelForkResult, Register, RenderInput, TurnStepChunk, TurnStepResult } from 'claude-code'
+import type { EngineInterface, HookStream, ModelForkResult, Register, RenderChildren, RenderInput, TurnStepChunk, TurnStepResult } from 'claude-code'
 
 import type { Effort, HandoffAfter, HandoffChoice, Lane, ModelKey, Pick, Route, RouteWhy, SettingsDraft, Spent } from '../types'
-import { ART_COLUMNS, ART_FRAME_MS, ART_MIN_WIDTH, ART_ROWS, type ArtKind, artFrame, MOVING } from './art'
-import { MARK_SVG } from './brand-mark'
+import { accentOf, CELL, type Chart, CLOCK_H, CLOCK_W, clockSvg, failsAt, gearSvg, type IconName, type Ink, ink, inkOf, levelColor, NAME_W, PLAN, PLAN_W, planHeight, type PlanRow, planSvg, roomFor, scaleSvg, setInk, stepsSvg, swatchSvg, type ThemeName, THEMES, type ToneName, toneOf, warnsAt } from './look'
+import * as ui from './parts'
 import { type Ask, atLeast, type Done, dollars, EFFORTS, LANES, MYTHOS_AFTER, OPUS_FROM, routeTo, WHYS, writesOf } from './route'
 import { answersOf, besideHandoff, carriedIn, type Change, foundElsewhere, HANDOFF_FIRST, HANDOFF_LAST, isAppText, maskedAs, mayHoldKey, newWordId, type Row, storedWith, takenBack, typedRow, whenOf, WITH_FILES, withoutBlock, withoutLabels, withoutView, type Word, type Words, WORDS_UNREAD, wordsBlock, wordsFrom, wordsOf } from './words'
-import { accent, setLight, setTheme, themedEls, type ThemeName, THEMES, THINK_H, THINK_W, thinkingSvg, tintHex } from './theme'
 
 // The ladders the two sliders walk, cheapest first.
 export const MODELS: { key: ModelKey; label: string; long: string; id: string }[] = [
@@ -35,32 +34,16 @@ const WEIGHT = { input: 1, write: 1.25, read: 0.1, out: 5 }
 // or [1m] after it: an id with another suffix (a preview) or a platform prefix (Bedrock's anthropic., global.anthropic.,
 // us.anthropic. and so on, where Claude Code's docs say an effort change rewrites the cache) pauses too.
 export const cacheSafe = (modelId: string) => /^claude-((opus|sonnet)-5-[56]|(fable|mythos)-5-2)(-\d{8})?(\[1[mM]\])?$/.test(modelId)
-// The accent the effort in the footer is written in: the brand violet, or Claude orange when the theme says so.
-let ACCENT = accent()
-/** Takes the theme the settings name; the accent and every drawing follow it. */
-function applyTheme() {
-  setTheme(config.theme)
-  ACCENT = accent()
-  BRAND_BG = tintHex('#15121f')
-  BRAND_EDGE = tintHex('#4a3f80')
-  FLASH_COLOR = tintHex('#9b7bff')
-  // The panel greys lean blue beside the violet; with Claude orange they are the app's own neutral greys.
-  const neutral = config.theme !== 'violet'
-  DASH_BG = neutral ? '#151515' : '#141416'
-  DASH_EDGE = neutral ? '#2a2a2a' : '#2a2a2f'
-  DASH_HEAD = neutral ? '#191919' : '#18181b'
-  CARD_HOVER = neutral ? '#1c1c1c' : '#1c1c20'
-  CARD_HOVER_EDGE = neutral ? '#3b3b3b' : '#3b3b42'
-  HOVER_BOX = neutral ? '#2b2b2b' : '#2b2b2f'
-  applyAppearance()
-}
 
 // Claude Code's own theme, read from its /config row: a light one turns everything light when appearance is auto.
 let claudeIsLight = false
 let appearanceCheckedAt = -Infinity
-function applyAppearance() {
-  setLight(config.appearance === 'light' || (config.appearance === 'auto' && claudeIsLight))
+/** Takes the accent, and light or dark, as the settings name them: everything drawn reads its colours from there (hooks/look.ts). */
+function applyTheme() {
+  setInk(config.theme, config.appearance === 'light' || (config.appearance === 'auto' && claudeIsLight))
 }
+/** The colours for words that stand on Claude Code's own ground, not on a band: as light or dark as that is. */
+const inkOnApp = () => inkOf(config.theme, claudeIsLight)
 /** Reads Claude Code's theme row (at most every few seconds) and redraws when light or dark changed. */
 async function refreshAppearance($: EngineInterface) {
   const now = await $.clock.now().catch(() => Date.now())
@@ -71,13 +54,9 @@ async function refreshAppearance($: EngineInterface) {
   const lightNow = typeof value === 'string' && value.startsWith('light')
   if (lightNow === claudeIsLight) return
   claudeIsLight = lightNow
-  applyAppearance()
+  applyTheme()
   $.ui.invalidate('ui.render')
 }
-let BRAND_BG = '#15121f'
-let BRAND_EDGE = '#4a3f80'
-// The box behind the level while it is hovered: the grey of the app's own pills.
-let HOVER_BOX = '#2b2b2f'
 const EFFORT_LABELS: Record<Effort, string> = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'XHigh', max: 'Max' }
 
 // Auto: every prompt is judged and its effort applied.
@@ -103,24 +82,6 @@ const SWITCHED_MS = 2500
 // the cache writes in 80k requests of real Claude Code use (289k of 292k) were 1 hour.
 const CACHE_TTL = { '5m': 5 * 60_000, '1h': 60 * 60_000 } as const
 const CACHE_TICK_MS = 15_000
-// Under this much time left the countdown turns amber: send now, or pay to write the whole context again.
-// Shown minutes at or under these turn the countdown yellow, then red: grey while there is time, yellow at 20, red at 5.
-const CACHE_YELLOW_MIN = 20
-const CACHE_RED_MIN = 5
-const ICE = '#7cc4ff'
-const ICE_BG = '#0e1820'
-const ICE_EDGE = '#2f5c80'
-const BOG = '#a7c98f'
-const BOG_BG = '#111710'
-const BOG_EDGE = '#3e5a33'
-const EMBER = '#f08a3c'
-const EMBER_BG = '#1a110c'
-const EMBER_EDGE = '#6a3418'
-const SLATE = '#b4b8c4'
-const SLATE_BG = '#12141b'
-const SLATE_EDGE = '#39415a'
-const YELLOW = '#e0a33a'
-const RED = '#e5534b'
 /**
  * `update($, source, asIs)` answers a value as it stands now. Every read() of one hook call answers the moment that call
  * began, whatever another call (a press, a command) has written since (Claude Code's types say so; seen on 2.1.355), so
@@ -131,6 +92,12 @@ const asIs = <T,>(value: T): T => value
 
 const pick = atom({ plugin: 'effortless', key: 'pick' } as const, null)
 const isJudging = atom({ plugin: 'effortless', key: 'isJudging' } as const, false)
+// Whether Claude Code's ultracode is on. It sets no effort: the levels are picked as ever, and the one in use is shown in
+// every colour. Null until something tells: the hooks on settings.read, command.run and prompt.attachment.
+const isUltra = atom({ plugin: 'effortless', key: 'isUltra' } as const, null)
+const ultraIs = ($: EngineInterface, is: boolean) => update($, isUltra, () => is).catch(() => undefined)
+/** What the settings said of it when they were read last. */
+let ultraSetting: boolean | undefined
 const appEffort = atom({ plugin: 'effortless', key: 'appEffort' } as const, null)
 const model = atom({ plugin: 'effortless', key: 'model' } as const, null)
 // The model this chat's prompts go to while Auto picks the model too (null: the app's own). Kept with the conversation:
@@ -151,13 +118,6 @@ const isCompacting = atom({ plugin: 'effortless', key: 'isCompacting' } as const
 const compactAsk = atom({ plugin: 'effortless', key: 'compactAsk' } as const, false)
 // What is typed in that field. Kept here, not in state: a write per key would redraw the bar under the cursor.
 let compactNote = ''
-// When the compact bar opened: its first half second fades the swamped band's colours out (see compactFadeSvg).
-let compactOpenedAt = 0
-const COMPACT_FADE_MS = 450
-/** The swamped band's colours over the compact bar, fading to nothing: the band seems to turn from green to violet. */
-function compactFadeSvg(elapsedMs: number): string {
-  return inPhase(`<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="240" viewBox="0 0 1600 240" preserveAspectRatio="none"><style>.f{animation:f ${COMPACT_FADE_MS / 1000}s ease-out forwards}@keyframes f{from{opacity:1}to{opacity:0}}</style><rect class="f" width="1600" height="240" fill="${BOG_BG}"/></svg>`, elapsedMs)
-}
 // The person closed the cold band; it comes back the next time the cache goes cold.
 // Where a handoff is: null idle, writing (the handoff turn runs), clearing (clear and resend).
 const handoffStage = atom({ plugin: 'effortless', key: 'handoffStage' } as const, null)
@@ -178,21 +138,19 @@ async function adviceShown($: EngineInterface): Promise<string | null> {
 // The handoff card above the prompt: shown from the start of a handoff, and once it lands ('done' in the
 // cleared chat, 'copied'). It goes with the next message, its ✕, or HANDOFF_CARD_MS after it was set.
 type HandoffCard = { kind: 'writing' | 'done' | 'copied' | 'compacting' | 'compacted'; full: boolean; at: number; seen: boolean }
-// Kinds still under way: they stay until they land, with moving art. Compacting shares the card with the handoff.
+// Kinds still under way: they stay until they land. Compacting shares the card with the handoff.
 const cardRunning = (kind: HandoffCard['kind']) => kind === 'writing' || kind === 'compacting'
-// Kinds that landed well: the card turns green with a checkmark.
-const cardLanded = (kind: HandoffCard['kind']) => kind === 'done' || kind === 'compacted'
 const handoffCard = atom({ plugin: 'effortless', key: 'handoffCard' } as const, null)
 const updateCard = atom({ plugin: 'effortless', key: 'updateCard' } as const, null)
 const startRoot = atom({ plugin: 'effortless', key: 'startRoot' } as const, null)
 const HANDOFF_CARD_MS = 2 * 60_000
-// The handoff card's art while it is written: sparkles carried from left to right.
-const HANDOFF_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="440" height="64" viewBox="0 0 360 30" preserveAspectRatio="xMaxYMid slice"><style>:root{color-scheme:light dark}html,body{margin:0}svg{background:transparent;display:block}.d{fill:#d9d1ff;opacity:0;animation-name:go;animation-timing-function:ease-in-out;animation-iteration-count:infinite}@keyframes go{0%{opacity:0;transform:translate(0,0)}15%{opacity:.9}85%{opacity:.7}100%{opacity:0;transform:translate(190px,0)}}.br{animation:br 2.4s ease-in-out infinite}@keyframes br{0%,100%{opacity:.75}50%{opacity:1}}</style><defs><linearGradient id="bg" x1="0" x2="1"><stop offset=".43" stop-color="#7c6cf0" stop-opacity="0"/><stop offset=".7" stop-color="#7c6cf0" stop-opacity=".2"/><stop offset="1" stop-color="#b3a6ff" stop-opacity=".46"/></linearGradient><linearGradient id="fade" x1="0" x2="1"><stop offset=".43" stop-color="#fff" stop-opacity="0"/><stop offset=".7" stop-color="#fff" stop-opacity="1"/></linearGradient><mask id="m"><rect width="360" height="30" fill="url(#fade)"/></mask><pattern id="grain" width="2" height="2" patternUnits="userSpaceOnUse"><rect width=".6" height=".6" fill="#fff" fill-opacity=".07"/></pattern></defs><g mask="url(#m)"><rect class="br" width="360" height="30" fill="url(#bg)"/><circle class="d" cx="170" cy="9.2" r="0.83" style="animation-duration:2.7s;animation-delay:-2.2s"/><circle class="d" cx="170" cy="17.8" r="0.54" style="animation-duration:2.2s;animation-delay:-3.0s"/><circle class="d" cx="170" cy="9.7" r="0.64" style="animation-duration:3.6s;animation-delay:-1.7s"/><circle class="d" cx="170" cy="22.4" r="0.79" style="animation-duration:3.1s;animation-delay:-0.5s"/><circle class="d" cx="170" cy="18.0" r="1.02" style="animation-duration:2.9s;animation-delay:-2.7s"/><circle class="d" cx="170" cy="18.8" r="0.54" style="animation-duration:3.3s;animation-delay:-2.1s"/><circle class="d" cx="170" cy="10.6" r="0.52" style="animation-duration:3.4s;animation-delay:-1.7s"/><circle class="d" cx="170" cy="19.8" r="1.03" style="animation-duration:3.2s;animation-delay:-3.3s"/><circle class="d" cx="170" cy="12.7" r="0.98" style="animation-duration:2.8s;animation-delay:-3.4s"/><circle class="d" cx="170" cy="23.3" r="0.56" style="animation-duration:2.4s;animation-delay:-0.8s"/><circle class="d" cx="170" cy="25.2" r="0.76" style="animation-duration:3.1s;animation-delay:-1.1s"/><circle class="d" cx="170" cy="15.2" r="0.73" style="animation-duration:2.7s;animation-delay:-2.1s"/><circle class="d" cx="170" cy="16.9" r="1.04" style="animation-duration:3.2s;animation-delay:-3.3s"/><circle class="d" cx="170" cy="22.8" r="1.09" style="animation-duration:3.1s;animation-delay:-0.6s"/><rect width="360" height="30" fill="url(#grain)"/></g></svg>`
 
 async function setHandoffCard($: EngineInterface, kind: HandoffCard['kind'], full: boolean, seen = false) {
   const at = await $.clock.now()
   await update($, handoffAdvice, () => null)
-  await update($, handoffCard, () => ({ kind, full, at, seen }))
+  // A compaction's never takes the place of a handoff's, which holds the button that calls it off.
+  const isCompaction = kind === 'compacting' || kind === 'compacted'
+  await update($, handoffCard, held => (isCompaction && held?.kind === 'writing' ? held : { kind, full, at, seen }))
   // Gone after a while even with no reply; a timer that dies with its request leaves the next reply to clear it.
   if (!cardRunning(kind)) {
     try {
@@ -212,16 +170,22 @@ const settingsOpen = atom({ plugin: 'effortless', key: 'settingsOpen' } as const
 const installedSkills = atom({ plugin: 'effortless', key: 'installedSkills' } as const, [])
 const settingsDraft = atom({ plugin: 'effortless', key: 'settingsDraft' } as const, {})
 const judgeDown = atom({ plugin: 'effortless', key: 'judgeDown' } as const, null)
-// Which part of the settings panel is open: null for the cards.
+// Which part of the settings panel is open: null for the first.
 type SettingsCard = 'effort' | 'judge' | 'handoff' | 'show'
 const settingsCard = atom({ plugin: 'effortless', key: 'settingsCard' } as const, null)
-/** The settings panel's parts: a card each on the overview, and what the part is for, said once it is open. */
+/** The settings panel's parts, a page each, and what the part is for. */
 const CARDS: readonly { id: SettingsCard; title: string; about: string }[] = [
-  { id: 'effort', title: 'エフォート', about: 'Claude が考える深さです。つまみは判定の確信が低いときの寄せ方、下限と上限は自動で選ぶ範囲です。' },
-  { id: 'handoff', title: '引き継ぎと通知', about: '詳細な引き継ぎを作るスキル、圧縮をすすめる時機と要約するモデル、表示する通知を選びます。' },
-  { id: 'show', title: '表示', about: '見た目と、表示する項目を選びます。アンインストールもここで行います。' },
+  { id: 'effort', title: '自動', about: '傾向は、判定の確信が低いときにどちらへ寄せるかです。' },
+  { id: 'handoff', title: '引き継ぎと通知', about: '引き継ぎと圧縮の作り方と、表示する通知です。' },
+  { id: 'show', title: '表示', about: '見た目と、表示する項目です。アンインストールもここで行います。' },
   { id: 'judge', title: '判定', about: 'Haiku がエフォートと引き継ぎの時機を判定します。Jev を追加すると、エフォートの判定が速くなります。' },
 ]
+/** Said wherever Jev can be picked: what it reads leaves for another company. */
+const JEV_SENDS = 'Jev を使うと、依頼と直前のやり取りが TypeSafe 社へ送られます。'
+/** The same where Jev is named already. */
+const SENT_TO_JEV = '依頼と直前のやり取りを TypeSafe 社へ送ります。'
+const KEYS_FROM = 'キーは typesafe.ai で作れます。'
+const THEME_NAMES: Record<ThemeName, string> = { violet: '紫', orange: 'オレンジ', rose: '桜' }
 const BIAS_WORDS = ['節約（強）', '節約', '標準', '品質', '品質（強）'] as const
 // The settings panel's judge test: running, or what it found. Null before a test and once the panel closes.
 const judgeTest = atom({ plugin: 'effortless', key: 'judgeTest' } as const, null)
@@ -232,9 +196,6 @@ let judgeTestRun = 0
 const judgeDownHidden = atom({ plugin: 'effortless', key: 'judgeDownHidden' } as const, null)
 // A usage limit is close: which window, how much is used, when it resets. Null below the line.
 const hot = atom({ plugin: 'effortless', key: 'hot' } as const, null)
-// The running-hot band was closed at this many percent; it returns ten points later or in a new window.
-// The running-hot band closed with its cross: in which window and how full. Kept in the store too, so a new chat keeps it closed.
-const hotHidden = atom({ plugin: 'effortless', key: 'hotHidden' } as const, null as HotClosed | null)
 // Save mode: Auto picks at most medium until this time (ms), when the limit resets.
 const saveUntil = atom({ plugin: 'effortless', key: 'saveUntil' } as const, null)
 const isColdHidden = atom({ plugin: 'effortless', key: 'isColdHidden' } as const, false)
@@ -242,130 +203,6 @@ const isColdHidden = atom({ plugin: 'effortless', key: 'isColdHidden' } as const
 const setupStep = atom({ plugin: 'effortless', key: 'setupStep' } as const, null)
 // The TypeSafe key being typed in the setup guide. The guide's other choices are saved at each press.
 const setupKey = atom({ plugin: 'effortless', key: 'setupKey' } as const, '')
-
-// The band above the prompt when the cache has gone cold: an icy gradient with snowflakes drifting down.
-const FROST_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="440" height="64" viewBox="0 0 360 30" preserveAspectRatio="xMaxYMid slice"><style>:root{color-scheme:light dark}html,body{margin:0}svg{background:transparent;display:block}.f path{stroke:#eaf6ff;stroke-width:.5;stroke-linecap:round;fill:none}.f{transform-box:fill-box;transform-origin:center;animation:spin linear infinite;opacity:.75}@keyframes spin{to{transform:rotate(360deg)}}.fr{stroke:#dff1ff;stroke-width:.4;fill:none;stroke-linecap:round;opacity:.5}.gl{fill:#fff;opacity:0;animation:tw 3.6s ease-in-out infinite}@keyframes tw{0%,70%,100%{opacity:0}80%{opacity:.9}}.br{animation:br 6s ease-in-out infinite}@keyframes br{0%,100%{opacity:.85}50%{opacity:1}}</style><defs><linearGradient id="ice" x1="0" x2="1"><stop offset=".43" stop-color="#5aa9e6" stop-opacity="0"/><stop offset=".62" stop-color="#5aa9e6" stop-opacity=".12"/><stop offset=".85" stop-color="#8fd0ff" stop-opacity=".28"/><stop offset="1" stop-color="#cdeaff" stop-opacity=".42"/></linearGradient><radialGradient id="cold" cx="330" cy="15" r="60" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#e9f6ff" stop-opacity=".22"/><stop offset="1" stop-color="#e9f6ff" stop-opacity="0"/></radialGradient><linearGradient id="rime" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".18"/><stop offset=".22" stop-color="#fff" stop-opacity="0"/><stop offset=".78" stop-color="#fff" stop-opacity="0"/><stop offset="1" stop-color="#fff" stop-opacity=".15"/></linearGradient><linearGradient id="fade" x1="0" x2="1"><stop offset=".43" stop-color="#fff" stop-opacity="0"/><stop offset=".7" stop-color="#fff" stop-opacity="1"/></linearGradient><mask id="m"><rect width="360" height="30" fill="url(#fade)"/></mask><pattern id="grain" width="2" height="2" patternUnits="userSpaceOnUse"><rect width=".6" height=".6" fill="#fff" fill-opacity=".07"/></pattern></defs><g mask="url(#m)"><rect class="br" width="360" height="30" fill="url(#ice)"/><rect width="360" height="30" fill="url(#cold)"/><rect width="360" height="30" fill="url(#rime)"/><rect width="360" height="30" fill="url(#grain)"/><path class="fr" d="M360.0 3.0L354.1 2.1M354.1 2.1L349.8 1.8M349.8 1.8L346.7 2.1M346.7 2.1L344.4 2.2M348.2 1.9L347.5 3.2M351.9 1.9L350.3 3.1M350.3 3.1L349.2 3.8M357.0 2.5L355.1 0.6M355.1 0.6L353.5 -0.5M353.5 -0.5L352.4 -1.4M356.1 1.6L354.9 1.4M360.0 27.0L354.1 27.9M354.1 27.9L349.8 28.5M349.8 28.5L346.9 29.6M346.9 29.6L345.0 30.8M348.3 29.0L347.1 28.4M351.9 28.2L350.9 29.9M350.9 29.9L350.3 31.1M357.0 27.5L355.2 29.4M355.2 29.4L353.9 30.9M353.9 30.9L352.8 31.8M356.1 28.4L354.9 28.5M350.0 30.0L348.8 26.2M348.8 26.2L347.9 23.4M347.9 23.4L347.6 21.4M347.6 21.4L347.7 19.9M348.4 24.8L348.9 23.6M349.4 28.1L350.2 26.5M350.2 26.5L350.8 25.3M352.0 0.0L351.0 3.9M351.0 3.9L350.4 6.7M350.4 6.7L349.6 8.6M349.6 8.6L349.0 10.0M350.7 5.3L349.6 5.9M351.5 1.9L352.2 3.6M352.2 3.6L352.9 4.7"/><circle class="gl" cx="228" cy="26" r="0.5" style="animation-delay:0s"/><circle class="gl" cx="205" cy="4" r="0.45" style="animation-delay:1.3s"/><circle class="gl" cx="186" cy="26" r="0.4" style="animation-delay:2.4s"/><circle class="gl" cx="262" cy="6" r="0.5" style="animation-delay:0.7s"/><circle class="gl" cx="300" cy="25" r="0.45" style="animation-delay:3.1s"/><circle class="gl" cx="330" cy="6" r="0.5" style="animation-delay:1.9s"/><g class="f" style="animation-duration:10s;animation-delay:0s"><path d="M236.0 9.0L236.0 13.2M236.0 10.9L237.0 11.8M236.0 10.9L235.0 11.8M236.0 11.9L236.7 12.6M236.0 11.9L235.3 12.6M236.0 9.0L232.4 11.1M234.4 9.9L234.0 11.2M234.4 9.9L233.1 9.6M233.5 10.5L233.2 11.4M233.5 10.5L232.6 10.2M236.0 9.0L232.4 6.9M234.4 8.1L233.1 8.4M234.4 8.1L234.0 6.8M233.5 7.5L232.6 7.8M233.5 7.5L233.2 6.6M236.0 9.0L236.0 4.8M236.0 7.1L235.0 6.2M236.0 7.1L237.0 6.2M236.0 6.1L235.3 5.4M236.0 6.1L236.7 5.4M236.0 9.0L239.6 6.9M237.6 8.1L238.0 6.8M237.6 8.1L238.9 8.4M238.5 7.5L238.8 6.6M238.5 7.5L239.4 7.8M236.0 9.0L239.6 11.1M237.6 9.9L238.9 9.6M237.6 9.9L238.0 11.2M238.5 10.5L239.4 10.2M238.5 10.5L238.8 11.4"/></g><g class="f" style="animation-duration:12s;animation-delay:-4s"><path d="M214.0 21.0L214.0 24.2M214.0 22.4L214.7 23.2M214.0 22.4L213.3 23.2M214.0 23.2L214.5 23.7M214.0 23.2L213.5 23.7M214.0 21.0L211.2 22.6M212.8 21.7L212.5 22.7M212.8 21.7L211.8 21.5M212.1 22.1L211.9 22.8M212.1 22.1L211.4 21.9M214.0 21.0L211.2 19.4M212.8 20.3L211.8 20.5M212.8 20.3L212.5 19.3M212.1 19.9L211.4 20.1M212.1 19.9L211.9 19.2M214.0 21.0L214.0 17.8M214.0 19.6L213.3 18.8M214.0 19.6L214.7 18.8M214.0 18.8L213.5 18.3M214.0 18.8L214.5 18.3M214.0 21.0L216.8 19.4M215.2 20.3L215.5 19.3M215.2 20.3L216.2 20.5M215.9 19.9L216.1 19.2M215.9 19.9L216.6 20.1M214.0 21.0L216.8 22.6M215.2 21.7L216.2 21.5M215.2 21.7L215.5 22.7M215.9 22.1L216.6 21.9M215.9 22.1L216.1 22.8"/></g><g class="f" style="animation-duration:11s;animation-delay:-7s"><path d="M194.0 8.0L194.0 10.6M194.0 9.2L194.6 9.8M194.0 9.2L193.4 9.8M194.0 9.8L194.4 10.2M194.0 9.8L193.6 10.2M194.0 8.0L191.7 9.3M193.0 8.6L192.8 9.4M193.0 8.6L192.2 8.4M192.4 8.9L192.3 9.5M192.4 8.9L191.9 8.8M194.0 8.0L191.7 6.7M193.0 7.4L192.2 7.6M193.0 7.4L192.8 6.6M192.4 7.1L191.9 7.2M192.4 7.1L192.3 6.5M194.0 8.0L194.0 5.4M194.0 6.8L193.4 6.2M194.0 6.8L194.6 6.2M194.0 6.2L193.6 5.8M194.0 6.2L194.4 5.8M194.0 8.0L196.3 6.7M195.0 7.4L195.2 6.6M195.0 7.4L195.8 7.6M195.6 7.1L195.7 6.5M195.6 7.1L196.1 7.2M194.0 8.0L196.3 9.3M195.0 8.6L195.8 8.4M195.0 8.6L195.2 9.4M195.6 8.9L196.1 8.8M195.6 8.9L195.7 9.5"/></g><g class="f" style="animation-duration:13s;animation-delay:-2s"><path d="M176.0 19.0L176.0 21.2M176.0 20.0L176.5 20.5M176.0 20.0L175.5 20.5M176.0 20.5L176.3 20.9M176.0 20.5L175.7 20.9M176.0 19.0L174.1 20.1M175.1 19.5L175.0 20.2M175.1 19.5L174.5 19.3M174.7 19.8L174.5 20.2M174.7 19.8L174.2 19.6M176.0 19.0L174.1 17.9M175.1 18.5L174.5 18.7M175.1 18.5L175.0 17.8M174.7 18.2L174.2 18.4M174.7 18.2L174.5 17.8M176.0 19.0L176.0 16.8M176.0 18.0L175.5 17.5M176.0 18.0L176.5 17.5M176.0 17.5L175.7 17.1M176.0 17.5L176.3 17.1M176.0 19.0L177.9 17.9M176.9 18.5L177.0 17.8M176.9 18.5L177.5 18.7M177.3 18.2L177.5 17.8M177.3 18.2L177.8 18.4M176.0 19.0L177.9 20.1M176.9 19.5L177.5 19.3M176.9 19.5L177.0 20.2M177.3 19.8L177.8 19.6M177.3 19.8L177.5 20.2"/></g><g class="f" style="animation-duration:14s;animation-delay:-9s"><path d="M252.0 22.0L252.0 24.4M252.0 23.1L252.5 23.6M252.0 23.1L251.5 23.6M252.0 23.7L252.4 24.1M252.0 23.7L251.6 24.1M252.0 22.0L249.9 23.2M251.1 22.5L250.9 23.3M251.1 22.5L250.3 22.3M250.5 22.8L250.4 23.4M250.5 22.8L250.0 22.7M252.0 22.0L249.9 20.8M251.1 21.5L250.3 21.7M251.1 21.5L250.9 20.7M250.5 21.2L250.0 21.3M250.5 21.2L250.4 20.6M252.0 22.0L252.0 19.6M252.0 20.9L251.5 20.4M252.0 20.9L252.5 20.4M252.0 20.3L251.6 19.9M252.0 20.3L252.4 19.9M252.0 22.0L254.1 20.8M252.9 21.5L253.1 20.7M252.9 21.5L253.7 21.7M253.5 21.2L253.6 20.6M253.5 21.2L254.0 21.3M252.0 22.0L254.1 23.2M252.9 22.5L253.7 22.3M252.9 22.5L253.1 23.3M253.5 22.8L254.0 22.7M253.5 22.8L253.6 23.4"/></g></g></svg>`
-// The frost is drawn larger than the band and cut by it: wide enough for the right side, tall enough for any band.
-const FROST_WIDTH = 440
-const FROST_HEIGHT = 64
-// TypeSafe's mark (from typesafe.ai), drawn beside the Jev button: a Button holds text only.
-const TYPESAFE_MARK = `<svg xmlns="http://www.w3.org/2000/svg" width="12" height="18" viewBox="0 0 16.487 24"><style>svg{background:transparent;display:block}</style><path d="M 12.756 2.928 L 12.756 7.067 L 16.486 9.487 L 16.487 18.652 L 8.244 24 L 3.732 21.073 L 3.732 16.82 L 0 14.399 L 0 5.35 L 0.355 5.118 L 8.244 0 Z M 5.94 20.65 L 8.242 22.144 L 14.275 18.227 L 11.975 16.735 Z M 9.022 10.332 L 9.022 14.4 L 5.29 16.822 L 5.29 19.216 L 11.197 15.383 L 11.197 8.921 Z M 12.756 15.384 L 14.928 16.794 L 14.928 10.332 L 12.756 8.922 Z M 2.21 13.976 L 4.511 15.47 L 6.812 13.976 L 4.512 12.485 Z M 1.559 6.193 L 1.559 12.544 L 3.731 11.134 L 3.731 7.066 L 7.464 4.643 L 7.464 2.36 L 1.56 6.193 Z M 5.291 11.132 L 7.463 12.542 L 7.463 10.332 L 5.292 8.921 L 5.292 11.132 Z M 5.94 7.487 L 8.244 8.981 L 10.544 7.488 L 8.244 5.994 Z M 9.024 4.643 L 11.196 6.054 L 11.196 3.774 L 9.024 2.359 Z" fill="#ffffff"/></svg>`
-// Claude's mark (from claude.ai) in white, drawn beside the Haiku button.
-const CLAUDE_MARK = `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 248 248"><style>svg{background:transparent;display:block}</style><path d="M52.4285 162.873L98.7844 136.879L99.5485 134.602L98.7844 133.334H96.4921L88.7237 132.862L62.2346 132.153L39.3113 131.207L17.0249 130.026L11.4214 128.844L6.2 121.873L6.7094 118.447L11.4214 115.257L18.171 115.847L33.0711 116.911L55.485 118.447L71.6586 119.392L95.728 121.873H99.5485L100.058 120.337L98.7844 119.392L97.7656 118.447L74.5877 102.732L49.4995 86.1905L36.3823 76.62L29.3779 71.7757L25.8121 67.2858L24.2839 57.3608L30.6515 50.2716L39.3113 50.8623L41.4763 51.4531L50.2636 58.1879L68.9842 72.7209L93.4357 90.6804L97.0015 93.6343L98.4374 92.6652L98.6571 91.9801L97.0015 89.2625L83.757 65.2772L69.621 40.8192L63.2534 30.6579L61.5978 24.632C60.9565 22.1032 60.579 20.0111 60.579 17.4246L67.8381 7.49965L71.9133 6.19995L81.7193 7.49965L85.7946 11.0443L91.9074 24.9865L101.714 46.8451L116.996 76.62L121.453 85.4816L123.873 93.6343L124.764 96.1155H126.292V94.6976L127.566 77.9197L129.858 57.3608L132.15 30.8942L132.915 23.4505L136.608 14.4708L143.994 9.62643L149.725 12.344L154.437 19.0788L153.8 23.4505L150.998 41.6463L145.522 70.1215L141.957 89.2625H143.994L146.414 86.7813L156.093 74.0206L172.266 53.698L179.398 45.6635L187.803 36.802L193.152 32.5484H203.34L210.726 43.6549L207.415 55.1159L196.972 68.3492L188.312 79.5739L175.896 96.2095L168.191 109.585L168.882 110.689L170.738 110.53L198.755 104.504L213.91 101.787L231.994 98.7149L240.144 102.496L241.036 106.395L237.852 114.311L218.495 119.037L195.826 123.645L162.07 131.592L161.696 131.893L162.137 132.547L177.36 133.925L183.855 134.279H199.774L229.447 136.524L237.215 141.605L241.8 147.867L241.036 152.711L229.065 158.737L213.019 154.956L175.45 145.977L162.587 142.787H160.805V143.85L171.502 154.366L191.242 172.089L215.82 195.011L217.094 200.682L213.91 205.172L210.599 204.699L188.949 188.394L180.544 181.069L161.696 165.118H160.422V166.772L164.752 173.152L187.803 207.771L188.949 218.405L187.294 221.832L181.308 223.959L174.813 222.777L161.187 203.754L147.305 182.486L136.098 163.345L134.745 164.2L128.075 235.42L125.019 239.082L117.887 241.8L111.902 237.31L108.718 229.984L111.902 215.452L115.722 196.547L118.779 181.541L121.58 162.873L123.291 156.636L123.14 156.219L121.773 156.449L107.699 175.752L86.304 204.699L69.3663 222.777L65.291 224.431L58.2867 220.768L58.9235 214.27L62.8713 208.48L86.304 178.705L100.44 160.155L109.551 149.507L109.462 147.967L108.959 147.924L46.6977 188.512L35.6182 189.93L30.7788 185.44L31.4156 178.115L33.7079 175.752L52.4285 162.873Z" fill="#ffffff"/></svg>`
-// The band when the context is swamped: murky green, bubbles rising, slow ripples.
-const SWAMP_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="440" height="64" viewBox="0 0 360 30" preserveAspectRatio="xMaxYMid slice"><style>:root{color-scheme:light dark}html,body{margin:0}svg{background:transparent;display:block}.b{fill:none;stroke:#cfe8b8;stroke-width:.5;opacity:0;animation-name:rise;animation-timing-function:ease-in;animation-iteration-count:infinite}@keyframes rise{0%{opacity:0;transform:translate(0,0)}15%{opacity:.7}80%{opacity:.5}100%{opacity:0;transform:translate(3px,-30px)}}.rp{fill:none;stroke:#a7c98f;stroke-width:.4;stroke-linecap:round;opacity:.25;animation:drift 7s ease-in-out infinite}@keyframes drift{0%,100%{transform:translate(0,0);opacity:.15}50%{transform:translate(4px,0);opacity:.4}}.mk{animation:mk 8s ease-in-out infinite}@keyframes mk{0%,100%{opacity:.85}50%{opacity:1}}</style><defs><linearGradient id="bog" x1="0" x2="1"><stop offset=".43" stop-color="#4f7a3a" stop-opacity="0"/><stop offset=".62" stop-color="#4f7a3a" stop-opacity=".16"/><stop offset=".85" stop-color="#6f9a4f" stop-opacity=".32"/><stop offset="1" stop-color="#9cc27a" stop-opacity=".42"/></linearGradient><linearGradient id="silt" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#000" stop-opacity="0"/><stop offset=".6" stop-color="#2b3a1f" stop-opacity=".18"/><stop offset="1" stop-color="#1c2614" stop-opacity=".45"/></linearGradient><linearGradient id="fade" x1="0" x2="1"><stop offset=".43" stop-color="#fff" stop-opacity="0"/><stop offset=".7" stop-color="#fff" stop-opacity="1"/></linearGradient><mask id="m"><rect width="360" height="30" fill="url(#fade)"/></mask><pattern id="grain" width="2" height="2" patternUnits="userSpaceOnUse"><rect width=".6" height=".6" fill="#fff" fill-opacity=".06"/></pattern></defs><g mask="url(#m)"><rect class="mk" width="360" height="30" fill="url(#bog)"/><rect width="360" height="30" fill="url(#silt)"/><rect width="360" height="30" fill="url(#grain)"/><path class="rp" style="animation-delay:-0s" d="M190 22 q6 -2 12 0 t12 0"/><path class="rp" style="animation-delay:-2.5s" d="M226 9 q6 -2 12 0 t12 0"/><path class="rp" style="animation-delay:-5s" d="M250 18 q6 -2 12 0 t12 0"/><path class="rp" style="animation-delay:-1.5s" d="M300 24 q6 -2 12 0 t12 0"/><path class="rp" style="animation-delay:-3.8s" d="M322 7 q6 -2 12 0 t12 0"/><circle class="b" cx="168" cy="32" r="1.6" style="animation-duration:6.5s;animation-delay:-0s"/><circle class="b" cx="182" cy="32" r="1.1" style="animation-duration:8s;animation-delay:-2.1s"/><circle class="b" cx="197" cy="32" r="2.0" style="animation-duration:7s;animation-delay:-4.2s"/><circle class="b" cx="210" cy="32" r="1.3" style="animation-duration:9s;animation-delay:-1.0s"/><circle class="b" cx="224" cy="32" r="1.7" style="animation-duration:7.5s;animation-delay:-3.3s"/><circle class="b" cx="238" cy="32" r="1.0" style="animation-duration:8.5s;animation-delay:-5.1s"/><circle class="b" cx="252" cy="32" r="1.4" style="animation-duration:6.8s;animation-delay:-2.6s"/><circle class="b" cx="176" cy="32" r="0.9" style="animation-duration:9.5s;animation-delay:-6.0s"/><circle class="b" cx="232" cy="32" r="0.8" style="animation-duration:10s;animation-delay:-0.5s"/></g></svg>`
-// The band when a usage limit is close: embers, sparks rising.
-const EMBER_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="440" height="64" viewBox="0 0 360 30" preserveAspectRatio="xMaxYMid slice"><style>:root{color-scheme:light dark}html,body{margin:0}svg{background:transparent;display:block}.s{fill:#ffb06a;opacity:0;animation-name:up;animation-timing-function:ease-out;animation-iteration-count:infinite}@keyframes up{0%{opacity:0;transform:translate(0,0)}12%{opacity:.95}70%{opacity:.6}100%{opacity:0;transform:translate(4px,-30px)}}.br{animation:br 3.4s ease-in-out infinite}@keyframes br{0%,100%{opacity:.8}50%{opacity:1}}.br2{animation:br2 2.2s ease-in-out infinite}@keyframes br2{0%,100%{opacity:.7}40%{opacity:1}70%{opacity:.8}}</style><defs><linearGradient id="heat" x1="0" x2="1"><stop offset=".43" stop-color="#b8461b" stop-opacity="0"/><stop offset=".62" stop-color="#b8461b" stop-opacity=".16"/><stop offset=".85" stop-color="#d9622a" stop-opacity=".32"/><stop offset="1" stop-color="#f08a3c" stop-opacity=".42"/></linearGradient><linearGradient id="glow" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#000" stop-opacity="0"/><stop offset=".55" stop-color="#e2581f" stop-opacity=".08"/><stop offset="1" stop-color="#ff7a2e" stop-opacity=".32"/></linearGradient><linearGradient id="fade" x1="0" x2="1"><stop offset=".43" stop-color="#fff" stop-opacity="0"/><stop offset=".7" stop-color="#fff" stop-opacity="1"/></linearGradient><mask id="m"><rect width="360" height="30" fill="url(#fade)"/></mask><pattern id="grain" width="2" height="2" patternUnits="userSpaceOnUse"><rect width=".6" height=".6" fill="#fff" fill-opacity=".06"/></pattern></defs><g mask="url(#m)"><rect class="br" width="360" height="30" fill="url(#heat)"/><rect class="br2" width="360" height="30" fill="url(#glow)"/><circle class="s" cx="166" cy="31" r="0.7" style="animation-duration:3.2s;animation-delay:-0s"/><circle class="s" cx="178" cy="31" r="0.5" style="animation-duration:4.1s;animation-delay:-1.2s"/><circle class="s" cx="191" cy="31" r="0.8" style="animation-duration:3.6s;animation-delay:-2.4s"/><circle class="s" cx="203" cy="31" r="0.5" style="animation-duration:4.6s;animation-delay:-0.7s"/><circle class="s" cx="216" cy="31" r="0.7" style="animation-duration:3.9s;animation-delay:-3.0s"/><circle class="s" cx="228" cy="31" r="0.6" style="animation-duration:4.3s;animation-delay:-1.8s"/><circle class="s" cx="241" cy="31" r="0.8" style="animation-duration:3.4s;animation-delay:-0.4s"/><circle class="s" cx="254" cy="31" r="0.5" style="animation-duration:4.8s;animation-delay:-2.9s"/><circle class="s" cx="184" cy="31" r="0.4" style="animation-duration:5.0s;animation-delay:-3.6s"/><circle class="s" cx="236" cy="31" r="0.4" style="animation-duration:4.4s;animation-delay:-2.1s"/><rect width="360" height="30" fill="url(#grain)"/></g></svg>`
-// The band when the judge the person picked is failing: signal lost, a blip sweeping along a flat line.
-const DOWN_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="440" height="64" viewBox="0 0 360 30" preserveAspectRatio="xMaxYMid slice"><style>:root{color-scheme:light dark}html,body{margin:0}svg{background:transparent;display:block}.tr{fill:none;stroke:#e6ecf8;stroke-width:.6;stroke-linecap:round;stroke-linejoin:round}.gw{fill:none;stroke:#9fb0d6;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;opacity:.35}.hd{animation:hd 4.8s linear infinite}@keyframes hd{0%{transform:translate(150px,0)}88%,100%{transform:translate(372px,0)}}.gl{animation:gl 4.8s ease-in-out infinite}@keyframes gl{0%,100%{opacity:.75}50%{opacity:1}}</style><defs><linearGradient id="steel" x1="0" x2="1"><stop offset=".43" stop-color="#5d6a86" stop-opacity="0"/><stop offset=".65" stop-color="#5d6a86" stop-opacity=".16"/><stop offset=".88" stop-color="#7d8aa8" stop-opacity=".32"/><stop offset="1" stop-color="#a3afca" stop-opacity=".42"/></linearGradient><radialGradient id="glow" cx="330" cy="15" r="80" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#c4cee6" stop-opacity=".22"/><stop offset="1" stop-color="#8d9ab8" stop-opacity="0"/></radialGradient><pattern id="grid" width="7.5" height="7.5" patternUnits="userSpaceOnUse"><path d="M7.5 0 L0 0 L0 7.5" fill="none" stroke="#fff" stroke-opacity=".06" stroke-width=".25"/></pattern><linearGradient id="trail" x1="0" x2="1"><stop offset="0" stop-color="#fff" stop-opacity="0"/><stop offset=".85" stop-color="#fff" stop-opacity=".55"/><stop offset="1" stop-color="#fff" stop-opacity="1"/></linearGradient><linearGradient id="fade" x1="0" x2="1"><stop offset=".43" stop-color="#fff" stop-opacity="0"/><stop offset=".7" stop-color="#fff" stop-opacity="1"/></linearGradient><mask id="m"><rect width="360" height="30" fill="url(#fade)"/></mask><mask id="sweep"><g class="hd"><rect x="-110" y="0" width="110" height="30" fill="url(#trail)"/></g></mask></defs><g mask="url(#m)"><rect class="gl" width="360" height="30" fill="url(#steel)"/><rect width="360" height="30" fill="url(#glow)"/><rect width="360" height="30" fill="url(#grid)"/><g mask="url(#sweep)"><g transform="translate(0 3.5)"><path class="gw" d="M150 15 L196 15 L196.0 15.0 L199.0 13.8 L202.0 15.0 L204.0 15.0 L205.5 16.5 L208.0 5.0 L210.5 19.0 L212.0 15.0 L216.0 15.0 L220.0 13.0 L224.0 15.0 L238 15 L238.0 15.0 L241.0 14.2 L244.0 15.0 L246.0 15.0 L247.5 16.1 L250.0 8.0 L252.5 17.8 L254.0 15.0 L258.0 15.0 L262.0 13.6 L266.0 15.0 L278 15 L278.0 15.0 L281.0 14.5 L284.0 15.0 L286.0 15.0 L287.5 15.6 L290.0 11.2 L292.5 16.5 L294.0 15.0 L298.0 15.0 L302.0 14.2 L306.0 15.0 L316 15 L316.0 15.0 L319.0 14.9 L322.0 15.0 L324.0 15.0 L325.5 15.2 L328.0 13.8 L330.5 15.5 L332.0 15.0 L336.0 15.0 L340.0 14.8 L344.0 15.0 L360 15"/><path class="tr" d="M150 15 L196 15 L196.0 15.0 L199.0 13.8 L202.0 15.0 L204.0 15.0 L205.5 16.5 L208.0 5.0 L210.5 19.0 L212.0 15.0 L216.0 15.0 L220.0 13.0 L224.0 15.0 L238 15 L238.0 15.0 L241.0 14.2 L244.0 15.0 L246.0 15.0 L247.5 16.1 L250.0 8.0 L252.5 17.8 L254.0 15.0 L258.0 15.0 L262.0 13.6 L266.0 15.0 L278 15 L278.0 15.0 L281.0 14.5 L284.0 15.0 L286.0 15.0 L287.5 15.6 L290.0 11.2 L292.5 16.5 L294.0 15.0 L298.0 15.0 L302.0 14.2 L306.0 15.0 L316 15 L316.0 15.0 L319.0 14.9 L322.0 15.0 L324.0 15.0 L325.5 15.2 L328.0 13.8 L330.5 15.5 L332.0 15.0 L336.0 15.0 L340.0 14.8 L344.0 15.0 L360 15"/></g></g></g></svg>`
-// The right of the setup guide, pure decoration (the name is on the left): a purple gradient with a soft glow,
-// faint light streaks and grain, a still star, and small sparkles that twinkle in and out here and there. One constant source, so the app never rebuilds its frame (a changing source flickers); the
-// motion is CSS inside it.
-const BRAND_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="440" height="64" viewBox="0 0 360 30" preserveAspectRatio="xMaxYMid slice"><style>:root{color-scheme:light dark}html,body{margin:0}svg{background:transparent;display:block}.sp{fill:#fff;opacity:0;transform:scale(0);animation-name:gl;animation-timing-function:ease-in-out;animation-iteration-count:infinite}@keyframes gl{0%,72%,100%{opacity:0;transform:scale(0) rotate(0deg)}82%{opacity:.9;transform:scale(1) rotate(30deg)}92%{opacity:0;transform:scale(.2) rotate(60deg)}}.br{animation:br 6s ease-in-out infinite}@keyframes br{0%,100%{opacity:.85}50%{opacity:1}}</style><defs><linearGradient id="bg" x1="0" x2="1"><stop offset=".43" stop-color="#7c6cf0" stop-opacity="0"/><stop offset=".62" stop-color="#7c6cf0" stop-opacity=".16"/><stop offset=".85" stop-color="#8f7ff0" stop-opacity=".34"/><stop offset="1" stop-color="#b3a6ff" stop-opacity=".48"/></linearGradient><radialGradient id="glow" cx="320" cy="15" r="70" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#c9bdff" stop-opacity=".28"/><stop offset="1" stop-color="#9a86ff" stop-opacity="0"/></radialGradient><linearGradient id="fade" x1="0" x2="1"><stop offset=".43" stop-color="#fff" stop-opacity="0"/><stop offset=".7" stop-color="#fff" stop-opacity="1"/></linearGradient><mask id="m"><rect width="360" height="30" fill="url(#fade)"/></mask><pattern id="grain" width="2" height="2" patternUnits="userSpaceOnUse"><rect width=".6" height=".6" fill="#fff" fill-opacity=".07"/></pattern></defs><g mask="url(#m)"><rect class="br" width="360" height="30" fill="url(#bg)"/><rect width="360" height="30" fill="url(#glow)"/><rect width="360" height="30" fill="url(#grain)"/><line x1="186" y1="32" x2="198" y2="-2" stroke="#fff" stroke-opacity="0.04" stroke-width="3"/><line x1="204" y1="32" x2="216" y2="-2" stroke="#fff" stroke-opacity="0.05" stroke-width="1.2"/><line x1="226" y1="32" x2="238" y2="-2" stroke="#fff" stroke-opacity="0.05" stroke-width="4"/><line x1="262" y1="32" x2="274" y2="-2" stroke="#fff" stroke-opacity="0.04" stroke-width="1.5"/><line x1="290" y1="32" x2="302" y2="-2" stroke="#fff" stroke-opacity="0.05" stroke-width="3"/><line x1="320" y1="32" x2="332" y2="-2" stroke="#fff" stroke-opacity="0.04" stroke-width="1.2"/><path class="sp" style="transform-origin:168px 8px;animation-duration:4.2s;animation-delay:0.3s" d="M168 6.4 L168.34 7.66 L169.6 8 L168.34 8.34 L168 9.6 L167.66 8.34 L166.4 8 L167.66 7.66 Z"/><path class="sp" style="transform-origin:182px 22px;animation-duration:5.1s;animation-delay:2.1s" d="M182 20.7 L182.27 21.73 L183.3 22 L182.27 22.27 L182 23.3 L181.73 22.27 L180.7 22 L181.73 21.73 Z"/><path class="sp" style="transform-origin:196px 6px;animation-duration:3.8s;animation-delay:1.2s" d="M196 4.2 L196.38 5.62 L197.8 6 L196.38 6.38 L196 7.8 L195.62 6.38 L194.2 6 L195.62 5.62 Z"/><path class="sp" style="transform-origin:208px 19px;animation-duration:4.6s;animation-delay:3.4s" d="M208 17.8 L208.25 18.75 L209.2 19 L208.25 19.25 L208 20.2 L207.75 19.25 L206.8 19 L207.75 18.75 Z"/><path class="sp" style="transform-origin:221px 9px;animation-duration:5.4s;animation-delay:0.9s" d="M221 7.5 L221.31 8.69 L222.5 9 L221.31 9.31 L221 10.5 L220.69 9.31 L219.5 9 L220.69 8.69 Z"/><path class="sp" style="transform-origin:232px 23px;animation-duration:4.0s;animation-delay:2.7s" d="M232 21.9 L232.23 22.77 L233.1 23 L232.23 23.23 L232 24.1 L231.77 23.23 L230.9 23 L231.77 22.77 Z"/><path class="sp" style="transform-origin:244px 7px;animation-duration:4.8s;animation-delay:1.8s" d="M244 5.7 L244.27 6.73 L245.3 7 L244.27 7.27 L244 8.3 L243.73 7.27 L242.7 7 L243.73 6.73 Z"/><path class="sp" style="transform-origin:176px 15px;animation-duration:5.8s;animation-delay:4.0s" d="M176 14.0 L176.21 14.79 L177.0 15 L176.21 15.21 L176 16.0 L175.79 15.21 L175.0 15 L175.79 14.79 Z"/><path class="sp" style="transform-origin:214px 26px;animation-duration:4.4s;animation-delay:3.0s" d="M214 25.0 L214.21 25.79 L215.0 26 L214.21 26.21 L214 27.0 L213.79 26.21 L213.0 26 L213.79 25.79 Z"/><path class="sp" style="transform-origin:238px 15px;animation-duration:3.6s;animation-delay:0.1s" d="M238 14.0 L238.21 14.79 L239.0 15 L238.21 15.21 L238 16.0 L237.79 15.21 L237.0 15 L237.79 14.79 Z"/></g></svg>`
-
-// The handoff card once it has landed: the brand's art in green, with a big dark checkmark on the right.
-// The dashboard sits there all the time, so it is grey: purple is kept for the moments that ask for attention. Its
-// art is the brand's, in grey and at 40% of its strength; only the ✦ keeps the accent.
-const DASH_SVG = BRAND_SVG.replace(/stop-opacity="([0-9.]+)"/g, (_m, v: string) => `stop-opacity="${(Number(v) * 0.4).toFixed(3)}"`)
-  .replace(/#(7c6cf0|8f7ff0|b3a6ff|c9bdff|9a86ff)/g, '#9a9aa2')
-let DASH_BG = '#141416'
-let DASH_EDGE = '#2a2a2f'
-/** The settings title's word in the website hero's style: crisp, going soft and grainy at its bottom right (a radial
- * mask fades the crisp copy out there and a copy through the site's #grainy filter takes over). The app gives the image
- * the band's font. */
-const SETTINGS_TITLE = `<svg xmlns="http://www.w3.org/2000/svg" width="92" height="28" viewBox="0 0 92 28"><defs><radialGradient id="c" cx="1" cy="1" r=".75" gradientTransform="matrix(.7 0 0 2.3 .3 -1.3)"><stop offset=".35" stop-color="#000"/><stop offset="1" stop-color="#fff"/></radialGradient><radialGradient id="s" cx=".9" cy=".85" r=".55" gradientTransform="matrix(.7 0 0 2.3 .27 -1.1)"><stop offset=".4" stop-color="#fff"/><stop offset="1" stop-color="#000"/></radialGradient><mask id="mc"><rect width="92" height="28" fill="url(#c)"/></mask><mask id="ms"><rect width="92" height="28" fill="url(#s)"/></mask><filter id="g" x="-20%" y="-40%" width="140%" height="180%"><feTurbulence type="fractalNoise" baseFrequency="1.4" numOctaves="1" seed="7" result="noise"/><feDisplacementMap in="SourceGraphic" in2="noise" scale="2.5" xChannelSelector="R" yChannelSelector="G" result="moved"/><feGaussianBlur in="moved" stdDeviation="0.35" result="soft"/><feComponentTransfer in="noise" result="dots"><feFuncA type="discrete" tableValues="0 1 1 1 1"/></feComponentTransfer><feComposite in="soft" in2="dots" operator="in"/></filter></defs><g font-size="21" font-weight="600" letter-spacing="-.5"><text x="1" y="20" fill="#ffffff" mask="url(#mc)">effortless</text><g mask="url(#ms)"><text x="1" y="20" fill="#ffffff" filter="url(#g)">effortless</text></g></g></svg>`
-/** The mark as the settings bar shows it: big, tilted and faint, cut off by the bar. */
-const SETTINGS_MARK = MARK_SVG.replace('<g mask=', '<g opacity=".2" transform="rotate(9 50 50)" mask=')
-// The dashboard's mark (see dash-mark): its size, and its look with Auto off.
-const DASH_MARK_SIZE = 18
-const DASH_MARK_OFF = MARK_SVG.replace('<g mask=', '<g opacity=".35" mask=')
-/** How long a band's entrance runs: it is drawn only this long after the band appears, since every redraw of the band
- * (a choice, the minute tick) would replay it. */
-const INTRO_MS = 1300
-// The band last drawn above the prompt, and when it appeared (see introShows).
-let introKind = ''
-let introAt = 0
-/** Whether the band of `kind` is still in its entrance: true for INTRO_MS after it replaced another band. */
-/** An animated Svg drawn `elapsedMs` into its animations. Every redraw rebuilds the band and starts its images' CSS
- * animations over; with this, a redraw mid-animation picks it up where it was instead of jumping back. */
-export function inPhase(svg: string, elapsedMs: number): string {
-  return svg.replace('</svg>', `<style>svg *{animation-delay:${(-Math.max(0, elapsedMs) / 1000).toFixed(3)}s !important}</style></svg>`)
-}
-// How far the entrance on screen is, for introLayer.
-let introElapsed = 0
-// Set when a band replaces another, taken by the first draw of the new one.
-let introFresh = false
-async function introShows($: EngineInterface, kind: string): Promise<boolean> {
-  const now = await $.clock.now()
-  if (kind !== introKind) {
-    introKind = kind
-    introAt = now
-    introFresh = true
-    $.clock.after(INTRO_MS + 100, () => $.ui.invalidate('ui.render'))
-  }
-  introElapsed = now - introAt
-  return introElapsed < INTRO_MS
-}
-/** The entrance layer (INTRO_SVG) in a band's own colours, or nothing once the entrance is over. */
-// The mark beside a card's title, sized to one line of text.
-const TITLE_MARK_SIZE = 16
-
-/** A card's title with the effortless mark where the ✦ stood; the ✦ stays where the surface draws no images. */
-function markTitle(els: { Box: unknown; Text: unknown; Svg?: unknown }, key: string, color: string, title: string, mark = MARK_SVG) {
-  const { Box: B, Text: T, Svg: S } = els as unknown as { Box: (p: Record<string, unknown>) => unknown; Text: (p: Record<string, unknown>) => unknown; Svg?: (p: Record<string, unknown>) => unknown }
-  if (!S) return <T key={key} color={color} bold wrap="truncate">{title}</T>
-  return (
-    <B key={key} flexDirection="row" alignItems="center" flexShrink={1} minWidth={0}>
-      <B flexShrink={0} marginRight={1} alignItems="center">
-        <S source={mark} alt="effortless" width={TITLE_MARK_SIZE} height={TITLE_MARK_SIZE} />
-      </B>
-      <T color={color} bold wrap="truncate">{title.replace(/^✦ /, '')}</T>
-    </B>
-  )
-}
-
-function introLayer(els: { Box: unknown; Svg?: unknown }, key: string, show: boolean, wash = '#8b6cff', light = '#b9a7ff') {
-  if (!els.Svg || !show) return null
-  const { Box: B, Svg: S } = els as unknown as { Box: (p: Record<string, unknown>) => unknown; Svg: (p: Record<string, unknown>) => unknown }
-  return (
-    <B key={`${key}-intro`} position="absolute" top={-1} left={0} right={0} bottom={-1}>
-      <S source={inPhase(INTRO_SVG.replace('#8b6cff', wash).replace('#b9a7ff', light), introElapsed)} alt="" width={1600} height={240} />
-    </B>
-  )
-}
-/** The settings panel's top bar: a shade above the band. */
-let DASH_HEAD = '#18181b'
-const DASH_TEXT = '#d4d4d8'
-/** The dashboard's quieter figures: the cache countdown while it has time left. */
-const DASH_DIM = '#8b8b93'
-// A settings card under the pointer: a shade up from the band, its edge a shade up from that.
-let CARD_HOVER = '#1c1c20'
-let CARD_HOVER_EDGE = '#3b3b42'
-const DONE_SVG = BRAND_SVG
-  .replace(/#7c6cf0/g, '#2fae62').replace(/#8f7ff0/g, '#3cc472').replace(/#b3a6ff/g, '#7fe0a4')
-  .replace(/#c9bdff/g, '#b4f0c8').replace(/#9a86ff/g, '#4fd486')
-  .replace('</g></svg>', '<path d="M323 15.5 L330 22 L345 7.5" fill="none" stroke="#0c3a20" stroke-opacity=".8" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></g></svg>')
-const DONE_ACCENT = '#7fe0a4'
-const DONE_BG = '#0f1c15'
-// The Updated card: near black, a dim green edge; the green is in its title, the check and the sparkles.
-const UPDATED_BG = '#08090a'
-const UPDATED_EDGE = '#1f4a33'
-// The brand art of the offer card, mirrored to the left and turned green: the landed card keeps its texture and sparkles
-// behind the mark and title, while the links on the right stay on near black.
-const UPDATED_GLOW_SVG = BRAND_SVG
-  .replace('preserveAspectRatio="xMaxYMid slice"', 'preserveAspectRatio="xMinYMid slice"')
-  .replace('</defs>', '</defs><g transform="translate(360 0) scale(-1 1)">').replace('</svg>', '</g></svg>')
-  .replace(/#7c6cf0/g, '#2f9a5e').replace(/#8f7ff0/g, '#3fae6e').replace(/#b3a6ff/g, '#7fe0a4').replace(/#c9bdff/g, '#a8ecc2').replace(/#9a86ff/g, '#4cbf7c')
-  .replace(/stop-opacity="([0-9.]+)"/g, (_m, v: string) => `stop-opacity="${(Number(v) * 0.6).toFixed(3)}"`)
-// The Share icon: an arrow leaving a tray, white like the GitHub mark beside it.
-const SHARE_MARK_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 16 16"><path fill="none" stroke="#ffffff" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" d="M8 10V1.8M4.8 4.8L8 1.6l3.2 3.2M2.5 8.5v4.8c0 .4.3.7.7.7h9.6c.4 0 .7-.3.7-.7V8.5"/></svg>`
-// A thin vertical line between the links on the Updated card.
-const DIVIDER_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="1" height="18" viewBox="0 0 1 18"><rect width="1" height="18" fill="#ffffff" fill-opacity=".16"/></svg>`
-// Hover on the near-black card: a light veil (the dark one used elsewhere is invisible here).
-const UPDATED_HOVER = '#ffffff1f'
-const DONE_EDGE = '#2f7a4c'
-// The mark in the done green, for the titles of cards that have landed.
-const DONE_MARK_SVG = MARK_SVG.replace(/#7566d8/g, '#2f9a5e').replace(/#a79cf7/g, '#7fe0a4').replace(/#cfc7ff/g, '#c8f4d8')
 
 // The model is asked for though only the effort is used: weighing the two together makes the effort better. In the bench's
 // 87 cases, Haiku asked for the effort alone was right in 94% (two runs), asked for the pair in 97% and 98% (2026-12-22).
@@ -460,7 +297,8 @@ export function parseVerdict(text: string): Verdict | undefined {
  * small job, the reply says what B sets off.
  */
 async function recentContext($: EngineInterface): Promise<string> {
-  return contextFrom(await $.session.messages())
+  // Not in time: judged without them, rather than the message held.
+  return contextFrom((await within($, READ_WAIT_MS, $.session.messages()))?.got ?? [])
 }
 
 /** The context text from the conversation so far: the last user message, short, and the assistant's last reply's end. */
@@ -504,7 +342,8 @@ const JEV_TASK =
 async function typedSkill($: EngineInterface, text: string): Promise<{ name: string; description: string } | undefined> {
   const name = text.trim().slice(1).split(/\s+/)[0]
   if (!name) return undefined
-  const found = (await $.command.list().catch(() => [])).find(c => c.name === name)
+  const listed = await within($, READ_WAIT_MS, $.command.list()).catch(() => undefined)
+  const found = listed?.got.find(c => c.name === name)
   if (!found || !['user', 'plugin', 'mcp'].includes(found.source) || found.plugin === 'effortless') return undefined
   return { name, description: found.description ?? '' }
 }
@@ -688,7 +527,7 @@ export function parseJevAnswer(text: string, current: Pick | null): Verdict | un
   if (!effort || !EFFORTS.includes(effort)) return undefined
   const sure = answers?.effort?.confidence ?? answers?.effort?.probabilities?.[effort]
   if (typeof sure === 'number' && sure < 0.5)
-    return { effort: current?.effort ?? effort, why: current ? '確信が低いため前の水準のまま' : `確信度 ${Math.round(sure * 100)}%`, sure, unsure: true }
+    return { effort: current?.effort ?? effort, why: current ? '確信が低いため前のエフォートのまま' : `確信度 ${Math.round(sure * 100)}%`, sure, unsure: true }
   if (typeof sure !== 'number') return { effort, why: '' }
   return { effort, why: `確信度 ${Math.round(sure * 100)}%`, sure }
 }
@@ -701,6 +540,9 @@ let keyFromFile = false
  * (or the bench is run): a mod should not open a file holding a secret it was not asked to use.
  */
 async function jevKey($: EngineInterface): Promise<string | undefined> {
+  return (await within($, READ_WAIT_MS, readJevKey($)))?.got
+}
+async function readJevKey($: EngineInterface): Promise<string | undefined> {
   if (config.typesafeKey && !keyFromFile) return config.typesafeKey
   const fromEnv = await envJevKey($)
   if (fromEnv) return fromEnv
@@ -813,7 +655,7 @@ export type JudgeConfig = {
   /** Who writes a compaction's summary: Haiku 5.5 (the default, a fraction of the price) or the chat's own model. */
   compactWith: 'haiku' | 'session'
   /** advised: the dashboard's slot is Compact until Haiku advises a handoff. always: it is always the Handoff button.
-   * The minimal footer's ⇥ is always there and only lights up with the advice. */
+   * The minimal footer's is always there and only stands out with the advice. */
   handoffButton: 'advised' | 'always'
   /** off, or the share of the compaction window from which an idle chat is handed off by itself: a quick handoff written, the chat cleared and carried on. */
   autoHandoff: AutoHandoff
@@ -823,7 +665,7 @@ export type JudgeConfig = {
   autoPicks: 'effort' | 'model'
   /** on: Auto may send a message to Mythos too, when it is asked for by name or Opus failed at Max. */
   mythos: 'on' | 'off'
-  /** The accent colour of everything effortless draws: the brand violet, Claude orange or cherry-blossom rose. */
+  /** The one accent among effortless's greys: it marks what is picked (THEMES, in hooks/look.ts). */
   theme: ThemeName
   /** auto: light when Claude Code's own theme is light. dark and light fix it. */
   appearance: 'auto' | 'dark' | 'light'
@@ -859,7 +701,7 @@ let config: JudgeConfig = {
   helpers: 'off',
   autoPicks: 'effort',
   mythos: 'off',
-  theme: 'violet',
+  theme: THEMES[0],
   appearance: 'auto',
 }
 
@@ -888,7 +730,7 @@ export function readConfig(options: unknown): JudgeConfig {
     helpers: str(o.helpers) === 'on' ? 'on' : 'off',
     autoPicks: str(o.autoPicks) === 'model' ? 'model' : 'effort',
     mythos: str(o.mythos) === 'on' ? 'on' : 'off',
-    theme: THEMES.find(t => t === str(o.theme)) ?? 'violet',
+    theme: THEMES.find(t => t === str(o.theme)) ?? THEMES[0],
     appearance: (['dark', 'light'] as const).find(a => a === str(o.appearance)) ?? 'auto',
     // The judge's line is off until switched on; an empty string saved from the panel means everything shows.
     hide: (o.hide === undefined ? 'reason' : str(o.hide))
@@ -978,29 +820,26 @@ async function askJev($: EngineInterface, key: string, prompt: string, current: 
     // Timed from here, where the wait below starts too.
     const start = await $.clock.now()
     // A stalled endpoint must not hold the prompt: after waitMs the judge falls through to Haiku.
-    const res = await Promise.race([
-      $.http.fetch(JEV_URL, {
-        method: 'POST',
-        timeoutMs: waitMs + JEV_CANCEL_MARGIN_MS,
-        headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
-        body: JSON.stringify({
-          model: 'jev-latest',
-          state: {
-            task: JEV_TASK,
-            current_model: current?.model ?? null,
-            current_effort: current?.effort ?? null,
-            recent_conversation: context,
-            next_message: clipped(prompt, 4000),
-          },
-          questions: {
-            effort: { type: 'choice', instructions: 'Which effort fits the next message?', criteria: JEV_EFFORTS },
-          },
-        }),
+    const answer = await within($, waitMs, $.http.fetch(JEV_URL, {
+      method: 'POST',
+      timeoutMs: waitMs + JEV_CANCEL_MARGIN_MS,
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
+      body: JSON.stringify({
+        model: 'jev-latest',
+        state: {
+          task: JEV_TASK,
+          current_model: current?.model ?? null,
+          current_effort: current?.effort ?? null,
+          recent_conversation: context,
+          next_message: clipped(prompt, 4000),
+        },
+        questions: {
+          effort: { type: 'choice', instructions: 'Which effort fits the next message?', criteria: JEV_EFFORTS },
+        },
       }),
-      $.clock.sleep(waitMs).then(() => {
-        throw JEV_TIMED_OUT
-      }),
-    ])
+    }))
+    if (!answer) throw JEV_TIMED_OUT
+    const res = answer.got
     const ms = (await $.clock.now()) - start
     if (!res.ok) warn(judgeFailure('Jev', res.status, res.text, key))
     const verdict = res.ok ? parseJevAnswer(res.text, current) : undefined
@@ -1049,7 +888,7 @@ async function testJudge($: EngineInterface, judgeKind: JudgeConfig['judge'], dr
   const start = await $.clock.now()
   const took = async () => `${(((await $.clock.now()) - start) / 1000).toFixed(1)} 秒`
   const said = (name: string, j: Judged | undefined) =>
-    j?.verdict?.unsure ? `${name} が応答しました（見本の判定には確信なし）` : `${name} が応答しました: ${j?.verdict?.effort}`
+    j?.verdict?.unsure ? `${name} が応答しました（見本の判定には確信なし）` : `${name} が応答しました: ${j?.verdict && EFFORT_LABELS[j.verdict.effort]}`
   try {
     if (judgeKind === 'jev') {
       const key = draftKey.trim() ? pastedKey(draftKey) : await jevKey($).catch(() => undefined)
@@ -1153,6 +992,7 @@ async function checkHandoff($: EngineInterface, next: string) {
   promptsSinceHandoffCheck++
   if (promptsSinceHandoffCheck < HANDOFF_CHECK_EVERY) return
   promptsSinceHandoffCheck = 0
+  const chat = chatsEnded
   try {
     const evidence = handoffEvidence(await $.session.messages(), next, percent, (await cacheMinutes($)) === 0 && cacheExpires > 0)
     const ask = (model: string) => $.model.complete({ model, system: HANDOFF_SYSTEM, prompt: evidence, maxTokens: 60, effort: 'low', timeoutMs: 8000 })
@@ -1162,6 +1002,8 @@ async function checkHandoff($: EngineInterface, next: string) {
     if (!r.isAnswered) return
     const reason = parseHandoffAnswer(r.text)
     void proof($, `handoff check at ${Math.round(percent)}%: ${reason ?? 'no'}`)
+    // The chat it is about has ended: it says nothing of the one open now.
+    if (chat !== chatsEnded) return
     if (reason !== (await update($, handoffAdvice, asIs))) {
       await update($, handoffAdvice, () => reason)
       $.ui.invalidate('ui.render')
@@ -1341,7 +1183,7 @@ async function modelIs($: EngineInterface, id: string) {
   // win over it at the first request (see takesApp). Stamped on the pick as it is when written, not as read before.
   let stamped = null as Pick | null
   await update($, pick, p => (p && p.model !== key ? (stamped = { ...p, model: key }) : p))
-  if (stamped) await $.store.set('pick', stamped).catch(() => undefined)
+  if (stamped) void keep($, 'pick', stamped)
 }
 
 async function sessionModel($: EngineInterface): Promise<ModelKey> {
@@ -1409,8 +1251,11 @@ async function warmLane($: EngineInterface, modelId: string): Promise<'sonnet' |
 /** How long the chat is now, in tokens: what its last answer read or, with none since it was opened again, the app's own
  * estimate. Fails where neither is told. */
 async function chatTokens($: EngineInterface): Promise<number> {
-  const { context } = await $.session.usage()
-  const tokens = context.tokens ?? (await $.session.usage({ breakdown: 'summary' })).context.breakdown?.totalTokens
+  const count = async () => {
+    const { context } = await $.session.usage()
+    return context.tokens ?? (await $.session.usage({ breakdown: 'summary' })).context.breakdown?.totalTokens
+  }
+  const tokens = (await within($, READ_WAIT_MS, count()))?.got
   if (tokens === undefined) throw new Error('会話の長さが分かりません')
   return tokens
 }
@@ -1430,6 +1275,10 @@ let workCarried: Work | undefined
 const failedWork = (verdict: Verdict | undefined): Work | undefined =>
   verdict?.redo && verdict.effort !== 'low' && lastWork ? { ...lastWork, effort: lastWork.from ?? lastWork.effort } : undefined
 
+/** Mythos goes by itself only where its Max lets it out at the level Opus failed at: lower, it would be a step down. By name it
+ * goes at any. */
+const mythosTakesOver = (cfg: { ceiling: Effort; fableCeiling: Effort | 'same' } = config) => atLeast(ceilingFor('mythos', cfg), MYTHOS_AFTER)
+
 /** The model and level for a message: the rules' (route.ts), but for a model that just gave no answer. `named`: the level the
  * person asked for in it. */
 async function routeFor($: EngineInterface, modelId: string, verdict: Verdict | undefined, need: Effort, saving: boolean, named?: Effort): Promise<Work & { why: RouteWhy }> {
@@ -1441,7 +1290,7 @@ async function routeFor($: EngineInterface, modelId: string, verdict: Verdict | 
   const tokens = await chatTokens($).catch(() => Infinity)
   const now = await $.clock.now()
   // By name at any level. By itself only where it goes out at the level that failed: lower, it would be a step down.
-  const mythos = config.mythos === 'on' && !isResting('mythos', now) && (verdict?.use === 'mythos' || atLeast(named ?? ceilingFor('mythos'), MYTHOS_AFTER))
+  const mythos = config.mythos === 'on' && !isResting('mythos', now) && (verdict?.use === 'mythos' || (named ? atLeast(named, MYTHOS_AFTER) : mythosTakesOver()))
   const to = routeTo({ need, tier: verdict?.tier, warm, tokens, use: verdict?.use, failed, saving, mythos })
   // Work whose failure put it at a level for Opus is for Opus from then on, also where it did not go there (Save mode).
   const tier = isBetween(verdict?.use) ? verdict.use : failed && atLeast(to.effort, OPUS_FROM) ? 'opus' : verdict?.tier
@@ -1458,7 +1307,8 @@ async function forkLane($: EngineInterface, id: string, modelId: string): Promis
   const known = forkLanes.get(id)
   if (known) return known
   // Begun while Auto picked the effort alone, or not in the app's list then: on the app's to its end, as its first request.
-  const agent = config.autoPicks === 'model' ? (await $.agent.list().catch(() => [])).find(a => a.id === id) : undefined
+  const listed = config.autoPicks === 'model' ? await within($, AGENTS_READ_MS, $.agent.list()).catch(() => undefined) : undefined
+  const agent = listed?.got.find(a => a.id === id)
   const lane = agent?.type === 'fork' && !agent.parentId ? ((await routeNow($, modelId))?.lane ?? null) : null
   const fork = { lane, app: await $.session.model() }
   keepRecent(forkLanes, id, fork)
@@ -1538,8 +1388,8 @@ async function laneTally($: EngineInterface, app: string, modelId: string, usage
 async function tellRouted($: EngineInterface, lane: Lane, app: string) {
   if (warned.has('routed')) return
   warned.add('routed')
-  if ((await $.store.get('toldRouted').catch(() => true)) === true) return
-  await keep($, 'toldRouted', true)
+  if ((await keptValue($, 'toldRouted').catch(() => true)) === true) return
+  void keep($, 'toldRouted', true)
   $.ui.toast(`effortless: この会話は ${laneModel(lane).long} が答えています。アプリの選択欄の表示は ${nameOf(app)} のまま変わりません。`)
 }
 
@@ -1598,11 +1448,15 @@ async function proof($: EngineInterface, line: string) {
 let engineEffort: string | undefined
 // The app's model in that request: it keeps an effort for each.
 let engineModel: string | undefined
-// The pick was carried over from the last chat (the store), not made in this one: the app's effort may overrule it.
-let pickCarried = false
+// The pick is from before the last chat ended, a /clear or a reload, with the app on effort `app` then (null: not known). Where the
+// next request comes at another, the person has changed it in the app since: that wins over the pick.
+let pickCarried: { app: string | null } | undefined
+/** So of a pick that goes on in the same window. With no effort of the app's known there, as once another model is picked,
+ * there is nothing new to compare with: what was carried before stays, which is nothing once a request has gone out. */
+const carriedOver = (held: Pick | null, app: string | null) => (held?.by !== 'manual' ? undefined : app === null ? pickCarried : { app })
 /** What goes on past the end of a chat in this window. Claude Code starts the next chat's state over (seen on 2.1.358), and
- * Auto switched off, an effort picked by hand and Save mode are the person's, not that chat's. */
-let pastChat: { isAuto: boolean; pick: Pick | null; saveUntil: number | null } | undefined
+ * Auto switched off, an effort picked by hand or in the app and Save mode are the person's, not that chat's. */
+let pastChat: { isAuto: boolean; pick: Pick | null; saveUntil: number | null; isUltra: boolean | null; appEffort: string | null } | undefined
 // The last main-chat request, for /effortless debug: what the app asked for and what the mod sent instead, if anything.
 let lastRequest: { index: number; appModel: string; appEffort: unknown; model: string; effort: unknown; at: number } | null = null
 // The slash command this mod last typed into the prompt box.
@@ -1734,15 +1588,16 @@ export function mostlyCached(usage: unknown): boolean {
   return all > 0 && read_ / all > 0.5
 }
 
+/** How long Save mode begun now goes on: till the limit resets, or for five hours where the app does not tell when. */
+const saveLasts = (resetsAt: string | null | undefined) => (resetsAt ? '上限がリセットされるまで' : 'これから 5 時間')
 /** Save mode on or off: Auto stays at medium or below until the limit resets. The hot band's button and
  *  /effortless save. Says what it did. */
 async function toggleSave($: EngineInterface): Promise<string> {
-  const saving = (await read($, saveUntil)) !== null
   const heat = await read($, hot)
   const until = heat?.resetsAt ? new Date(heat.resetsAt).getTime() : (await $.clock.now()) + 5 * 3600_000
-  await update($, saveUntil, () => (saving ? null : until))
-  if (saving) return '節約モードを終了しました'
-  return `節約モードを開始しました。上限がリセットされるまで、自動で選ぶ水準を medium 以下にします${config.autoPicks === 'model' ? '。自動では Opus に切り替えません' : ''}`
+  // Switched from what it is as this is written: two presses may come before the first is in.
+  if ((await update($, saveUntil, held => (held === null ? until : null))) === null) return '節約モードを終了しました'
+  return `節約モードを開始しました。${saveLasts(heat?.resetsAt)}、自動で選ぶエフォートを Medium 以下に抑えます${config.autoPicks === 'model' ? '。自動では Opus に切り替えません' : ''}`
 }
 
 /** Below this a cold cache costs too little to warn about: the next message rereads the chat at full price once. A chat
@@ -1766,44 +1621,22 @@ async function coldWorth($: EngineInterface, left = read($, cacheLeft)): Promise
   return tokens !== undefined && tokens >= coldMinTokens() ? tokens : null
 }
 
-/** The countdown's colour for whole minutes left (rounded up, as cacheMinutes gives): none (grey), yellow or red. */
-export function cacheColor(minutesLeft: number): string | undefined {
-  const shown = minutesLeft - 1
-  if (minutesLeft <= 0) return ICE
-  if (shown > CACHE_YELLOW_MIN) return undefined
-  return shown <= CACHE_RED_MIN ? RED : YELLOW
+/** The countdown's colour for whole minutes left (rounded up, as cacheMinutes gives): none while there is time, amber and
+ * then red as it runs out, and amber once it has: the chat goes on, at the full price. In minutes, so as near as they come
+ * to when the dashboard's own clock turns (clockSvg). */
+export function cacheColor(minutesLeft: number, t: Ink = ink()): string | undefined {
+  const lifetime = CACHE_TTL[cacheTtl] / 1000
+  // Half a minute less, the middle of what was rounded up: of five minutes in all, the red is else never reached.
+  const left = (minutesLeft - 0.5) * 60
+  if (minutesLeft > 0 && left <= failsAt(lifetime)) return t.fault
+  return left <= warnsAt(lifetime) ? t.warn : undefined
 }
 
-/** The footer's words for the time left: "58m", "<1m", or "Cold". */
+/** The time left in words, for the terminal and the footer. */
 export function cacheLabel(minutesLeft: number): string {
-  if (minutesLeft <= 0) return '❄ 期限切れ'
+  if (minutesLeft <= 0) return '期限切れ'
   if (minutesLeft === 1) return '1分未満'
   return `${minutesLeft - 1}分`
-}
-
-/** The dashboard's countdown to the second: "58:41", or "Cold" once it ran out. */
-export function cacheClock(msLeft: number): string {
-  if (msLeft <= 0) return '❄ 期限切れ'
-  const s = Math.ceil(msLeft / 1000)
-  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
-}
-
-/** How many seconds the countdown image carries: the band is redrawn once a minute, with some slack. */
-const CLOCK_FRAMES = 75
-/** The dashboard's countdown as an image that ticks by itself: one frame per second, each shown for its second by a
- * CSS animation. The band is redrawn only once a minute: every redraw rebuilds the band, which restarts every image's
- * animation (the Handoff glow restarted each second while the band was redrawn for the seconds). The app sets the
- * image's font and colour to the band's, so the digits match the text around them. */
-export function cacheClockSvg(msLeft: number, color: string): string {
-  const start = Math.max(0, Math.ceil(msLeft / 1000))
-  const frames: string[] = []
-  for (let j = 0; j < CLOCK_FRAMES && start - j > 0; j++) {
-    const left = start - j
-    const label = `キャッシュ ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`
-    frames.push(`<text x="0" y="12.5" style="animation-delay:${j}s">${label}</text>`)
-  }
-  frames.push(`<text x="0" y="12.5" style="animation-delay:${frames.length}s;animation-duration:100000s">❄ 期限切れ</text>`)
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="116" height="17" viewBox="0 0 116 17"><style>text{font-size:13px;fill:${color};opacity:0;animation:f 1s step-end 1}@keyframes f{0%{opacity:1}100%{opacity:0}}</style>${frames.join('')}</svg>`
 }
 
 let cacheTtl: keyof typeof CACHE_TTL = '1h'
@@ -1871,21 +1704,21 @@ export function hotVisible(heat: { kind: string; percent: number; resetsAt: stri
   return heat.percent >= HOT_FINAL && closed.percent < HOT_FINAL
 }
 
-let hotClosedLoaded = false
-/** The closed band as the store keeps it, read once per session (a new chat starts with the atom empty). */
-async function hotClosedNow($: EngineInterface): Promise<HotClosed | null> {
-  if (!hotClosedLoaded) {
-    hotClosedLoaded = true
-    const kept = (await $.store.get('hotClosed').catch(() => null)) as HotClosed | null
-    if (kept && typeof kept.window === 'string') await update($, hotHidden, () => kept)
-  }
-  return read($, hotHidden)
+// The band as it was closed last, in whichever chat; undefined till that is read from the store, once a load.
+let hotClosed: HotClosed | null | undefined
+/** Reads it before the band can show, and outside any draw: a draw neither waits for the store nor writes the state. */
+async function readHotClosed($: EngineInterface) {
+  if (hotClosed !== undefined) return
+  const { window, percent } = asRecord(await keptValue($, 'hotClosed').catch(() => null))
+  // Closed meanwhile, that is the last.
+  hotClosed ??= typeof window === 'string' && typeof percent === 'number' ? { window, percent } : null
+  $.ui.invalidate('ui.render')
 }
 
 async function closeHot($: EngineInterface, heat: { kind: string; percent: number; resetsAt: string | null }) {
-  const closed: HotClosed = { window: hotWindow(heat), percent: heat.percent }
-  await update($, hotHidden, () => closed)
-  await $.store.set('hotClosed', closed).catch(() => undefined)
+  hotClosed = { window: hotWindow(heat), percent: heat.percent }
+  $.ui.invalidate('ui.render')
+  await keep($, 'hotClosed', hotClosed)
 }
 
 /** The fullest of the 5-hour and weekly windows, once one passes HOT_PERCENT. Save mode ends with its window. */
@@ -1893,6 +1726,7 @@ async function checkHot($: EngineInterface, limits: readonly { kind: string; per
   const windows = limits.filter(l => l.kind === 'five_hour' || l.kind === 'seven_day')
   const top = windows.sort((a, b) => b.percentUsed - a.percentUsed)[0]
   const next = top && top.percentUsed >= HOT_PERCENT ? { kind: top.kind, percent: top.percentUsed, resetsAt: top.resetsAt ?? null } : null
+  if (next) await readHotClosed($)
   const was = await read($, hot)
   if (JSON.stringify(next) !== JSON.stringify(was)) {
     await update($, hot, () => next)
@@ -2029,7 +1863,7 @@ async function checkAgentsLive($: EngineInterface): Promise<number> {
   const asked = ++agentsAsked
   // A list that cannot be read keeps the count last read: subagents seen at work are not taken as done. One that does not
   // come back in time is not read either: whoever asks holds Compact or the handoff meanwhile.
-  const agents = await Promise.race([$.agent.list(), $.clock.sleep(AGENTS_READ_MS).then(() => undefined)]).catch(() => undefined)
+  const agents = (await within($, AGENTS_READ_MS, $.agent.list()).catch(() => undefined))?.got
   if (asked >= agentsBack) {
     agentsBack = asked
     agentsUnread = !Array.isArray(agents)
@@ -2158,10 +1992,10 @@ async function checkSwamp($: EngineInterface) {
   // Before the first response the app has no tokens, and without a window none can be counted: the app's own
   // percent, if any, stands in.
   const percent = preview ?? (context.tokens && share.window ? share.percent : (context.percent ?? 0))
-  const wasStep = handoffGlowStep(lastContext?.percent ?? 0)
+  const was = lastContext
   lastContext = { tokens, window: share.window, percent }
-  // The Handoff button turns white and glows harder with the context: redraw the band when it crosses a step.
-  if (handoffGlowStep(percent) !== wasStep) $.ui.invalidate('ui.render')
+  // The band shows it as a whole percent.
+  if (!was || Math.round(percent) !== Math.round(was.percent) || !was.window !== !share.window) $.ui.invalidate('ui.render')
   await checkHot($, rateLimits ?? [])
   if (asked < contextTaken) return
   const over = percent >= config.swampAt
@@ -2175,7 +2009,7 @@ async function checkSwamp($: EngineInterface) {
 // Redraws still owed after a chat was opened again: the app may draw the band before it is ready for one, so the
 // session's 1 s timer asks again a few times (see redrawSoon).
 let redrawsOwed = 0
-// The countdown's minute the band was last redrawn for (see cacheClockSvg).
+// The countdown's minute the band was last redrawn for (its own clock steps by itself: see clockSvg).
 let clockMinute = -1
 // When the redraws were asked for: once the band has been drawn after that, none are owed any more. Each redraw
 // rebuilds the band and restarts its animations, so asking blindly 4 more times reset the cold band's spin 4 times.
@@ -2284,6 +2118,7 @@ let compactStarted: object | undefined
 
 /** `isOurs`: false once the chat it was pressed in has ended. What the band and the cache show is then another chat's. */
 async function runCompact($: EngineInterface, note: string, isOurs: () => boolean) {
+  const isFromBar = await read($, compactAsk)
   // The note bar's Go comes here too, and a subagent may have begun since the bar opened.
   if (await compactHeld($)) return
   // The session.compact hook compacts this chat alone, so it has to be known.
@@ -2292,8 +2127,13 @@ async function runCompact($: EngineInterface, note: string, isOurs: () => boolea
     $.ui.toast('effortless: 会話を確認できないため、圧縮していません。もう一度押してください。')
     return
   }
-  await update($, compactAsk, () => false)
-  if (!isOurs()) return
+  // The bar stays open till here: closed, or left for the handoff's, it was called off.
+  let isCalledOff = false
+  await update($, compactAsk, isOpen => {
+    isCalledOff = isFromBar && !isOpen
+    return false
+  })
+  if (isCalledOff || !isOurs()) return
   await update($, isCompacting, () => true)
   await setHandoffCard($, 'compacting', false)
   let compacted = false
@@ -2460,7 +2300,12 @@ let handoffFull = false
 // What follows this handoff once it is written (HandoffAfter).
 let handoffThen: HandoffAfter = 'continue'
 // What the handoff was last said to wait for (the answer, a compaction, an open dialog, or subagents): each said once per wait.
-let handoffWaitSaid: '' | 'turn' | 'compact' | 'dialog' | 'agents' | 'unread' = ''
+let handoffWaitSaid: '' | keyof typeof WRITTEN_AFTER = ''
+/** What a handoff asked for waits for before it is written, as its card says it. */
+const WRITTEN_AFTER = {
+  turn: '応答が終わってから', compact: '圧縮が終わってから', dialog: '開いているダイアログが閉じてから',
+  agents: 'サブエージェントが終わってから', unread: 'サブエージェントの状況を確認できてから',
+}
 // Which handoff this is: a start or a call-off moves it on. Whatever was begun for one handoff checks it after each
 // wait, and drops its result once it has moved on, so a call-off never waits on a step that does not return.
 let handoffGen = 0
@@ -2489,19 +2334,32 @@ const HANDOFF_KEEP_WAIT_MS = 15_000
 /** What `work` comes to, or undefined where it has not come back within `ms`. Its failure is thrown. With no clock to
  * tell the time, it is waited for. */
 async function within<T>($: EngineInterface, ms: number, work: Promise<T>): Promise<{ got: T } | undefined> {
-  const done = work.then(got => ({ got }))
-  return Promise.race([done, $.clock.sleep(ms).then(() => undefined, () => done)])
+  // Let go once the work is in: a hook's time runs on through a sleep.
+  const timer = new AbortController()
+  const done = work.then(got => ({ got })).finally(() => timer.abort())
+  return Promise.race([done, $.clock.sleep(ms, { signal: timer.signal }).then(() => undefined, () => done)])
+}
+/** The same for work that writes. Given up, it is to change nothing any more: what is kept by then may be newer, and the
+ * person was told that it was not kept. It asks `isOver` right before each write; one already on its way is not called back. */
+async function writtenWithin<T>($: EngineInterface, ms: number, work: (isOver: () => boolean) => Promise<T>): Promise<{ got: T } | undefined> {
+  let isGivenUp = false
+  try {
+    return await within($, ms, work(() => isGivenUp))
+  } finally {
+    isGivenUp = true
+  }
 }
 // How long the chat's messages have to come where a handoff is written of them: a long chat's take a while.
 const MESSAGES_WAIT_MS = 15_000
 // How long the store and the app's own counts have to answer where something waits for them.
 const READ_WAIT_MS = 5_000
-/** A kept value; rejects where it cannot be read, or not in time. */
+/** A kept value; rejects where it cannot be read, or not in time. Asked for once more where that is refused: it may pass. */
 async function keptValue($: EngineInterface, key: string): Promise<unknown> {
-  const answer = await within($, READ_WAIT_MS, $.store.get(key))
-  if (!answer) throw new Error('保存領域が返りません')
+  const answer = await within($, READ_WAIT_MS, $.store.get(key).catch(() => $.store.get(key)))
+  if (!answer) throw new Error(STORE_SILENT)
   return answer.got
 }
+const STORE_SILENT = '保存領域が応答しません'
 // The person's skill that writes a Full handoff, as set when it was asked for: the fresh chat is told to read what
 // that skill saved, even if the setting changes while the handoff waits.
 let handoffSkillUsed = ''
@@ -2578,6 +2436,8 @@ let turnsEnded = 0
 // Moves on at every main turn begun and ended, every message or command sent from elsewhere (but effortless's own) and
 // every compaction asked for: a handoff that clears by itself is called off when it moved while the handoff was written.
 let chatMoves = 0
+// The chats that have ended in this window: what was asked about one of them is not told in the next.
+let chatsEnded = 0
 
 function resetHandoff() {
   // An auto handoff that ends here without clearing the chat counts against that chat (see noteAutoMiss).
@@ -2688,7 +2548,10 @@ async function nothingToHandOff($: EngineInterface, moves?: number) {
   await callOffHandoff($, `やめました: この会話に引き継ぐ内容がありません。${notCleared()}`)
 }
 
-/** Opens the handoff bar above the prompt: the footer's ⇥ and the swamp band's Handoff. Pressed again while a handoff
+// Moves on at each press that opens or closes a bar (the compaction's, the handoff's) or starts a handoff: one that waited
+// meanwhile opens nothing any more.
+let barPresses = 0
+/** Opens the handoff bar above the prompt: Handoff, in the footer and in the bands. Pressed again while a handoff
  * waits, it calls that handoff off. */
 async function openHandoffBar($: EngineInterface) {
   if (handoffPhase === 'clearing') {
@@ -2711,23 +2574,14 @@ async function openHandoffBar($: EngineInterface) {
   }
   if (await callOffHandoff($)) return
   if (handoffPhase !== 'idle') return
+  const press = ++barPresses
   const choice = await lastHandoffChoice($)
-  await update($, handoffPick, () => choice)
+  if (press !== barPresses || handoffPhase !== 'idle') return
+  // One bar at a time: the compaction's is drawn over this one.
+  await Promise.all([update($, compactAsk, () => false), update($, handoffPick, () => choice)])
   $.ui.invalidate('ui.render')
 }
 
-/** The Enter mark as Claude's prompt box draws it: a return arrow, down the right side and back left. */
-export function enterSvg(color: string): string {
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 14 14"><g fill="none" stroke="${color}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M11.5 2.5V7.2A1.8 1.8 0 0 1 9.7 9H2.8"/><path d="M5.3 6.4 2.7 9l2.6 2.6"/></g></svg>`
-}
-/** The compact bar's Compact: a white pill like the app's primary buttons, GO_CELLS wide. */
-// The narrowest bar (in cells) that still has room for a Compact button beside Auto and Handoff.
-const COMPACT_BUTTON_MIN_COLUMNS = 80
-const GO_CELLS = 12
-const GO_W = Math.round(GO_CELLS * 7.9)
-function goPillSvg(): string {
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${GO_W}" height="20" viewBox="0 0 ${GO_W} 20"><rect width="${GO_W}" height="20" rx="5" fill="#ffffff"/></svg>`
-}
 /** Whether a compaction is held for the subagents (agentsHold), said in a toast. */
 async function compactHeld($: EngineInterface): Promise<boolean> {
   const held = await agentsHold($)
@@ -2736,27 +2590,36 @@ async function compactHeld($: EngineInterface): Promise<boolean> {
 }
 /** Compact pressed: on desktop a bar asks for an optional note first; the terminal compacts at once. */
 async function openCompact($: EngineInterface, e: { surface: string }) {
+  const press = ++barPresses
   if (await compactHeld($)) return
+  if (press !== barPresses) return
   if (e.surface === 'terminal') return compactCold($)
   compactNote = ''
-  compactOpenedAt = await $.clock.now()
-  await update($, compactAsk, () => true)
+  await Promise.all([update($, handoffPick, () => null), update($, compactAsk, () => true)])
 }
 async function closeHandoffBar($: EngineInterface) {
+  barPresses++
   await update($, handoffPick, () => null)
   $.ui.invalidate('ui.render')
 }
 
-/** Go in the handoff bar: keeps the choice for next time and starts the handoff. */
-async function goHandoff($: EngineInterface, choice: HandoffChoice) {
+/** Go in the handoff bar: closes it, starts the handoff as it was chosen there, and keeps the choice for next time. */
+async function goHandoff($: EngineInterface) {
   personSeen($)
-  if (!(await within($, READ_WAIT_MS, keep($, 'handoffChoice', choice)))?.got) $.ui.toast('effortless: 引き継ぎの選択を保存できませんでした。次は前の選択のままです。')
-  await closeHandoffBar($)
-  if (handoffPhase !== 'idle') {
-    $.ui.toast(handoffPhase === 'clearing' ? `effortless: ${CLEARING_SAID}` : 'effortless: 別の引き継ぎが進行中です。先に取り消すには、「引き継ぎ」をもう一度押すか /effortless handoff off を実行してください。')
-    return
-  }
-  await startHandoff($, choice.kind === 'full', choice.after)
+  // Taken as the bar closes: a second press, before it is gone from the screen, finds nothing.
+  let choice = null as HandoffChoice | null
+  barPresses++
+  await update($, handoffPick, held => {
+    choice = held
+    return null
+  })
+  if (!choice) return
+  $.ui.invalidate('ui.render')
+  const isKept = keep($, 'handoffChoice', choice)
+  if (handoffPhase !== 'idle')
+    $.ui.toast(handoffPhase === 'clearing' ? `effortless: ${CLEARING_SAID}` : 'effortless: 別の引き継ぎが進行中です。先に取り消すには、「やめる」を押すか /effortless handoff off を実行してください。')
+  else await startHandoff($, choice.kind === 'full', choice.after)
+  if (!(await allKept($, isKept))) $.ui.toast('effortless: 引き継ぎの選択を保存できませんでした。次は前の選択のままです。')
 }
 
 /** What the handoff does, by the choice: who writes it, then what follows. */
@@ -2862,7 +2725,7 @@ async function writeHandoff($: EngineInterface, gen: number) {
   const calledOff = (why: string) =>
     handoffAuto !== undefined
       ? `取り消しました: ${why}ため、自動の引き継ぎを取りやめました`
-      : `取り消しました: ${notClearedAs(why)}。作り直すには「引き継ぎ」を押してください`
+      : `取り消しました: ${notClearedAs(why)}。作り直すには /effortless handoff を実行してください`
   try {
     if (handoffFull) {
       await sendHandoffTurn($, gen, handoffSkillUsed ? undefined : HANDOFF_FULL_PROMPT)
@@ -3041,43 +2904,34 @@ async function dialogOpen($: EngineInterface): Promise<boolean> {
  * list is held back and would run in the chat picked there), and, if it clears the chat, for the subagents at work, so
  * they have a chat to report to. */
 async function handoffMustWait($: EngineInterface): Promise<boolean> {
-  const callOff = '取り消すには、「引き継ぎ」をもう一度押すか /effortless handoff off を実行してください。'
+  const gen = handoffGen
+  const waits = (what: keyof typeof WRITTEN_AFTER, said: string) => {
+    // Called off while this looked, it waits for nothing.
+    if (gen === handoffGen && handoffWaitSaid !== what) {
+      handoffWaitSaid = what
+      $.ui.toast(`effortless: ${said}取り消すには、「やめる」を押すか /effortless handoff off を実行してください。`)
+      $.ui.invalidate('ui.render')
+    }
+    return true
+  }
   // A turn running, or a message sent whose turn has not begun yet.
-  if (turnRunsOrWaits()) {
-    if (handoffWaitSaid !== 'turn') {
-      handoffWaitSaid = 'turn'
-      $.ui.toast(`effortless: 応答が終わってから引き継ぎます。${callOff}`)
-    }
-    return true
-  }
+  if (turnRunsOrWaits()) return waits('turn', '応答が終わってから引き継ぎます。')
   // What a compaction leaves is another chat: written before it, the handoff would be of the one it replaces.
-  if (await compactHolds($)) {
-    if (handoffWaitSaid !== 'compact') {
-      handoffWaitSaid = 'compact'
-      $.ui.toast(`effortless: 圧縮が終わってから引き継ぎます（長くても圧縮の開始から ${COMPACT_LIVE_MS / 60_000} 分）。${callOff}`)
-    }
-    return true
-  }
-  if (await dialogOpen($)) {
-    if (handoffWaitSaid !== 'dialog') {
-      handoffWaitSaid = 'dialog'
-      $.ui.toast(`effortless: 開いているダイアログが閉じてから引き継ぎます。${callOff}`)
-    }
-    return true
-  }
+  if (await compactHolds($)) return waits('compact', `圧縮が終わってから引き継ぎます（長くても圧縮の開始から ${COMPACT_LIVE_MS / 60_000} 分）。`)
+  if (await dialogOpen($)) return waits('dialog', '開いているダイアログが閉じてから引き継ぎます。')
   if (handoffThen === 'copy') return false
   const live = await checkAgentsLive($)
-  if (live === 0 && !agentsUnread) return false
-  const waits = live > 0 ? 'agents' : 'unread'
-  if (handoffWaitSaid !== waits) {
-    handoffWaitSaid = waits
-    $.ui.toast(
-      waits === 'agents'
-        ? `effortless: サブエージェント ${live} 件が終わってから引き継ぎます。${callOff}`
-        : `effortless: サブエージェントの状況を確認できないため、確認できるまで待ちます。会話を残してコピーする引き継ぎは、待たずに行えます。${callOff}`,
-    )
-  }
-  return true
+  if (live > 0) return waits('agents', `サブエージェント ${live} 件が終わってから引き継ぎます。`)
+  return agentsUnread && waits('unread', 'サブエージェントの状況を確認できないため、確認できるまで待ちます。会話を残してコピーする引き継ぎは、待たずに行えます。')
+}
+
+/** What the card of a handoff says it waits for, or '': what was said of it and, before its first look (within a second,
+ * see finishHandoff), what that will find as far as it is known. An auto handoff waits for nothing. */
+async function handoffWaitsFor($: EngineInterface): Promise<typeof handoffWaitSaid> {
+  if (handoffWaitSaid || handoffPhase !== 'queued' || handoffAuto !== undefined) return handoffWaitSaid
+  if (turnRunsOrWaits()) return 'turn'
+  if (await compactHolds($)) return 'compact'
+  return handoffThen !== 'copy' && agentsLive > 0 ? 'agents' : ''
 }
 
 /** An auto handoff waiting on the ready band while another chat is open (/clear, /resume) and no end of its chat was
@@ -3137,7 +2991,14 @@ export async function finishHandoff($: EngineInterface) {
       await callOffHandoff($, mayClearLate() ? `取り消しました: 引き継ぎを指示した会話ではありません。${CLEAR_PENDING}` : '取り消しました: 引き継ぎを指示した会話ではないため、何も書かず、消去もしていません')
       return
     }
-    handoffWaitSaid = ''
+    if (handoffWaitSaid) {
+      handoffWaitSaid = ''
+      // Its card tells of the writing now, and counts from here. Not waited for: nothing may come between the look above and it.
+      void $.clock.now().then(at => update($, handoffCard, card => (card?.kind === 'writing' ? { ...card, at } : card))).catch(() => undefined)
+    } else {
+      // Drawn before this look, its card may say that it waits.
+      $.ui.invalidate('ui.render')
+    }
     await writeHandoff($, gen)
   } finally {
     if (handoffRunGen === gen) handoffRunGen = undefined
@@ -3408,16 +3269,9 @@ function writeWords($: EngineInterface): Promise<void> {
   return wordsWriting ?? Promise.resolve()
 }
 async function writeAll($: EngineInterface) {
-  // One that never comes back would keep every later one from being written. Given up, it changes nothing any more: what it
-  // adds may have been taken back since.
-  const write = async (batch: typeof wordsUnkept) => {
-    let isOver = false
-    try {
-      return await within($, MESSAGES_WAIT_MS, changeStored($, OWNER_WORDS, all => (isOver ? all : storedWith(all, batch, Date.now()))))
-    } finally {
-      isOver = true
-    }
-  }
+  // One that never comes back would keep every later one from being written. Given up, what it adds may be taken back.
+  const write = (batch: typeof wordsUnkept) =>
+    writtenWithin($, MESSAGES_WAIT_MS, isOver => changeStored($, OWNER_WORDS, all => (isOver() ? all : storedWith(all, batch, Date.now()))))
   try {
     while (wordsUnkept.length) {
       const batch = [...wordsUnkept]
@@ -3700,7 +3554,7 @@ async function dropAutoAsk($: EngineInterface) {
   $.ui.invalidate('ui.render')
 }
 
-/** The band's Not now while an auto handoff is asked, or ⇥ or /effortless handoff off while it is asked or written:
+/** The band's Not now while an auto handoff is asked, or Handoff or /effortless handoff off while it is asked or written:
  * no auto handoff in this chat until its context has grown AUTO_REGROW more. An auto handoff being written is called
  * off. Everything that stops it is done before the first await, so a step of the handoff that resumes
  * meanwhile sees it called off. True when it held or called off anything. */
@@ -3840,7 +3694,7 @@ export async function checkAutoHandoff($: EngineInterface) {
     autoUnreadMoves = moves
     if (!isSynced || (config.autoHandoff as string) === 'off') return
     const percent = await autoShare($)
-    if (percent === undefined) autoUnread = 'コンテキストの使用率を確認できない'
+    if (percent === undefined) autoUnread = '会話の使用率を確認できない'
     if (percent === undefined || percent < Number(config.autoHandoff)) return
     const below = await heldBelow($, chat)
     if (below === undefined || percent < below) return
@@ -4412,7 +4266,7 @@ async function workGoesOn($: EngineInterface, work: Work): Promise<Pick | undefi
   const to = isPinned ? app : routeTo({ need: work.effort, tier: work.tier, warm: undefined, tokens: 0, saving, mythos: false }).lane
   const lane = isResting(to, await $.clock.now()) ? app : to
   const effort = capped(work.effort, saving)
-  const kept: Pick = { model: keyOf(modelId)!, effort, why: effort === work.effort ? '前の会話と同じ水準' : '節約モード', by: 'kept' }
+  const kept: Pick = { model: keyOf(modelId)!, effort, why: effort === work.effort ? '前の会話と同じエフォート' : '節約モード', by: 'kept' }
   lastWork = { ...work, lane, effort: goesOut(kept, laneModel(lane).id), isPinned }
   await goTo($, { lane, why: isPinned ? 'pinned' : 'goesOn' })
   await choose($, kept)
@@ -4443,11 +4297,12 @@ async function openPluginSettingsHere($: EngineInterface) {
 
 /** Opens the effortless settings panel above the prompt: the app does not let a plugin open its /plugin dialog. */
 async function openPluginSettings($: EngineInterface) {
+  const at = Date.now()
   await openPluginSettingsHere($)
   // Before a chat's first message the app may start the mod's session afresh for each command, and the state with
   // it: the request also goes to the store, which outlives that, and the next drawing picks it up.
   // The store is shared by every chat, so the request names this one: another chat must not open its panel too.
-  await keep($, 'openSettingsAt', { at: Date.now(), session: await $.session.id().catch(() => '') })
+  await keep($, 'openSettingsAt', { at, session: await $.session.id().catch(() => '') })
   settingsAskPending = true
   $.ui.invalidate('ui.render')
 }
@@ -4498,8 +4353,9 @@ function readSettingsRequest($: EngineInterface) {
     if (typeof at !== 'number' || session !== (await $.session.id().catch(() => ''))) return
     // Only this request: another chat may have asked meanwhile.
     await changeStored($, 'openSettingsAt', held => (asRecord(held).at === at ? null : held))
-    // Opened by a timer, as the command opens it: no draw is on in this call, and the panel's write draws it.
-    if (Date.now() - at < 60_000 && !(await read($, settingsOpen))) $.clock.after(0, () => void openPluginSettingsHere($).catch(() => undefined))
+    // Opened by a timer, as the command opens it: no draw is on in this call, and the panel's write draws it. Not one closed
+    // since the press: the request may be written, or found, only after that.
+    if (Date.now() - at < 60_000 && at > settingsClosedAt && !(await read($, settingsOpen))) $.clock.after(0, () => void openPluginSettingsHere($).catch(() => undefined))
   })()
     .catch(() => undefined)
     .finally(() => {
@@ -4576,7 +4432,10 @@ const keep = ($: EngineInterface, key: string, value: unknown): Promise<boolean>
     () => true,
     () => false,
   )
-const AUTO_NOT_KEPT = 'effortless: 自動のオン・オフと水準を保存できませんでした。この会話だけに効きます。'
+/** Whether all of it was kept, as far as the store says in time. */
+const allKept = async ($: EngineInterface, ...kept: Promise<boolean>[]): Promise<boolean> =>
+  Boolean((await within($, READ_WAIT_MS, Promise.all(kept)))?.got.every(Boolean))
+const AUTO_NOT_KEPT = 'effortless: 自動のオン・オフとエフォートを保存できませんでした。この会話だけに効きます。'
 
 /**
  * What was picked in the settings panel and the setup guide, kept in the mod's store by setting name. They go before the
@@ -4626,9 +4485,8 @@ async function syncSettings($: EngineInterface): Promise<boolean> {
       keyFromFile = isFromFile === true
       takeSettings($, savedOnly(raw), asked)
     }
-    return true
   })
-  return Promise.race([taken, $.clock.sleep(SETTINGS_READ_MS).then(() => false)]).catch(() => false)
+  return (await within($, SETTINGS_READ_MS, taken).catch(() => undefined)) !== undefined
 }
 
 /** Keeps the changes, all of them or none, and puts them in force. False, with a toast, when they could not be kept. */
@@ -4636,7 +4494,9 @@ async function saveSettings($: EngineInterface, changes: Partial<Record<SettingF
   const named = Object.fromEntries(Object.entries(changes).map(([field, value]) => [SETTING_FIELDS[field as SettingField], value]))
   if (Object.keys(named).length === 0) return true
   try {
-    const kept = savedOnly(await changeStored($, SAVED_SETTINGS, held => ({ ...asRecord(held), ...named })))
+    const held = await writtenWithin($, READ_WAIT_MS, isOver => changeStored($, SAVED_SETTINGS, held => (isOver() ? held : { ...asRecord(held), ...named })))
+    if (!held) throw new Error(STORE_SILENT)
+    const kept = savedOnly(held.got)
     if (changes.autoPicks) await holdPicks($, changes.autoPicks === 'model' ? 'model' : 'effort')
     takeSettings($, kept)
   } catch (error) {
@@ -4669,15 +4529,20 @@ const draftAfter = (draft: SettingsDraft, saved: SettingsDraft): SettingsDraft =
 
 /** How long the "Settings saved" card stays above the prompt. */
 const SAVED_CARD_MS = 2500
-/** The card after Save: the bar's own colours, one line, nothing moving. */
-function savedCardTree($: EngineInterface, e: RenderInput<'AbovePrompt'>) {
-  const { Box, Text } = themedEls($.ui.resolve(e))
-  return (
-    <Box key="saved" flexDirection="row" alignItems="center" gap={1} paddingX={1} backgroundColor={DASH_BG} borderStyle="round" borderColor={DASH_EDGE}>
-      <Text color={ACCENT}>✓</Text>
-      <Text bold>設定を保存しました</Text>
-    </Box>
-  )
+function savedBand($: EngineInterface, e: RenderInput<'AbovePrompt'>) {
+  const t = ink()
+  const said = '設定を保存しました'
+  if (e.surface === 'terminal') {
+    const { Box, Text } = $.ui.resolve(e)
+    return (
+      <Box key="saved" flexDirection="row" gap={1} paddingX={1} backgroundColor={t.accent.face} borderStyle="round" borderColor={t.accent.edge}>
+        <Text color={t.on} bold>✓</Text>
+        <Text color={t.hi} bold>{said}</Text>
+      </Box>
+    )
+  }
+  const els = elsOf($, e)
+  return ui.frame(els, 'saved', [ui.iconCell(els, 'check', toneOf()), ui.row(els, { px: 12 }, ui.text(els, t.hi, said, { weight: 'semibold' }))])
 }
 
 /** What the Test said was about the judge and key picked then, and is not shown for others. */
@@ -4686,8 +4551,23 @@ async function endJudgeTest($: EngineInterface) {
   await update($, judgeTest, () => null)
 }
 
-/** Closes the panel without saving. */
+/** Whether the panel holds anything that is not saved. A control set back to its saved value is no change. */
+const isUnsaved = (draft: SettingsDraft) => Boolean(draft.key?.trim()) || Object.keys(changesIn(draft)).length > 0
+
+/** What Save is writing at the moment: closed meanwhile, the panel drops none of it. */
+let draftSaving: SettingsDraft | null = null
+// Counts the closings: the panel a save finds after one is no longer the one it was pressed in.
+let settingsClosed = 0
+// When the last one was.
+let settingsClosedAt = 0
+/** Closes the panel without saving, and says so where that drops a change. */
 async function closeSettings($: EngineInterface) {
+  settingsClosed++
+  settingsClosedAt = Date.now()
+  const saving = draftSaving ?? {}
+  const rest = draftAfter(await read($, settingsDraft), saving)
+  // One set back while it is being saved is dropped too, though it is as it still is in force.
+  if (isUnsaved(rest) || Object.keys(rest).some(field => field in saving)) $.ui.toast('effortless: 設定の変更は保存していません。')
   await update($, settingsDraft, () => ({}))
   await endJudgeTest($)
   await update($, settingsCard, () => null)
@@ -4698,17 +4578,43 @@ async function closeSettings($: EngineInterface) {
 /** Saves every change in the panel's draft, then closes the panel. What could not be saved stays in the draft, and the
  * panel open. Nothing changed applies before this. */
 async function saveDraft($: EngineInterface) {
-  const draft = await read($, settingsDraft)
+  if (draftSaving) return
+  // Marked before the first wait: Save pressed again meanwhile finds it.
+  draftSaving = {}
+  try {
+    await saveDraftOnce($, (draftSaving = await read($, settingsDraft)))
+  } finally {
+    draftSaving = null
+  }
+}
+async function saveDraftOnce($: EngineInterface, draft: SettingsDraft) {
+  const closedBefore = settingsClosed
   // A key pasted and then Haiku alone picked: the key is not used, so it is not kept. By the judge the panel showed, taken
   // before the read below, which may bring in another chat's.
   const key = (draft.judge ?? config.judge) === 'haiku' ? '' : (draft.key ?? '').trim()
   // Compared with what is kept now, not with what this chat last read: another one may have saved since.
   const changes = changesIn(draft, await syncSettings($))
+  // Picked with no key anywhere, Jev would fail at every message: the key is asked for first.
+  if (changes.judge === 'jev' && !key && !(await jevKey($).catch(() => undefined))) {
+    $.ui.toast('effortless: Jev を使うには TypeSafe のキーが必要です。設定は保存していません。')
+    if (settingsClosed === closedBefore) await update($, settingsCard, () => 'judge')
+    $.ui.invalidate('ui.render')
+    return
+  }
   // With a key, Jev: a key is asked for only where it is picked.
   if (!(await (key ? saveJevKey($, key, { ...changes, judge: 'jev' }) : saveSettings($, changes)))) return
   if (!key && draft.key?.trim()) $.ui.toast('effortless: Haiku だけで判定するため、貼り付けたキーは保存していません。')
-  await update($, settingsDraft, d => draftAfter(d, draft))
+  // Closed meanwhile: one opened since is not this save's to close.
+  if (settingsClosed !== closedBefore) return showSavedCard($)
+  const rest = await update($, settingsDraft, d => draftAfter(d, draft))
   await endJudgeTest($)
+  // What was changed while the rest was being saved is still to be saved: the panel stays open with it.
+  if (isUnsaved(rest)) {
+    $.ui.toast('effortless: 保存の途中で変えた設定は、まだ保存していません。')
+    $.ui.invalidate('ui.render')
+    return
+  }
+  settingsClosedAt = Date.now()
   await update($, settingsOpen, () => false)
   showSavedCard($)
 }
@@ -4741,11 +4647,14 @@ async function saveJevKey($: EngineInterface, key: string, changes: Partial<Reco
   const path = `${home}/.config/jev/.env`
   let failed = 'キーを保存できませんでした'
   try {
-    // One that is there and cannot be read is left alone: written over, its other lines would be lost.
-    const before = (await $.fs.exists(path)) ? String(await $.fs.read(path)) : ''
-    await $.fs.write(path, withJevKey(before, clean))
+    const write = async (isOver: () => boolean) => {
+      // One that is there and cannot be read is left alone: written over, its other lines would be lost.
+      const before = (await $.fs.exists(path)) ? String(await $.fs.read(path)) : ''
+      if (!isOver()) await $.fs.write(path, withJevKey(before, clean))
+    }
+    if (!(await writtenWithin($, READ_WAIT_MS, write))) throw new Error('ファイルへの書き込みが終わりません')
     failed = 'キーは保存しましたが、設定を保存できませんでした'
-    await $.store.set('keyFromFile', true)
+    if (!(await within($, READ_WAIT_MS, $.store.set('keyFromFile', true)))) throw new Error(STORE_SILENT)
   } catch (error) {
     $.ui.toast(`effortless: ${failed}: ${(error instanceof Error ? error.message : String(error)).slice(0, 120)}`)
     return false
@@ -4767,7 +4676,7 @@ async function saveJevKey($: EngineInterface, key: string, changes: Partial<Reco
   return true
 }
 
-export type SetupStep = 'pick' | 'jev' | 'lean' | 'handoff' | 'look' | 'done'
+export type SetupStep = 'range' | 'pick' | 'jev' | 'lean' | 'handoff' | 'look' | 'done'
 
 /** The lean's five stops, cheaper to smarter: a name, and what it does to the judge's pick (see tipped). */
 export const LEAN_STOPS = [
@@ -4778,65 +4687,82 @@ export const LEAN_STOPS = [
   ['品質（強）', '高めを選ぶ場面を増やす'],
 ] as const
 
-/** The guide's step after this one: the judge (with its key), the lean, the handoff, then done. */
-export function setupNext(step: SetupStep): SetupStep | null {
+/** The guide's numbered steps. Haiku always judges where Auto picks the model too, so there the judge is not asked about. */
+const setupSteps = (picks: JudgeConfig['autoPicks']): readonly SetupStep[] => (picks === 'model' ? ['range', 'lean', 'handoff', 'look'] : ['range', 'pick', 'lean', 'handoff', 'look'])
+
+/** The guide's step after this one: what Auto picks, the judge (with its key), the lean, the handoff, the look, then done. */
+export function setupNext(step: SetupStep, picks: JudgeConfig['autoPicks'] = config.autoPicks): SetupStep | null {
+  if (step === 'done') return null
   if (step === 'pick' || step === 'jev') return 'lean'
-  if (step === 'lean') return 'handoff'
-  if (step === 'handoff') return 'look'
-  if (step === 'look') return 'done'
-  return null
+  const steps = setupSteps(picks)
+  return steps[steps.indexOf(step) + 1] ?? 'done'
 }
 
-/** The step Back goes to: the judge's key goes back to the pick, as does the lean. */
-export function setupBack(step: SetupStep): SetupStep | null {
-  if (step === 'jev' || step === 'lean') return 'pick'
-  if (step === 'handoff') return 'lean'
-  if (step === 'look') return 'handoff'
+/** The step Back goes to: the judge's key goes back to the judge. */
+export function setupBack(step: SetupStep, picks: JudgeConfig['autoPicks'] = config.autoPicks): SetupStep | null {
+  if (step === 'jev') return 'pick'
+  if (step === 'pick') return 'range'
   if (step === 'done') return 'look'
-  return null
+  const steps = setupSteps(picks)
+  return steps[steps.indexOf(step) - 1] ?? null
 }
 
-/** "2/3" for the step shown; the closing step has no number. */
-export function setupCounter(step: SetupStep): string {
-  const n = { pick: 1, jev: 1, lean: 2, handoff: 3, look: 4, done: 0 }[step]
-  return n ? `${n}/4` : ''
+/** "2/5" for the step shown; the closing step has no number. */
+export function setupCounter(step: SetupStep, picks: JudgeConfig['autoPicks'] = config.autoPicks): string {
+  const steps = setupSteps(picks)
+  const at = steps.indexOf(step === 'jev' ? 'pick' : step)
+  return at < 0 ? '' : `${at + 1}/${steps.length}`
 }
 
-/** Shows a step of the guide; the handoff step needs the installed skills to pick from. */
-async function goSetup($: EngineInterface, step: SetupStep | null) {
-  if (step === 'handoff') await loadInstalledSkills($)
+/** Shows a step of the guide. `from`: the step pressed on, where something is waited for before this. Closed, or on another
+ * step by then, the guide stays as it is. */
+async function goSetup($: EngineInterface, step: SetupStep | null, from?: SetupStep) {
+  // The handoff step picks from the installed skills, and draws them as they come in.
+  if (step === 'handoff') void loadInstalledSkills($).catch(() => undefined)
+  let isLeft = false
+  await update($, setupStep, now => {
+    isLeft = from !== undefined && now !== from
+    return isLeft ? now : step
+  })
   // A key typed and not saved does not stay behind.
-  if (step !== 'jev') await update($, setupKey, () => '')
-  await update($, setupStep, () => step)
+  if (!isLeft && step !== 'jev') await update($, setupKey, () => '')
 }
 
 /** The judge is settled (picked or skipped): the guide does not open by itself again, and the footer shows ⚙. */
 async function markSetupDone($: EngineInterface) {
   await update($, setupPending, () => false)
   // Not kept, the guide goes on all the same.
-  await $.store.set('setupDone', true).catch(() => $.ui.toast('effortless: 初期設定を済ませたことを保存できませんでした。次に開く会話でも、初期設定が開きます。'))
+  if (!(await allKept($, keep($, 'setupDone', true)))) $.ui.toast('effortless: 初期設定を済ませたことを保存できませんでした。次に開く会話でも、初期設定が開きます。')
 }
 
 /** Closes the guide at its last step. */
 async function finishSetup($: EngineInterface) {
   await markSetupDone($)
-  await goSetup($, null)
+  await goSetup($, null, 'done')
 }
 
 /** The person picked a judge in the guide: then the judge's key, or the next step. In force from the press on, so a
  * message sent before the guide ends goes to the judge that was picked; not kept, the guide stays where it is. */
 async function pickJudge($: EngineInterface, choice: 'haiku' | 'jev') {
-  if (!(await saveSettings($, { judge: choice }))) return
+  // Without a key Jev is not picked yet, or every message would fail on it: the next step asks for one and saves both.
+  if (choice === 'jev' && !(await jevKey($).catch(() => undefined))) return goSetup($, 'jev', 'pick')
+  await settleJudge($, 'pick', choice, choice === 'haiku' ? 'Haiku 5.5 が判定します。キーは要りません。Jev のキーは後から設定で追加できます。'
+    : config.autoPicks === 'model' ? `TypeSafe のキーが見つかりました。${JEV_WAITS}` : '見つかった TypeSafe のキーを使い、Jev が判定します。')
+}
+
+/** Saves the guide's judge, picked on the step `from`, and goes on to the next; not kept, the guide stays where it is. */
+async function settleJudge($: EngineInterface, from: SetupStep, judge: 'haiku' | 'jev', said: string) {
+  if (!(await saveSettings($, { judge }))) return
   await markSetupDone($)
-  if (choice === 'haiku') {
-    $.ui.toast('effortless: Haiku 5.5 が判定します。キーは要りません。Jev のキーは後から設定で追加できます。')
-    return goSetup($, 'lean')
-  }
-  if (await jevKey($).catch(() => undefined)) {
-    $.ui.toast(`effortless: ${usesJev() ? '見つかった TypeSafe のキーを使い、Jev が判定します。' : `TypeSafe のキーが見つかりました。${JEV_WAITS}`}`)
-    return goSetup($, 'lean')
-  }
-  await goSetup($, choice)
+  $.ui.toast(`effortless: ${said}`)
+  await goSetup($, 'lean', from)
+}
+
+/** Saves the key typed in the guide, Jev with it, and goes on. */
+async function saveSetupKey($: EngineInterface) {
+  if (!(await saveJevKey($, await read($, setupKey), { judge: 'jev' }))) return
+  await markSetupDone($)
+  await goSetup($, 'lean', 'jev')
 }
 
 /** 1234 -> "1.2k", 87 -> "87". */
@@ -4902,31 +4828,36 @@ async function pickEffort($: EngineInterface, level: Effort) {
   const app = config.autoPicks === 'model' ? await $.session.model().catch(() => '') : ''
   const left = (await routeNow($, app))?.lane
   const t1 = Date.now()
+  const isAutoKept = keep($, 'isAuto', false)
   // Together, so the app redraws once for the click and not once per write.
-  const [, isAutoKept, isPickKept] = await Promise.all([
+  const [, { isKept }] = await Promise.all([
     update($, isAuto, () => false),
-    keep($, 'isAuto', false),
     choose($, { model: inUse, effort: level, why: 'ボタンで選択', by: 'manual' }),
     leaveRoute($),
   ])
   if (left && left !== laneOf(app)) $.ui.toast(`effortless: 自動をオフにしました。${backToApp(app)}`)
-  if (!isAutoKept || !isPickKept) $.ui.toast(AUTO_NOT_KEPT)
+  if (!(await allKept($, isAutoKept, isKept))) $.ui.toast(AUTO_NOT_KEPT)
   const t2 = Date.now()
   await typeCommand($, `/effort ${level}`)
   const t3 = Date.now()
   void proof($, `click ${level}: ${t3 - t0} ms (read ${t1 - t0}, state ${t2 - t1}, typed command ${t3 - t2})`)
 }
 
-async function toggleAutoEffort($: EngineInterface) {
-  await setAuto($, !(await read($, isAuto)))
+/** The one button that switches Auto off and on: what Auto picks stays as it is. */
+async function pressAuto($: EngineInterface) {
+  switchPressed($)
+  if ((await setAuto($, isOn => !isOn)) && config.autoPicks === 'model') await tellStays($)
 }
 
-/** Switches Auto on or off. Off, the app's model answers from the next request on; on, a model picked in the app for this
- * chat holds it no longer. */
-async function setAuto($: EngineInterface, turnOn: boolean) {
-  await update($, isAuto, () => turnOn)
+/** Switches Auto on (for `picks`, where that changes too) or off, and says which: `change` is given what it is as this is
+ * written, as two presses may come before the first is in. Off, the app's model answers from the next request on; on, a model
+ * picked in the app for this chat holds it no longer. */
+async function setAuto($: EngineInterface, change: (isOn: boolean) => boolean, picks?: JudgeConfig['autoPicks']): Promise<boolean> {
+  const turnOn = await update($, isAuto, change)
+  if (picks) await holdPicks($, picks)
   if (!turnOn || routeIn(await read($, route))?.why === 'pinned') await leaveRoute($)
-  if (!(await keep($, 'isAuto', turnOn))) $.ui.toast(AUTO_NOT_KEPT)
+  if (!(await allKept($, keep($, 'isAuto', await update($, isAuto, asIs))))) $.ui.toast(AUTO_NOT_KEPT)
+  return turnOn
 }
 
 /** What Auto picks in this chat from now on, whatever another chat sets. */
@@ -4942,106 +4873,102 @@ async function holdPicks($: EngineInterface, wanted: JudgeConfig['autoPicks']) {
 
 /** Auto off, or on for the effort alone or the model too: the band's switch and /effortless auto. */
 async function setRange($: EngineInterface, range: 'off' | JudgeConfig['autoPicks']) {
-  if (range === 'off') return setAuto($, false)
-  // In force here even where it cannot be kept for the chats opened later.
-  await holdPicks($, range)
-  await setAuto($, true)
-  await saveSettings($, { autoPicks: range }, '自動で選ぶものを保存できませんでした。この会話だけに効きます')
+  if (range === 'off') await setAuto($, () => false)
+  else {
+    // In force here even where it cannot be kept for the chats opened later.
+    await setAuto($, () => true, range)
+    await saveSettings($, { autoPicks: range }, '自動で選ぶものを保存できませんでした。この会話だけに効きます')
+  }
 }
 
 /** What /effortless auto answers: "" switches Auto over, the rest say what it is to do. */
 async function autoCommand($: EngineInterface, wanted: string): Promise<string> {
   if (wanted === 'model' || wanted === 'effort') await setRange($, wanted)
-  else if (wanted === 'on' || wanted === 'off' || wanted === '') await setAuto($, wanted === '' ? !(await read($, isAuto)) : wanted === 'on')
+  else if (wanted === 'on' || wanted === 'off' || wanted === '') await setAuto($, isOn => (wanted === '' ? !isOn : wanted === 'on'))
   else return `「auto ${wanted}」というコマンドはありません。使えるのは auto（入り切り）、auto on、auto off、auto model、auto effort です。`
   const isOn = await update($, isAuto, asIs)
-  if (config.autoPicks !== 'model') return isOn ? '自動をオンにしました。メッセージごとにエフォートを選びます。' : '自動をオフにしました。エフォートは手動で選びます。'
+  const isRouting = config.autoPicks === 'model'
   const modelId = await $.session.model()
-  if (!isOn) return `自動をオフにしました。${backToApp(modelId)}エフォートは手動で選びます。`
-  if (picksModel(modelId)) return '自動をオンにしました。メッセージごとにモデルとエフォートを選びます。'
-  const does = keyOf(modelId) === 'haiku' ? 'モデルもエフォートも変えません' : cacheSafe(modelId) ? 'エフォートだけを選びます' : '自動を一時停止します'
-  return `自動をオンにしました。アプリで ${nameOf(modelId)} を選んでいる間は、${does}。モデルも選ぶのは、Opus 5.6 か Sonnet 5.6 を選んでいるときです。`
+  if (!isOn) return `自動をオフにしました。${isRouting ? backToApp(modelId) : ''}エフォートは自動では変えません。`
+  const isHeld = modelId && (isRouting ? !picksModel(modelId) : !cacheSafe(modelId))
+  return `自動をオンにしました。${isHeld ? staysOn(modelId) : `メッセージごとに${isRouting ? 'モデルと' : ''}エフォートを選びます。`}`
 }
 
-/** Puts a pick in force. False when it could not be kept for the next chat, which starts from it with Auto off. `moved`:
- * the models it goes from and to, where Auto picked another. */
-async function choose($: EngineInterface, next: Pick | null, moved?: { fromLane: Lane; toLane: Lane }): Promise<boolean> {
-  pickCarried = false
+/** What Auto does not pick while the app is on a model it is not for: said when Auto, or the model with it, is switched on there. */
+function staysOn(modelId: string): string {
+  const isRouting = config.autoPicks === 'model'
+  const does = keyOf(modelId) === 'haiku' ? `${isRouting ? 'モデルも' : ''}エフォート${isRouting ? 'も' : 'を'}変えません` : cacheSafe(modelId) ? 'エフォートだけを選びます' : '自動を一時停止します'
+  return `アプリで ${nameOf(modelId)} を選んでいる間は、${does}。${isRouting ? 'モデルも選ぶのは、Opus 5.6 か Sonnet 5.6 を選んでいるときです。' : ''}`
+}
+
+/** Says it where the app is on such a model as the model is switched to Auto. */
+async function tellStays($: EngineInterface) {
+  const modelId = await $.session.model()
+  if (modelId && !picksModel(modelId)) $.ui.toast(`effortless: ${staysOn(modelId)}`)
+}
+
+const RANGES = ['off', 'effort', 'model'] as const
+type Range = (typeof RANGES)[number]
+/** The same names in the band, the guide and the settings. */
+const RANGE_NAMES = ['オフ', 'エフォート', 'モデルも'] as const
+const RANGE_SAYS: Record<Range, string> = {
+  off: 'アプリで選んだモデルとエフォートで動かします。',
+  effort: 'モデルはアプリのまま、考える深さだけを選びます。',
+  model: 'やさしい依頼は Sonnet、難しい依頼は Opus で動かし、考える深さも選びます。',
+}
+/** What Auto picks, as the band and the footer show it and /effortless auto takes it: an index into RANGES. */
+const rangeNow = (v: Snap) => (!v.auto ? 0 : config.autoPicks === 'model' ? 2 : 1)
+/** What a range does, and why the model stays all the same where it does. `again`: the press that lets it change again. */
+function rangeHelp(v: Snap, range: Range, again = 'もう一度押すと'): string[] {
+  const lines = [RANGE_SAYS[range]]
+  if (range !== 'model' || rangeNow(v) !== 2) return lines
+  if (v.routed?.why === 'pinned') lines.push(`アプリで ${laneModel(v.routed.lane).long} を選んだため、この会話はそのモデルのままです。${again}、モデルも自動に戻ります。`)
+  else if (v.appId && !picksModel(v.appId)) lines.push(`アプリで ${nameOf(v.appId)} を選んでいるため、モデルは替えません。`)
+  return lines
+}
+async function pressRange($: EngineInterface, range: Range) {
+  switchPressed($)
+  await setRange($, range)
+  if (range === 'model') await tellStays($)
+}
+
+// A message of the person's went out at the app's own effort since the pick was made (Auto off, or paused): "go" after it goes on
+// from that, not from the pick.
+let pickPassed = false
+/** Puts a pick in force. `isKept`: whether it is kept for the next chat, which starts from one picked by hand with Auto off; not
+ * waited for here, as a message goes in, or a request out, right after. `moved`: the models it goes from and to, where Auto
+ * picked another. */
+async function choose($: EngineInterface, next: Pick | null, moved?: { fromLane: Lane; toLane: Lane }): Promise<{ isKept: Promise<boolean> }> {
+  pickCarried = undefined
+  pickPassed = false
   const before = await update($, pick, asIs)
-  const [, isKept] = await Promise.all([update($, pick, () => next), keep($, 'pick', next)])
+  const isKept = keep($, 'pick', next)
+  await update($, pick, () => next)
   // A change Auto made is shown as "Low → High" for a moment, so the switch is seen.
   if (next && next.by !== 'manual' && before && before.model !== 'haiku' && (before.effort !== next.effort || moved)) {
     const change = { from: before.effort, to: next.effort, fromAuto: isAutoPick(before), toAuto: isAutoPick(next), ...moved }
+    const at = (switchedAt = await $.clock.now())
     await update($, switched, () => change)
-    $.clock.after(SWITCHED_MS, () => void update($, switched, () => null))
+    // A change that came since is shown for a moment of its own.
+    $.clock.after(SWITCHED_MS, () => { if (switchedAt === at) void update($, switched, () => null) })
   }
-  return isKept
+  return { isKept }
 }
 
-/** Everything a redraw needs, read together: the reads go out at once instead of one after the other. */
-// The context figures from the last usage check, for the cache tooltip.
+// When that was: the chart's light is drawn on its way from the one to the other.
+let switchedAt = 0
+
+// The context figures from the last usage check.
 let lastContext: { tokens: number; window: number; percent: number } | null = null
-
-/** A small ring filled to `percent`, for the context in the swamp band. */
-export function ringSvg(percent: number, color: string): string {
-  const p = Math.max(0, Math.min(100, percent))
-  const c = 2 * Math.PI * 6
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="none" stroke="${color}" stroke-opacity=".25" stroke-width="2.2"/><circle cx="8" cy="8" r="6" fill="none" stroke="${color}" stroke-width="2.2" stroke-linecap="round" stroke-dasharray="${((c * p) / 100).toFixed(2)} ${c.toFixed(2)}" transform="rotate(-90 8 8)"/></svg>`
-}
-
-/** The dashboard's settings icon: an outlined cog of eight teeth, drawn rather than a glyph, since the gear character
- * is a different shape in every font. */
-export function settingsSvg(color: string): string {
-  const step = (2 * Math.PI) / 8
-  const pts: string[] = []
-  for (let i = 0; i < 8; i++) {
-    const a = i * step
-    const at = (f: number, r: number) => `${(7 + r * Math.cos(a + f * step)).toFixed(2)},${(7 + r * Math.sin(a + f * step)).toFixed(2)}`
-    pts.push(at(-0.42, 4.6), at(-0.27, 4.6), at(-0.2, 6.1), at(0.2, 6.1), at(0.27, 4.6), at(0.42, 4.6))
-  }
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 14 14"><g fill="none" stroke="${color}" stroke-width="1.3" stroke-linejoin="round" shape-rendering="geometricPrecision"><path d="M${pts.join('L')}Z"/><circle cx="7" cy="7" r="2"/></g></svg>`
-}
-
-/** The settings rows' icons, drawn in the cog's outline style (14 px, 1.3 stroke) rather than font glyphs, which
- * differ per font. */
-export function rowIconSvg(kind: 'effort' | 'judge' | 'handoff' | 'show' | 'quick' | 'full', color: string): string {
-  const shapes = {
-    // A gauge: an open arc with a needle.
-    effort: '<path d="M2.6 10.4A5 5 0 1 1 11.4 10.4"/><path d="M7 8.2L9.6 5.2"/><circle cx="7" cy="8.6" r=".9"/>',
-    // Scales: a beam on a post, two pans.
-    judge: '<path d="M7 2.4V11.6M4.4 11.6H9.6M2.6 4.2H11.4"/><path d="M2.6 4.2L1.2 7.6A1.5 1.5 0 0 0 4 7.6Z"/><path d="M11.4 4.2L10 7.6A1.5 1.5 0 0 0 12.8 7.6Z"/>',
-    // An arrow into a bar: hand off.
-    handoff: '<path d="M1.8 7H9.4M6.6 4.2L9.4 7L6.6 9.8"/><path d="M11.8 2.6V11.4"/>',
-    // A pencil: customize. The tip down left, a line across the ferrule.
-    show: '<path d="M9.6 2.1 11.9 4.4 4.9 11.4 2.1 11.9 2.6 9.1Z"/><path d="M8.1 3.6 10.4 5.9"/>',
-    // Quick and Full are drawn solid below: an outline at 14 px was too thin to read.
-    quick: '',
-    full: '',
-  }[kind]
-  if (kind === 'quick' || kind === 'full') {
-    const solid = kind === 'quick'
-      // A bolt: the quick handoff, done in seconds.
-      ? 'M8.6 1 2.8 8.2H6.6L5.4 13 11.2 5.8H7.4Z'
-      // A pen: the full handoff, written out by your skill.
-      : 'M10.2 1.5 12.5 3.8 5.3 11 2.3 11.7 3 8.7ZM9 2.7 11.3 5'
-    return `<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 14 14"><path d="${solid}" fill="${color}" stroke="${color}" stroke-width="0.6" stroke-linejoin="round"/></svg>`
-  }
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 14 14"><g fill="none" stroke="${color}" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" shape-rendering="geometricPrecision">${shapes}</g></svg>`
-}
-
-/** A band's entrance: a soft violet wash that fades and a light sweep passing left to right, once, as the band
- * appears. The app has no transitions for a band (its tree is swapped at once), but a plain Svg's CSS animation starts
- * when the image is first drawn and is not restarted by a redraw with the same source. Stretched to the band
- * (preserveAspectRatio none: the app scales a Svg down to its box's width but keeps its height), behind the content. */
-export const INTRO_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="240" viewBox="0 0 1600 240" preserveAspectRatio="none"><style>.w{opacity:0;animation:w .7s ease-out}.s{opacity:0;animation:s 1.1s cubic-bezier(.2,.7,.2,1)}@keyframes w{from{opacity:.16}to{opacity:0}}@keyframes s{from{transform:translateX(-520px);opacity:1}80%{opacity:1}to{transform:translateX(1700px);opacity:0}}</style><defs><linearGradient id="g" x1="0" x2="1"><stop offset="0" stop-color="#fff" stop-opacity="0"/><stop offset=".55" stop-color="#b9a7ff" stop-opacity=".16"/><stop offset=".7" stop-color="#fff" stop-opacity=".1"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient></defs><rect class="w" width="1600" height="240" fill="#8b6cff"/><rect class="s" width="480" height="240" fill="url(#g)"/></svg>`
 
 /** k/M for token counts: 420000 -> "420k", 1000000 -> "1.0M". */
 function kTokens(n: number): string {
   return n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : `${Math.round(n / 1000)}k`
 }
 
+/** Everything a redraw needs, read together: the reads go out at once instead of one after the other. */
 async function snap($: EngineInterface) {
-  const [auto, current, judging, shownByApp, appModel, switchedNow, pausedNow, cacheNow, compacting, held] = await Promise.all([
+  const [auto, current, judging, shownByApp, appModel, switchedNow, pausedNow, cacheNow, held, until, ultra, appId, now] = await Promise.all([
     read($, isAuto),
     read($, pick),
     read($, isJudging),
@@ -5050,13 +4977,23 @@ async function snap($: EngineInterface) {
     read($, switched),
     read($, paused),
     read($, cacheLeft),
-    read($, isCompacting),
     read($, route),
+    read($, saveUntil),
+    read($, isUltra),
+    config.autoPicks === 'model' ? $.session.model().catch(() => '') : '',
+    config.autoPicks === 'model' ? $.clock.now().catch(() => Date.now()) : 0,
   ])
   // The model that answers the next message: the one Auto picked, else the app's.
-  const routed = held && config.autoPicks === 'model' ? routeHolds(routeIn(held), auto, await $.session.model().catch(() => ''), await $.clock.now()) : null
+  const routed = routeHolds(routeIn(held), auto, appId, now)
   const modelNow = routed?.lane ?? appModel
-  return { auto, ...heldToModel(current, switchedNow, modelNow), judging, shownByApp, modelNow, routed, pausedNow, cacheNow, compacting }
+  // Whether Auto picks the model of the next message.
+  const isRouting = auto && picksModel(appId) && routed?.why !== 'pinned' && !pausedNow
+  // What Auto picked last stands by while it is off, and any pick while it is paused: the app's own effort is what goes out
+  // (turn.step).
+  const inForce = !pausedNow && (auto || current?.by === 'manual') ? current : null
+  // A change is shown while what it came to is in force, and not one the person has picked over since.
+  const changed = inForce && inForce.by !== 'manual' ? switchedNow : null
+  return { auto, ...heldToModel(inForce, changed, modelNow), judging, shownByApp, appModel, appId, modelNow, routed, isRouting, pausedNow, cacheNow, isSaving: until !== null, isUltra: ultra === true }
 }
 
 /** Why the chat runs on its model, where the judge's own words do not say it. */
@@ -5093,7 +5030,7 @@ export function heldToModel(current: Pick | null, switchedNow: { from: Effort; t
 }
 
 /** Who picked the effort, before the reason. */
-const PICKED_BY: Record<Pick['by'], string> = { manual: '手動', named: '手動', jev: 'Jev', haiku: 'Haiku', kept: '自動' }
+const PICKED_BY: Record<Pick['by'], string> = { manual: '手動', named: '手動', jev: 'Jev の判定', haiku: 'Haiku の判定', kept: '自動' }
 
 /**
  * The pick that stays when a message got no level of its own. A level you picked stays as it is, and so does one you named
@@ -5105,7 +5042,7 @@ export function staysAt(p: Pick, saving: boolean, goesOn: boolean, cfg: { floor:
   const within = p.by === 'named' ? bounded(p.effort, cfg.floor, loosestCeiling(cfg)) : p.effort
   const effort = capped(within, saving)
   if (effort === p.effort && p.by !== 'named') return p
-  const why = effort !== within ? '節約モード' : effort !== p.effort ? '判定できなかったため設定の範囲に調整' : '判定できなかったため前の水準のまま'
+  const why = effort !== within ? '節約モード' : effort !== p.effort ? '判定できなかったため設定の範囲に調整' : '判定できなかったため前のエフォートのまま'
   return { model: p.model, effort, why, by: 'kept' }
 }
 
@@ -5119,14 +5056,8 @@ export function goesOut(p: Pick, modelId: string, cfg: { floor: Effort; ceiling:
   return isAutoPick(p) ? modelCapped(p.effort, modelId, cfg) : p.effort
 }
 type Snap = Awaited<ReturnType<typeof snap>>
-
-/** The cache's hover card: what the countdown means, with the context it guards. */
-function cacheTip(v: Snap): string {
-  const ctx = lastContext && lastContext.window ? ` · コンテキスト ${Math.round(lastContext.percent)}% · ${kTokens(lastContext.tokens)}/${kTokens(lastContext.window)}` : ''
-  return v.cacheNow === 0
-      ? `キャッシュの期限切れ: 次のメッセージで会話全体を通常の料金で読み直します。先に圧縮すると節約できます。${ctx}`
-      : `キャッシュの残り ${cacheLabel(v.cacheNow ?? 0)}: この間のメッセージは、会話をキャッシュから安く速く読みます。${ctx}`
-}
+/** Whether Save mode holds Auto down here: not where Auto picks nothing. */
+const isHeldDown = (v: Snap) => v.isSaving && v.auto && !v.pausedNow && v.modelNow !== 'haiku'
 
 /** An effort as it is shown, after the model's name where Auto picks that too. */
 const levelText = (lane: Lane | undefined, effort: Effort) => (lane ? `${laneModel(lane).label} ${EFFORT_LABELS[effort]}` : EFFORT_LABELS[effort])
@@ -5137,6 +5068,8 @@ function effortOf(v: Snap, inUse: ModelKey): Effort | undefined {
   if (v.current) return v.current.effort
   return EFFORTS.includes(v.shownByApp as Effort) ? (v.shownByApp as Effort) : undefined
 }
+/** The one the next message runs at. Not before Auto has picked: what the app is set to is not that. */
+const effortNext = (v: Snap, inUse: ModelKey) => (v.current || !v.auto || v.pausedNow ? effortOf(v, inUse) : undefined)
 
 // For /effortless debug: how often the app asked for the band, when, and the last error drawing it.
 let renderCalls = 0
@@ -5340,194 +5273,178 @@ const bareId = (id: string) => id.replace(/\[1m\]$/i, '').replace(/-\d{8}$/, '')
 // When Haiku last wrote a compaction (for /effortless debug).
 let lastHaikuCompact = 0
 
-// The moving art's timer: one at a time, blitting the next frame to the band that drew it. A blit the surface refuses
-// (the band went away, another drew instead) ends it, so nothing has to stop it from outside.
-let artTimer: { cancel(): void } | null = null
-let artShown: { requestId: string; kind: ArtKind } | null = null
-let artFrameCount = 0
+type Band = RenderInput<'AbovePrompt'>
 
-/** A band's art on the terminal: a Raster on the right, moving for alert kinds; null where it has no room. */
-function bandArt($: EngineInterface, e: RenderInput<'AbovePrompt'>, kind: ArtKind) {
-  const els = themedEls($.ui.resolve(e))
-  const columns = typeof e.props.bodyColumns === 'number' ? e.props.bodyColumns : 0
-  if (e.surface !== 'terminal' || !('Raster' in els) || columns < ART_MIN_WIDTH) return null
-  // The still sparkles (the resting dashboard, the guide) are 16 by 4 pixels: in a terminal they read as noise, not
-  // art. Only the art that says something stays: the alerts, compacting and the done tick.
-  if (kind === 'calm' || kind === 'brand') return null
-  const { Box, Raster } = els
-  artShown = { requestId: e.requestId, kind }
-  if (MOVING.has(kind) && !artTimer) {
-    artTimer = $.clock.every(ART_FRAME_MS, () => {
-      const shown = artShown
-      if (!shown || !MOVING.has(shown.kind)) {
-        artTimer?.cancel()
-        artTimer = null
-        return
-      }
-      artFrameCount++
-      void $.ui
-        .blit({ requestId: shown.requestId, key: 'art', cells: artFrame(shown.kind, artFrameCount) })
-        .then(r => {
-          if ('deny' in r && r.deny) {
-            artTimer?.cancel()
-            artTimer = null
-          }
-        })
-        .catch(() => undefined)
-    })
-  }
-  return (
-    <Box key="art-box" flexShrink={0}>
-      <Raster key="art" columns={ART_COLUMNS} rows={ART_ROWS} cells={artFrame(kind, artFrameCount)} />
-    </Box>
+/** One of a few as words, the picked one boxed: where a button is its words alone. */
+function wordChoices($: EngineInterface, e: Band, list: readonly (Omit<ui.Choice, 'label' | 'help'> & { hotkey?: string })[], picked: number) {
+  const { Button } = $.ui.resolve(e)
+  return list.map(({ key, name, onPress, hotkey }, i) =>
+    i === picked ? (
+      <Button key={key} hotkey={hotkey} variant="secondary" label={name} onPress={async press => { await onPress(press) }} />
+    ) : (
+      <Button key={key} hotkey={hotkey} plain dimColor label={name} onPress={async press => { await onPress(press) }} />
+    ),
   )
 }
-
-/** A bar on the terminal (setup, handoff): the title and words on the left with the brand's still art beside them,
- * the controls on a row of their own that wraps, so nothing is cut at 80 columns. */
-function terminalPanel($: EngineInterface, e: RenderInput<'AbovePrompt'>, key: string, title: string, words: unknown, controls: unknown[]) {
-  const { Box, Text } = themedEls($.ui.resolve(e))
+/** A bar (the guide, the handoff, the compaction) or what a band tells, with no room for all of it in one row, or where a
+ * button is its words alone: the title and what it says, then the controls on a row of their own that wraps, so nothing is
+ * cut. `onward`: the buttons at its end, which stay together. */
+function wrappedPanel($: EngineInterface, e: Band, key: string, title: string, words: string, controls: RenderChildren, onward: RenderChildren, tone = toneOf()) {
+  const { Box, Text } = $.ui.resolve(e)
+  const t = ink()
+  const isDesktop = e.surface === 'desktop'
   return (
-    <Box key={key} flexDirection="column" paddingX={1} backgroundColor={BRAND_BG} borderStyle="round" borderColor={BRAND_EDGE}>
-      <Box flexDirection="row" gap={1} alignItems="center">
-        <Box flexDirection="column" flexGrow={1} flexShrink={1} minWidth={0}>
-          <Text color={ACCENT} bold wrap="truncate">{title}</Text>
-          {typeof words === 'string' ? <Text key={`${key}-what`} dimColor wrap="truncate">{words}</Text> : words}
+    <Box key={key} flexDirection="column" paddingX={1} {...(isDesktop ? { paddingY: 0.6, rowGap: 0.4 } : {})} backgroundColor={tone.face} borderStyle="round" borderColor={tone.edge}>
+      <Text color={t.hi} bold>{title}</Text>
+      <Text key={`${key}-what`} color={t.mid} {...(isDesktop ? { size: 'footnote' as const } : {})}>{words}</Text>
+      {controls || onward ? (
+        <Box key={`${key}-actions`} flexDirection="row" flexWrap="wrap" justifyContent="flex-end" columnGap={1} {...(isDesktop ? { rowGap: 0.6 } : {})} alignItems="center">
+          {controls}
+          {onward ? <Box flexDirection="row" flexShrink={0} columnGap={1} alignItems="center">{onward}</Box> : null}
         </Box>
-        {bandArt($, e, 'brand')}
-      </Box>
-      <Box key={`${key}-actions`} flexDirection="row" flexWrap="wrap" justifyContent="flex-end" columnGap={1} alignItems="center">
-        {controls}
-      </Box>
+      ) : null}
     </Box>
   )
 }
+/** `short`: its words where they go in one row with no room for `body`, which whoever rests on them reads. */
+type Told = { icon: IconName; tone?: ToneName; since?: number; title: string; body: string; short?: string; extra?: RenderChildren; actions?: RenderChildren[] }
+/** A band that tells something and what can be done about it, on every surface but the terminal. In one row its words are
+ * cut at the band's width: where that is narrow, or no card opens to give them whole, they take the lines they need. */
+function toldBand($: EngineInterface, e: Band, key: string, { icon, tone, since, title, body, short, extra, actions = [] }: Told) {
+  const els = elsOf($, e)
+  const shown = actions.filter(Boolean)
+  // The last two stay together: the ✕ never stands on a row of its own.
+  if (!els.hasCards || columnsOf(e) < 60) return wrappedPanel($, e, key, title, body, shown.length > 2 ? shown.slice(0, -2) : null, shown.length ? shown.slice(-2) : null, toneOf(tone))
+  return ui.note(els, key, { mark: ui.iconCell(els, icon, toneOf(tone), since), tone: toneOf(tone), title, body, short, extra, actions: shown.length ? shown : null })
+}
+/** One of a few, in such a bar. */
+const wrappedChoices = ($: EngineInterface, e: Band, list: Parameters<typeof wordChoices>[2], picked: number, look: Parameters<typeof ui.choices>[3] = {}) =>
+  e.surface === 'desktop' ? ui.choices(elsOf($, e), list, picked, look) : wordChoices($, e, list, picked)
 
-type TerminalBand = { key: string; kind: ArtKind; color: string; bg: string; edge: string; title: string; detail: string; buttons: unknown[]; autoInBar?: boolean; word?: { text: string; color: string; rest: string } }
+/** `tone`: amber or red, for a band that asks for something. `rest` follows the title, quieter. */
+type TerminalBand = { key: string; title: RenderChildren; detail: string; buttons: unknown[]; tone?: string; titleColor?: string; rest?: RenderChildren; autoInBar?: boolean }
 
-/** An alert band on the terminal: title and buttons, the detail on a line of its own, art on the right, and the effort
- * row under it, so effort stays in sight while a band shows. */
-async function terminalBand($: EngineInterface, e: RenderInput<'AbovePrompt'>, b: TerminalBand) {
-  const { Box, Text } = themedEls($.ui.resolve(e))
+/** A band on the terminal: title and buttons, the detail on a line of its own, and the effort row under it, so effort
+ * stays in sight while a band shows. */
+async function terminalBand($: EngineInterface, e: Band, b: TerminalBand) {
+  const { Box, Text } = $.ui.resolve(e)
+  const t = ink()
   const rows = await effortRows($, e, { auto: !b.autoInBar })
   return (
     <Box key={`${b.key}-col`} flexDirection="column">
-      <Box key={b.key} flexDirection="row" gap={1} alignItems="center" paddingX={1} backgroundColor={b.bg} borderStyle="round" borderColor={b.edge}>
-        <Box flexDirection="column" flexGrow={1} flexShrink={1} minWidth={0}>
-          <Box flexDirection="row" gap={1} alignItems="center">
-            <Box flexShrink={0}>
-              {b.word ? (
-                <Box flexDirection="row">
-                  <Text color={b.color} bold>{'✦ '}</Text>
-                  <Text key={`${b.key}-word`} color={b.word.color} bold>{b.word.text}</Text>
-                  <Text color={b.color} bold>{b.word.rest}</Text>
-                </Box>
-              ) : (
-                <Text color={b.color} bold>{`✦ ${b.title}`}</Text>
-              )}
-            </Box>
-            <Box flexGrow={1} />
-            {b.buttons}
+      <Box key={b.key} flexDirection="column" paddingX={1} backgroundColor={t.face} borderStyle="round" borderColor={b.tone ?? t.edge}>
+        {/* Where the two do not fit side by side, the buttons take a line of their own. */}
+        <Box key={`${b.key}-top`} flexDirection="row" flexWrap="wrap" justifyContent="space-between" columnGap={1} alignItems="center">
+          <Box flexDirection="row" flexShrink={1} minWidth={0}>
+            <Text key={`${b.key}-title`} color={b.titleColor ?? b.tone ?? t.hi} bold wrap="truncate">{b.title}</Text>
+            {b.rest ? <Text color={t.mid} wrap="truncate">{b.rest}</Text> : null}
           </Box>
-          <Text dimColor wrap="truncate">{b.detail}</Text>
+          <Box flexDirection="row" flexShrink={0} gap={1}>{b.buttons}</Box>
         </Box>
-        {bandArt($, e, b.kind)}
+        {/* The dashboard's is always there: one line, whatever the judge's reason, or the prompt would move with it. */}
+        {b.detail ? <Text key={`${b.key}-detail`} color={t.mid} {...(b.autoInBar ? { wrap: 'truncate' as const } : {})}>{b.detail}</Text> : null}
       </Box>
       {rows}
     </Box>
   )
 }
 
-/** The dashboard's two lines: the effort with the cache and the context, then the judge's reason and the last reply. */
-export function dashboardLines(d: {
-  auto: boolean
-  paused: boolean
-  judging: boolean
-  effort: Effort | undefined
-  cacheNow: number | null
-  contextPercent: number | null
-  reason: string
-}): { head: string; what: string; rest: string; detail: string } {
-  const level = d.effort ? EFFORT_LABELS[d.effort] : '自動'
-  // Auto on or off is the button's to say (and the terminal's effort row's), not the text's.
-  const what = d.judging ? '判定中…' : !d.auto ? 'オフ' : d.paused ? `${level} · 自動は一時停止中` : level
-  const head = [
-    `✦ ${what}`,
-    d.cacheNow === null ? null : `キャッシュ ${cacheLabel(d.cacheNow)}`,
-    d.contextPercent === null ? null : `コンテキスト ${Math.round(d.contextPercent)}%`,
-  ]
-  const shown = head.filter(Boolean) as string[]
+/** The dashboard in words, for the terminal: what the chat runs at, then how full it is and how long its cache lasts. */
+export function dashboardLines(d: { words: readonly string[]; judging: boolean; paused: boolean; contextPercent: number | null; cacheNow: number | null }): { what: string; rest: string; cache: string } {
   return {
-    head: shown.join(' · '),
-    what,
-    rest: shown.slice(1).map(part => ` · ${part}`).join(''),
-    detail: d.reason,
+    what: d.judging ? '判定中…' : `${d.words.join(' ')}${d.paused ? ' · 自動は一時停止中' : ''}`,
+    rest: d.contextPercent === null ? '' : ` · 会話 ${Math.round(d.contextPercent)}%`,
+    cache: d.cacheNow === null ? '' : ` · キャッシュ ${cacheLabel(d.cacheNow)}`,
   }
 }
 
-/** How long the effort word glows after it changes: held at full colour, then faded out; and the step of the fade. */
-const FLASH_HOLD_MS = 1000
-const FLASH_MS = 1800
-/** The fade's steps, [ms, share of the way to white]: five, so it reads as a fade without a tick. Each step is a redraw,
- * and every redraw rebuilds the band (images restart, buttons under a pointer are swapped), so keep them few. */
-const FLASH_STEPS: readonly (readonly [number, number])[] = [[1000, 0.15], [1160, 0.35], [1320, 0.55], [1480, 0.75], [1640, 0.9]]
-/** The glow: a stronger violet than the accent, so a switch is seen at a glance. */
-let FLASH_COLOR = '#9b7bff'
-/** The effort word's colour `ms` after it changed: the glow, held, then easing out to the band's white. */
-export function flashColor(ms: number | null): string {
-  if (ms === null || ms >= FLASH_MS) return DASH_TEXT
-  if (ms < FLASH_HOLD_MS) return FLASH_COLOR
-  const k = [...FLASH_STEPS].reverse().find(([at]) => ms >= at)?.[1] ?? 0
-  const ch = (hex: string, i: number) => parseInt(hex.slice(1 + i * 2, 3 + i * 2), 16)
-  return `#${[0, 1, 2].map(i => Math.round(ch(FLASH_COLOR, i) + (ch(DASH_TEXT, i) - ch(FLASH_COLOR, i)) * k).toString(16).padStart(2, '0')).join('')}`
-}
-// The word the dashboard last showed and when it last changed, so a new effort glows and fades. Not while the judge
-// decides: the word it lands on is compared with the one before.
-let flashWord: string | null = null
-let flashAt: number | null = null
+/** The elements as hooks/parts.tsx takes them, for every surface but the terminal, which draws no picture. */
+const elsOf = ($: EngineInterface, e: Band): ui.Els => ({ ...$.ui.resolve(e), hasCards: e.surface === 'desktop' }) as unknown as ui.Els
+/** How wide the band is, in columns. An app that does not say is taken to draw it as wide as the desktop does, a phone as
+ * a phone. */
+const columnsOf = (e: Band) => (typeof e.props.bodyColumns === 'number' ? e.props.bodyColumns : e.surface === 'mobile' ? 44 : 89)
 
-async function effortFlash($: EngineInterface, what: string, judging: boolean, entering = false): Promise<string> {
-  const now = await $.clock.now()
-  // The dashboard coming back (after Handoff, settings or an alert) takes the word as it is: a change made while it was
-  // away is not a switch to point at.
-  if (entering && !judging) {
-    flashWord = what
-    flashAt = null
-  }
-  if (!judging) {
-    // Auto switched off or on is not a new verdict: the switch says it, so the word changes without the flash.
-    if (flashWord !== null && flashWord !== what) flashAt = what === 'オフ' || flashWord === 'オフ' ? null : now
-    flashWord = what
-  }
-  const since = flashAt === null ? null : now - flashAt
-  if (since === 0) {
-    // One redraw at each step of the fade and one at its end, not a tick: see FLASH_STEPS.
-    for (const at of [...FLASH_STEPS.map(([t]) => t), FLASH_MS]) $.clock.after(at + 20, () => $.ui.invalidate('ui.render'))
-  }
-  return flashColor(since)
-}
+/** `words` with the efforts named in them in every colour, while ultracode is on. */
+const EFFORT_WORD = new RegExp(`\\b(${EFFORTS.map(effort => EFFORT_LABELS[effort]).join('|')})\\b`)
+const effortsIn = (els: Parameters<typeof ui.rainbow>[0], words: string, isUltra: boolean, isLight?: boolean): RenderChildren =>
+  isUltra ? words.split(EFFORT_WORD).map(part => (EFFORT_WORD.test(part) ? ui.rainbow(els, part, {}, isLight) : part)) : words
 
+/** The chart of what the chat runs at: a row for each model Auto picks from, the strongest on top, and a column for each
+ * effort. One row where the model stays. */
+function chartOf(v: Snap, effort: Effort | undefined, now: number): { chart: Chart; alt: string } {
+  const lanes = v.isRouting ? LANES.filter(lane => lane !== 'mythos' || config.mythos === 'on' || v.modelNow === 'mythos').reverse() : []
+  const rows = lanes.length || 1
+  const spot = (lane: ModelKey | null | undefined, level: Effort) => ({ row: lanes.length ? lanes.indexOf(lane as Lane) : 0, col: EFFORTS.indexOf(level) })
+  const here = effort ? spot(v.modelNow, effort) : undefined
+  const at = here && here.row >= 0 ? here : undefined
+  const { isUltra } = v
+  if (v.judging) return { chart: { rows, state: 'judging', since: (now - judgeStartedAt) / 1000, isUltra, ...(at ? { at } : {}) }, alt: '判定中' }
+  if (!at) return { chart: { rows, state: 'auto' }, alt: v.modelNow === 'haiku' ? NOT_ON_HAIKU : v.auto && !v.pausedNow ? 'まだ選んでいません' : AS_APP }
+  // A ring where it is not Auto's: picked by hand, named in the message, or the app's own with Auto off.
+  const isPicked = v.current !== null && isAutoPick(v.current)
+  const alt = `${[MODELS.find(m => m.key === v.modelNow)?.label, EFFORT_LABELS[effort!]].filter(Boolean).join(' ')}${isPicked ? '（自動）' : ''}${isUltra ? '、Ultracode がオン' : ''}`
+  const from = isPicked && v.switchedNow ? spot(v.switchedNow.fromLane ?? v.modelNow, v.switchedNow.from) : undefined
+  if (from && from.row >= 0 && (from.row !== at.row || from.col !== at.col)) return { chart: { rows, at, from, state: 'moved', since: (now - switchedAt) / 1000, isUltra }, alt }
+  return { chart: { rows, at, state: isPicked ? 'auto' : 'hand', isUltra }, alt }
+}
+/** How the chart reads, for whoever rests on it. */
+const chartSays = ({ rows, at, state, isUltra }: Chart): string[] => [
+  ...(rows > 1 ? ['縦はモデルで、上ほど強くなります。'] : []),
+  '横はエフォートで、右ほど深く考えます。',
+  '点の色は、深くなるほど青から紫、ピンクに変わります。',
+  ...(at ? [`${state === 'judging' ? '輪が今の選択です。判定が終わると、替わることがあります。' : state === 'hand' ? '輪が今の選択です。自動で選んだ物ではありません。' : '大きい点が今の選択です。'}${isUltra ? 'Ultracode がオンの間は、虹色になります。' : ''}`] : []),
+]
+/** Haiku has efforts too: Auto leaves them, as its cache does not outlive a change of them. */
+const NOT_ON_HAIKU = '自動の対象外（アプリの設定のまま）'
+/** Said for the app's own effort till the first request tells which that is. */
+const AS_APP = 'アプリの設定のまま'
+
+/** What the chat runs at in words: the model and the effort, a line under them, and more for whoever rests on it. */
+function nameCell(v: Snap, effort: Effort | undefined): { words: string[]; below: string; lines: string[] } {
+  const model = MODELS.find(m => m.key === v.modelNow)
+  const isHaiku = v.modelNow === 'haiku'
+  const isOpen = v.auto && !v.pausedNow && !v.current && !isHaiku
+  const words = isOpen ? [v.isRouting ? '自動' : (model?.label ?? '自動')] : [model?.label, effort && EFFORT_LABELS[effort]].filter((word): word is string => Boolean(word))
+  const isReasonShown = !config.hide.includes('reason')
+  const isByHand = v.current !== null && !isAutoPick(v.current) && !isHaiku
+  const below = v.judging ? '判定中'
+    : adviceNow ? adviceNow
+    : !v.auto ? (isByHand ? '手で選択' : effort || isHaiku || !model ? '自動はオフ' : AS_APP)
+    : isHaiku ? '自動の対象外'
+    : v.pausedNow ? '自動は一時停止中'
+    : !v.current ? '次の依頼で選びます'
+    : isReasonShown ? v.current.why
+    : v.switchedNow ? `${levelText(v.switchedNow.fromLane, v.switchedNow.from)} から`
+    : v.isSaving ? '節約モード'
+    : !isAutoPick(v.current) ? '手で選択' : v.isRouting ? '自動で選択' : 'エフォートは自動'
+  const lines = [
+    adviceNow ? `引き継ぎがおすすめです: ${adviceNow}` : '',
+    !v.auto ? (isByHand ? 'エフォートは手動で選びます。' : 'エフォートはアプリの設定のままです。')
+      : isHaiku ? 'Haiku では自動で選びません。エフォートはアプリの設定のままです。'
+      : v.pausedNow ? 'このモデルはエフォートを変えるとキャッシュを作り直すことがあるため、自動を一時停止しています。'
+      : v.current ? reasonOf(v.current, v.routed)
+      : 'メッセージを送ると、その依頼に合わせて選びます。',
+    v.routed && v.appModel && v.routed.lane !== v.appModel
+      ? `今は ${laneModel(v.routed.lane).long} が答えています。アプリで選んだ ${MODELS.find(m => m.key === v.appModel)!.long} は、自動をオフにしたときと、サブエージェントに使います。`
+      : '',
+    isHeldDown(v) ? '節約モード中です。指定がなければ Medium 以下に抑えます。' : '',
+    v.isUltra ? 'Ultracode がオンです。ワークフローのサブエージェントは、指定がなければ、アプリで選んだモデルとエフォートで動きます。' : '',
+  ].filter(Boolean)
+  return { words: words.length ? words : [v.auto ? '自動' : AS_APP], below, lines }
+}
 
 // Uninstall's first press arms it; a second within UNINSTALL_ARM_MS uninstalls. Then the plugins reload and the mod is
 // gone from this chat; its settings stay in the mod's store and in settings.json, so a reinstall picks them up.
 const UNINSTALL_ARM_MS = 4000
 let uninstallArmedAt = 0
 let uninstalling = false
-const UNINSTALL_RED = '#ff6b6b'
-/** A bin: the lid and its handle, the can with two ribs. */
-function binSvg(color: string): string {
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 14 14"><g fill="none" stroke="${color}" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M2.2 3.8H11.8M5.4 3.8V2.4H8.6V3.8M3.4 3.8L4 12H10L10.6 3.8M5.9 6V9.8M8.1 6V9.8"/></g></svg>`
-}
-const GITHUB_MARK = 'M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z'
-const GITHUB_MARK_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><path fill="#ffffff" d="${GITHUB_MARK}"/></svg>`
 // This fork's repository and the branch its marketplace installs from: updates are looked for here, not upstream.
 const REPO_OWNER = 'AyumuIshihara'
 const REPO_URL = `https://github.com/${REPO_OWNER}/effortless`
 const RELEASE_BRANCH = 'main'
 // This fork's marketplace: the install's id is effortless@effortless-ayumu. Used when the path does not name one.
 const MARKETPLACE = 'effortless-ayumu'
-function uninstallButton($: EngineInterface, els: ReturnType<EngineInterface['ui']['resolve']>) {
-  const { Box, Text, Button, Svg } = els
+function uninstallButton($: EngineInterface, e: Band, hangs = false) {
   const armed = Date.now() - uninstallArmedAt < UNINSTALL_ARM_MS
   const press = async () => {
     if (uninstalling) return
@@ -5539,110 +5456,88 @@ function uninstallButton($: EngineInterface, els: ReturnType<EngineInterface['ui
     }
     uninstalling = true
     $.ui.invalidate('ui.render')
-    // This chat's scope, as for an update: without one the CLI uninstalls the user scope's, which may not be this chat's.
-    // Not told, nothing runs. A managed install is the administrator's (the CLI does not uninstall it), and a project
-    // scope's is in the project's shared settings, so both are left to a terminal.
-    const own = await chatEntry($)
-    const refusal = !own
+    try {
+      await uninstall($)
+    } finally {
+      uninstalling = false
+      $.ui.invalidate('ui.render')
+    }
+  }
+  const label = uninstalling ? 'アンインストール中…' : armed ? 'もう一度押すとアンインストール' : 'アンインストール'
+  if (e.surface === 'terminal') {
+    const { Button } = $.ui.resolve(e)
+    return <Button key="settings-uninstall" plain dimColor={!armed} label={label} onPress={press} />
+  }
+  return ui.button(elsOf($, e), { key: 'settings-uninstall', label, onPress: press }, { kind: armed || uninstalling ? 'fault' : 'quiet', hangs })
+}
+/** Takes this chat's install away, or says why not. */
+async function uninstall($: EngineInterface) {
+  // This chat's scope, as for an update: without one the CLI uninstalls the user scope's, which may not be this chat's.
+  // Not told, nothing runs. A managed install is the administrator's (the CLI does not uninstall it), and a project
+  // scope's is in the project's shared settings, so both are left to a terminal.
+  const found = await within($, READ_WAIT_MS, chatEntry($)).catch(() => undefined)
+  const own = found?.got
+  const refusal = !found
+    ? ENTRY_UNREAD
+    : !own
       ? noOwnEntry($, 'uninstall')
       : own.scope === 'managed'
         ? '管理者が入れた物（managed）のため、ここでは外せません。'
         : own.scope === 'project'
           ? `このプロジェクトの共有の設定に入っており、ほかの人も使っている可能性があります。外すときは、ターミナルの ${String(own.projectPath)} で claude plugin uninstall ${pluginId($)} --scope project を実行してください。`
           : undefined
-    if (refusal) {
-      uninstalling = false
-      $.ui.toast(`effortless: アンインストールしていません: ${refusal}`)
-      $.ui.invalidate('ui.render')
-      return
-    }
-    const scope = scopeArgs(own)
-    const r = await runClaude($, ['plugin', 'uninstall', pluginId($), ...scope.args], { timeoutMs: 120_000, ...(scope.cwd ? { cwd: scope.cwd } : {}) }).catch(error => ({ exitCode: 1, stdout: '', stderr: String(error) }))
-    uninstalling = false
-    if (r.exitCode !== 0) {
-      const why = (r.stderr || r.stdout).trim().split('\n').pop() ?? ''
-      $.ui.toast(`effortless: アンインストールに失敗しました: ${noClaudeHint(why, await homeDir($)) ?? why}`)
-      $.ui.invalidate('ui.render')
-      return
-    }
-    $.ui.toast('effortless をアンインストールしました。')
-    const reloaded = await $.command.run({ command: 'reload-plugins', args: RELOAD_ARGS } as never).then(() => true, () => false)
-    // A reload that ran takes this code away and its timers with it (seen on 2.1.354). Still here some seconds later, it
-    // did not run (the app has none in this session, another mod's hook answered it), or another install is loaded.
-    if (reloaded || !(await typeCommand($, `/reload-plugins ${RELOAD_ARGS}`))) uninstalledTicks = UNINSTALL_GONE_TICKS
+  if (refusal) {
+    $.ui.toast(`effortless: アンインストールしていません: ${refusal}`)
+    return
   }
-  const label = uninstalling ? 'アンインストール中…' : armed ? 'もう一度押すとアンインストール' : 'アンインストール'
-  if (!Svg) return <Button key="settings-uninstall" plain dimColor={!armed} label={label} onPress={press} />
-  // A bin and the word, grey; red under the pointer, and red while armed (the red bin is laid over the grey one, since
-  // a hover can only reveal). A blank button over both takes the press.
-  const red = armed || uninstalling
-  return (
-    <Box key="settings-uninstall-box" position="relative" flexDirection="row" alignItems="center" flexShrink={0}>
-      <Box position="relative" width={2} height={1} alignItems="center">
-        <Box position="absolute" top={0} left={0}>
-          <Svg source={binSvg(DASH_DIM)} alt="ごみ箱" width={14} height={14} />
-        </Box>
-        <Box position="absolute" top={0} left={0} display={red ? 'flex' : 'none'} hover={red ? undefined : { scope: 'uninstall', display: 'flex' }}>
-          <Svg source={binSvg(UNINSTALL_RED)} alt="ごみ箱" width={14} height={14} />
-        </Box>
-      </Box>
-      <Text color={red ? UNINSTALL_RED : DASH_DIM} hover={{ scope: 'uninstall', color: UNINSTALL_RED }}>{label}</Text>
-      <Box position="absolute" top={0} bottom={0} left={0} right={0} alignItems="center" justifyContent="center">
-        <Button key="settings-uninstall" plain hover={{ scope: 'uninstall', backgroundColor: '#00000000' }} label={' '.repeat(label.length * 4 + 3)} onPress={press} />
-      </Box>
-    </Box>
-  )
+  const scope = scopeArgs(own)
+  const r = await runClaude($, ['plugin', 'uninstall', pluginId($), ...scope.args], { timeoutMs: 120_000, ...(scope.cwd ? { cwd: scope.cwd } : {}) }).catch(error => ({ exitCode: 1, stdout: '', stderr: String(error) }))
+  if (r.exitCode !== 0) {
+    const why = (r.stderr || r.stdout).trim().split('\n').pop() ?? ''
+    $.ui.toast(`effortless: アンインストールに失敗しました: ${noClaudeHint(why, await homeDir($)) ?? why}`)
+    return
+  }
+  // Done, whatever becomes of the reload below.
+  uninstalling = false
+  $.ui.toast('effortless をアンインストールしました。')
+  const reloaded = await $.command.run({ command: 'reload-plugins', args: RELOAD_ARGS } as never).then(() => true, () => false)
+  // A reload that ran takes this code away and its timers with it (seen on 2.1.354). Still here some seconds later, it
+  // did not run (the app has none in this session, another mod's hook answered it), or another install is loaded.
+  if (reloaded || !(await typeCommand($, `/reload-plugins ${RELOAD_ARGS}`))) uninstalledTicks = UNINSTALL_GONE_TICKS
 }
 
-/** The handoff or compact card: words, the moving art while it runs, green with a check once it has landed. `above` is
- * what sits over it (the reply it hangs under), or nothing for the band above the prompt. */
-function handoffCardTree($: EngineInterface, e: RenderInput<'AbovePrompt'>, fresh: HandoffCard, above: unknown, onDismiss?: () => unknown) {
-  const { Box, Text, Svg, Button } = themedEls($.ui.resolve(e))
+/** Calls off the handoff that waits or is being written, or says why it is too late for that. An auto handoff is held off
+ * as Not now would: the chat is as full as before, and another would begin at once. */
+async function stopHandoff($: EngineInterface) {
+  if (handoffAuto !== undefined && handoffPhase !== 'clearing') await callOffAutoHandoff($)
+  else if (!(await callOffHandoff($)) && handoffPhase === 'clearing') $.ui.toast(`effortless: ${offSaid()}`)
+}
+
+/** The handoff or compact card above the prompt: at work, then done. The terminal has it while a handoff is written. */
+async function handoffCardBand($: EngineInterface, e: Band, fresh: HandoffCard, onDismiss?: () => unknown) {
   const by = fresh.full ? '詳細な' : '簡易な'
-  const words = {
-    writing: ['✦ 引き継ぎ中…', `${by}引き継ぎを作成しています。${fresh.full ? '少し時間がかかります。' : '数秒で終わります。'}`],
-    done: ['✦ 引き継ぎ完了', '前の会話の続きです。前の会話は消去しました。'],
-    copied: ['✦ 引き継ぎをコピーしました', '新しい会話に貼り付けてください。この会話は残ります。'],
-    compacting: ['✦ 圧縮中…', '会話を要約しています。1 分ほどかかります。'],
-    compacted: ['✦ 圧縮完了', '会話を要約しました。次のメッセージから読む量が減ります。'],
-  }[fresh.kind]
-  // Compacting is a wait in the background, not a result: one quiet line over the band's calm art, not the loud glow.
-  const quiet = fresh.kind === 'compacting'
-  const card = (
-    <Box key="reply-handoff" position="relative" flexDirection="row" alignItems="center" paddingX={1} overflow="hidden"
-      backgroundColor={cardLanded(fresh.kind) ? DONE_BG : BRAND_BG} borderStyle="round" borderColor={cardLanded(fresh.kind) ? DONE_EDGE : BRAND_EDGE}>
-      <Box key="reply-handoff-art" position="absolute" top={-1} right={0} bottom={-1}>
-        {quiet ? (
-          <Svg source={DASH_SVG} alt="圧縮中" width={FROST_WIDTH * 2} height={FROST_HEIGHT * 2} />
-        ) : cardRunning(fresh.kind) ? (
-          <Svg source={HANDOFF_SVG} alt="引き継ぎ中" width={FROST_WIDTH * 2} height={FROST_HEIGHT * 2} />
-        ) : (
-          <Svg source={cardLanded(fresh.kind) ? DONE_SVG : BRAND_SVG} alt="effortless" width={FROST_WIDTH * 2} height={FROST_HEIGHT * 2} />
-        )}
-      </Box>
-      <Box key="reply-handoff-words" position="relative" flexDirection={quiet ? 'row' : 'column'} gap={quiet ? 1 : 0} flexShrink={1} minWidth={0}>
-        {markTitle({ Box, Text, Svg }, 'reply-handoff-title', cardLanded(fresh.kind) ? DONE_ACCENT : ACCENT, words[0], cardLanded(fresh.kind) ? DONE_MARK_SVG : MARK_SVG)}
-        <Text wrap="truncate">{words[1]}</Text>
-      </Box>
-      {onDismiss ? (
-        <Box key="reply-handoff-close" position="relative" flexGrow={1} flexDirection="row" justifyContent="flex-end">
-          <Box position="absolute" top={0} left={0} />
-          {/* A box just the ✕'s size: in the wide one its hover lit up anywhere on the card's right half. */}
-          <Box key="card-close-box" position="relative" flexShrink={0}>
-            <Box position="absolute" top={0} left={0} />
-            <Button key="card-close" plain role="dismiss" label="✕" hover={{ backgroundColor: CARD_CLOSE_HOVER }} onPress={onDismiss} />
-          </Box>
-        </Box>
-      ) : null}
-    </Box>
-  )
-  if (above === undefined) return card
-  return (
-    <Box key="reply" flexDirection="column" gap={1}>
-      {above as never}
-      {card}
-    </Box>
-  )
+  const waitsFor = fresh.kind === 'writing' ? await handoffWaitsFor($) : ''
+  const [title, body] = {
+    writing: waitsFor ? ['引き継ぎ待ち', `${WRITTEN_AFTER[waitsFor]}、${by}引き継ぎを作成します。`]
+      : ['引き継ぎ中…', `${by}引き継ぎを作成しています。${fresh.full ? '少し時間がかかります。' : '数秒で終わります。'}`],
+    done: ['引き継ぎ完了', '前の会話の続きです。前の会話は /resume で開けます。'],
+    copied: ['引き継ぎをコピーしました', '新しい会話に貼り付けてください。この会話は残ります。'],
+    compacting: ['圧縮中…', '会話を要約しています。1 分ほどかかります。'],
+    compacted: ['圧縮完了', '会話を要約しました。次のメッセージから読む量が減ります。'],
+  }[fresh.kind] as [string, string]
+  const isDone = !cardRunning(fresh.kind)
+  // This card is over the button that would call it off.
+  const isStoppable = fresh.kind === 'writing'
+  if (e.surface === 'terminal') {
+    const { Button } = $.ui.resolve(e)
+    return terminalBand($, e, { key: 'reply-handoff', title, detail: body, buttons: [<Button key="card-stop" plain label="やめる" onPress={() => stopHandoff($)} />] })
+  }
+  const els = elsOf($, e)
+  return toldBand($, e, 'reply-handoff', {
+    ...(isDone ? { icon: 'check' } : { icon: 'handoff', ...(waitsFor ? {} : { since: ((await $.clock.now()) - fresh.at) / 1000 }) }),
+    title, body,
+    actions: [isStoppable ? ui.button(els, { key: 'card-stop', label: 'やめる', onPress: () => stopHandoff($) }) : onDismiss ? ui.closeButton(els, 'card-close', onDismiss) : null],
+  })
 }
 
 /** Where the mod learns of a new version: the newest entry of public.json on main.
@@ -5810,8 +5705,7 @@ function startTimers($: EngineInterface, from: 'start' | 'draw') {
     void writeTimingLog($).catch(() => undefined)
     // A submission's wait for its turn (see sentAt) ends: the bands it held are drawn again.
     if (sentClockAt !== undefined && sentTicksLeft > 0 && --sentTicksLeft === 0) $.ui.invalidate('ui.render')
-    if (updateLoadTicks > 0 && --updateLoadTicks === 0)
-      void update($, updateCard, notLoaded).catch(() => undefined)
+    if (updateLoadTicks > 0 && --updateLoadTicks === 0) void showUpdated($, notLoaded).catch(() => undefined)
     if (uninstalledTicks > 0 && --uninstalledTicks === 0) $.ui.toast('effortless をアンインストールしましたが、この会話ではまだ動いています。新しい会話を開いてください。そこでも動くときは、別の場所にも入っています（/plugin で確認できます）。')
     void finishHandoff($).catch(() => undefined)
     void checkAutoHandoff($).catch(() => undefined)
@@ -5850,7 +5744,7 @@ async function afterLoad($: EngineInterface) {
     // The reload brought back older code (the chat's folder was not refreshed): the old code's timer died with the
     // reload, so the card would say "Loading it…" for good. Say what to do instead.
     const loaded = (await installedVersion($)) === updatedTo.version
-    await update($, updateCard, () => ({ stage: 'done', version: updatedTo.version, note: updatedTo.note, at: Date.now(), ...(loaded ? {} : { detail: NEW_CHAT }) }))
+    await showUpdated($, () => ({ stage: 'done', version: updatedTo.version, note: updatedTo.note, at: Date.now(), ...(loaded ? {} : { detail: NEW_CHAT }) }))
   }
   await checkUpdate($)
 }
@@ -5876,8 +5770,9 @@ async function checkUpdate($: EngineInterface): Promise<UpdateFound> {
 /** Looks for a newer version and offers it, unless ✕ put that version away less than UPDATE_SNOOZE_MS ago. */
 async function checkUpdateLook($: EngineInterface, outcome: UpdateOutcome) {
   const shown = await read($, updateCard)
-  if (shown && shown.stage !== 'offer') {
-    lastUpdateCheck = `更新のカード（${shown.stage}）を表示中のため省略`
+  // An update at work may be putting in what this would offer, its card closed or not.
+  if (updateRunning || (shown && shown.stage !== 'offer')) {
+    lastUpdateCheck = updateRunning ? '更新中のため省略' : `更新のカード（${shown?.stage}）を表示中のため省略`
     outcome.via = 'skipped'
     outcome.ok = true
     return
@@ -5889,8 +5784,8 @@ async function checkUpdateLook($: EngineInterface, outcome: UpdateOutcome) {
   outcome.ok = latest !== undefined
   // A chat whose new version was installed but not copied into its folder still runs the old one: the version installed
   // for it is the one that counts, so it is not offered again.
-  const running = await installedVersion($)
-  const kept = updatedFor(await keptUpdated($), $.plugin.root, await chatRoot($))
+  const [running, updated, root] = (await within($, READ_WAIT_MS, Promise.all([installedVersion($), keptUpdated($), chatRoot($)])))?.got ?? [undefined, [], undefined]
+  const kept = updatedFor(updated, $.plugin.root, root)
   const mine = kept && (!running || isNewer(kept.version, running)) ? kept.version : running
   lastLook = { installed: mine, running }
   lastUpdateCheck = `導入済み ${mine ?? '読み取り不可'}${mine !== running ? `; この会話で動いている版は ${running ?? '読み取り不可'}。新しい会話を開くと切り替わります` : ''}; ${how}`
@@ -5910,9 +5805,10 @@ async function checkUpdateLook($: EngineInterface, outcome: UpdateOutcome) {
   }
   outcome.found = 'found'
   const now = await $.clock.now()
-  const hidden = (await $.store.get('updateHidden').catch(() => null)) as { version: string; at: number } | null
+  const hidden = (await keptValue($, 'updateHidden').catch(() => null)) as { version: string; at: number } | null
   if (updateSnoozed(hidden, latest.version, now)) return
-  if (shown?.version !== latest.version) await update($, updateCard, c => (c && c.stage !== 'offer' ? c : { stage: 'offer', version: latest.version, note: latest.note, at: now }))
+  // Nor over an update begun while this looked.
+  if (shown?.version !== latest.version) await update($, updateCard, c => (updateRunning || (c && c.stage !== 'offer') ? c : { stage: 'offer', version: latest.version, note: latest.note, at: now }))
 }
 // The Settings header's "Check for updates": idle, checking, up to date, or the version found (then the button installs it).
 const updateCheck = atom({ plugin: 'effortless', key: 'updateCheck' } as const, 'idle')
@@ -5924,10 +5820,19 @@ async function showHeldBack($: EngineInterface, found: UpdateFound) {
   const now = await $.clock.now()
   await update($, updateCard, c => c ?? { stage: 'done', version: installed, note: '', at: now, detail: NEW_CHAT })
 }
-/** Looks now, ignoring a Later pressed earlier (asking is a decision to look), and says what it found in the button. */
+/** Takes back a Later pressed earlier: asking is a decision to look. Waited for, as the look reads it again. */
+const forgetLater = ($: EngineInterface) => within($, READ_WAIT_MS, keep($, 'updateHidden', null))
+// Counts the looks asked for: what an earlier one said does not take the next one's words away.
+let updateLooks = 0
+/** Looks now, and says what it found in the button. */
 async function checkUpdateNow($: EngineInterface) {
+  if (updateRunning) {
+    $.ui.toast('effortless: 更新中です。')
+    return
+  }
+  const look = ++updateLooks
   await update($, updateCheck, () => 'checking')
-  await $.store.set('updateHidden', null).catch(() => undefined)
+  await forgetLater($)
   // An Updated or failed card left from earlier made checkUpdate skip the look and the button said Up to date; so does
   // an updating card no update runs behind (left by a reload mid-update).
   await update($, updateCard, c => (c && (c.stage === 'done' || c.stage === 'failed' || (c.stage === 'updating' && !updateRunning)) ? null : c))
@@ -5943,7 +5848,7 @@ async function checkUpdateNow($: EngineInterface) {
   await update($, updateCheck, () => said)
   // "Up to date" or the failure goes back to the button after a few seconds; a found version stays until it is
   // installed or put away.
-  if (said === 'newest' || said === 'failed') $.clock.after(said === 'failed' ? 8000 : 5000, () => void update($, updateCheck, cur => (cur === said ? 'idle' : cur)))
+  if (said === 'newest' || said === 'failed') $.clock.after(said === 'failed' ? 8000 : 5000, () => { if (look === updateLooks) void update($, updateCheck, cur => (cur === said ? 'idle' : cur)) })
 }
 // The repo is public, so HTTPS needs no key (only this repo's address is rewritten). Without it, git reaches GitHub
 // over SSH and fails for anyone with no SSH key there ("make sure you have the correct access rights").
@@ -5974,7 +5879,9 @@ export function noClaudeHint(error: string, home: string | undefined): string | 
   const install = home && /^[A-Za-z]:/.test(home) ? 'irm https://claude.ai/install.ps1 | iex' : 'curl -fsSL https://claude.ai/install.sh | bash'
   return `Claude Code の CLI が必要です。次のコマンドで入れて、アプリを開き直してください: ${install}`
 }
-const homeDir = async ($: EngineInterface) => ((await envUserProfile($)) ?? (await envHome($))) || undefined
+/** The person's home folder, or nothing where it is not told in time. */
+const homeDir = async ($: EngineInterface): Promise<string | undefined> =>
+  (await within($, READ_WAIT_MS, envUserProfile($).then(home => home ?? envHome($))).catch(() => undefined))?.got || undefined
 /** `claude <args>`, from the next place it may be when one will not start. */
 async function runClaude($: EngineInterface, args: string[], opts: Parameters<EngineInterface['process']['run']>[1]) {
   let last: unknown
@@ -5995,7 +5902,10 @@ let updateRunning = false
  * from the folder this chat runs from (another install uses it), nothing is reloaded and the card says to open a new
  * chat. */
 async function runUpdate($: EngineInterface, card: UpdateCard) {
-  if (updateRunning) return
+  if (updateRunning) {
+    $.ui.toast('effortless: 更新中です。')
+    return
+  }
   updateRunning = true
   try {
     await runUpdateOnce($, card)
@@ -6005,6 +5915,8 @@ async function runUpdate($: EngineInterface, card: UpdateCard) {
 }
 async function runUpdateOnce($: EngineInterface, card: UpdateCard) {
   await update($, updateCard, () => ({ ...card, stage: 'updating' }))
+  // The settings' button that offers it looks for updates again: pressed with this card closed, it had nothing to install.
+  await update($, updateCheck, cur => (cur.startsWith('found ') ? 'idle' : cur))
   const step = async (args: string[], cwd?: string) => {
     const r = await runClaude($, args, { timeoutMs: 180_000, env: GITHUB_OVER_HTTPS, ...(cwd ? { cwd } : {}) })
     if (r.exitCode !== 0) throw new Error(updateFailure(r.stderr || r.stdout) || `claude ${args.join(' ')} に失敗しました`)
@@ -6019,7 +5931,9 @@ async function runUpdateOnce($: EngineInterface, card: UpdateCard) {
     // This chat's install, before the update moves it: the CLI updates one scope (and project), and other scopes keep
     // their own folders and versions. Its scope is named, and a project's own scope updated from that project, so the
     // CLI does not pick one by the folder it happens to run in.
-    const own = await chatEntry($)
+    const found = await within($, READ_WAIT_MS, chatEntry($))
+    if (!found) throw new Error(ENTRY_UNREAD)
+    const own = found.got
     // Not told: the CLI would pick a scope by itself, maybe another project's, so nothing runs.
     if (!own) throw new Error(noOwnEntry($, 'update'))
     const scope = scopeArgs(own)
@@ -6054,7 +5968,7 @@ async function runUpdateOnce($: EngineInterface, card: UpdateCard) {
     const message = String(error instanceof Error ? error.message : error)
     // No CLI anywhere (a desktop-only install): say what to install, not the engine's ENOENT.
     const home = await homeDir($)
-    await update($, updateCard, () => ({ ...card, stage: 'failed', detail: noClaudeHint(message, home) ?? message }))
+    await showUpdated($, () => ({ ...card, stage: 'failed', detail: noClaudeHint(message, home) ?? message }))
     return
   }
   // The desktop app keeps this chat on the folder it started with, and a reload reads that folder again: so the new
@@ -6071,23 +5985,23 @@ async function runUpdateOnce($: EngineInterface, card: UpdateCard) {
     )
     copyLine = `${new Date().toISOString()} ${loadedSession} update copy ${Math.round(performance.now() - copyStarted)} ms ${copied}`
   }
-  await kept
+  await within($, READ_WAIT_MS, kept)
   const now = await $.clock.now()
   // The version that went in, which may be newer than the one offered.
   const done = { ...card, version: got ?? card.version }
   // Not copied into the running folder of a cache install: a reload would only load the old code again. Nor is the
   // version left for the next load to call Updated: that load may be a chat of the other install, which did not change.
   if (skipsReload(mayCopy, $.plugin.root, installed)) {
-    await update($, updateCard, () => ({ ...done, stage: 'done', at: now, detail: NEW_CHAT }))
+    await showUpdated($, () => ({ ...done, stage: 'done', at: now, detail: NEW_CHAT }))
     return
   }
-  await keep($, 'updatedTo', { version: done.version, note: done.note, at: now, session: await $.session.id().catch(() => undefined), ...(copyLine ? { copy: copyLine } : {}) })
+  await within($, READ_WAIT_MS, keep($, 'updatedTo', { version: done.version, note: done.note, at: now, session: await $.session.id().catch(() => undefined), ...(copyLine ? { copy: copyLine } : {}) }))
   // Installed, not yet running: only the new code, once loaded, says "Loaded in this chat" (afterLoad).
-  await update($, updateCard, () => ({ ...done, stage: 'done', at: now, detail: UPDATE_LOADING }))
+  await showUpdated($, () => ({ ...done, stage: 'done', at: now, detail: UPDATE_LOADING }))
   // The reload loads the new version here; where the app takes no command from a plugin, it is typed for Enter.
   const reloaded = await $.command.run({ command: 'reload-plugins', args: RELOAD_ARGS } as never).then(() => true, () => false)
   if (!reloaded && (await typeCommand($, `/reload-plugins ${RELOAD_ARGS}`)))
-    await update($, updateCard, c => (c ? { ...c, detail: 'Enter で読み込みます' } : c))
+    await showUpdated($, c => (c ? { ...c, detail: 'Enter で読み込みます。' } : c))
   // Still this code's words after a while: the reload did not load the new version, so a new chat has to.
   // Counted by the session's timer: one started in the press may end with it.
   updateLoadTicks = UPDATE_LOAD_TICKS
@@ -6212,6 +6126,8 @@ export function asUpdatedEntries(x: unknown): UpdatedEntry[] {
 export function mayCopyIntoRunning(after: readonly InstallEntry[], key: string, running: string): boolean {
   return !after.some(e => entryKey(e) !== key && typeof e.installPath === 'string' && sameFolder(e.installPath, running))
 }
+/** Said when it is not told in time where this chat's effortless is installed. */
+const ENTRY_UNREAD = '導入先を確認できませんでした。もう一度押してください。'
 /** Said when this chat's entry cannot be told, and so nothing is run. */
 const noOwnEntry = ($: EngineInterface, what: 'update' | 'uninstall') => {
   const done = what === 'update' ? '更新' : 'アンインストール'
@@ -6257,115 +6173,67 @@ let updateLoadTicks = 0
  * a timer started in the button's press may end with it. */
 const UNINSTALL_GONE_TICKS = 5
 let uninstalledTicks = 0
-/** The update card above the prompt: the offer, the moving art while it updates, green once done. */
-function updateCardTree($: EngineInterface, e: RenderInput<'AbovePrompt'>, card: UpdateCard) {
-  const { Box, Text, Svg, Button, Link } = themedEls($.ui.resolve(e))
-  const landed = card.stage === 'done'
-  const words = {
-    offer: [`✦ effortless ${card.version} に更新できます`, card.note || '新しい版があります。'],
-    updating: ['✦ 更新中…', `${card.version} を取得しています。数秒で終わります。`],
-    done: [`✦ ${card.version} に更新しました`, card.detail ?? 'この会話に読み込みました。'],
-    failed: ['✦ 更新に失敗しました', card.detail ?? `もう一度試すか、claude plugin update ${pluginId($)} を実行してください。`],
-  }[card.stage]
+/** What the update's card says: its title, and the line under it. */
+const updateWords = ($: EngineInterface, card: UpdateCard) => ({
+  offer: [`effortless ${card.version} に更新できます`, card.note || '新しい版があります。'],
+  updating: ['更新中…', `${card.version} を取得しています。1 分ほどかかることがあります。`],
+  done: [`${card.version} に更新しました`, card.detail ?? 'この会話に読み込みました。'],
+  failed: ['更新に失敗しました', card.detail ?? `もう一度試すか、claude plugin update ${pluginId($)} を実行してください。`],
+}[card.stage] as [string, string])
+/** Puts what came of an update on its card. The terminal draws none: there a toast says it. */
+async function showUpdated($: EngineInterface, change: (card: UpdateCard | null) => UpdateCard | null) {
+  const card = await update($, updateCard, change)
+  if (chatSurface === 'terminal' && (card?.stage === 'done' || card?.stage === 'failed')) $.ui.toast(`effortless: ${updateWords($, card).join('。')}`)
+}
+/** The update card above the prompt: the offer, at work, then done or failed. Not on the terminal, which has /effortless
+ * update. */
+async function updateBand($: EngineInterface, e: Band, card: UpdateCard) {
+  const [title, body] = updateWords($, card)
+  const go = () => runUpdate($, card)
   const share = async () => {
     const r = await $.ui.copy({ text: REPO_URL, surface: e.surface }).catch(() => ({ isCopied: false as const }))
     $.ui.toast(r.isCopied ? 'リンクをコピーしました。' : 'effortless: リンクをコピーできませんでした')
   }
   const hide = async () => {
-    if (card.stage === 'offer') await keep($, 'updateHidden', { version: card.version, at: await $.clock.now() })
-    await update($, updateCard, () => null)
+    // First, as the store may be slow; and only the card pressed on: Update may have been pressed since.
+    await update($, updateCard, now => (now?.stage === card.stage && now.version === card.version ? null : now))
+    if (card.stage !== 'offer') return
+    // Put away here, it is no longer on the settings' button either.
+    await update($, updateCheck, cur => (cur.startsWith('found ') ? 'idle' : cur))
+    await keep($, 'updateHidden', { version: card.version, at: await $.clock.now() })
   }
-  const divider = (key: string) => (
-    <Box key={key} flexShrink={0} marginX={1}>
-      <Svg source={DIVIDER_SVG} alt="区切り" width={1} height={18} />
-    </Box>
-  )
-  // Each control in a box of its own: under one shared box, hovering one lit the other too.
-  const own = (key: string, el: unknown) => (
-    <Box key={key} position="relative" flexShrink={0}>
-      <Box position="absolute" top={0} left={0} />
-      {el as never}
-    </Box>
-  )
-  const installLine = card.stage === 'failed' ? card.detail?.match(/(irm \S+ \| iex|curl -fsSL \S+ \| bash)/)?.[1] : undefined
-  // The offer is Update or Later (Later puts this version away for a day); "Updated" has the link and a ✕; a failed
-  // update has Try again and ✕. Nothing while it runs.
-  const controls =
-    card.stage === 'offer'
-      ? [
-          own('update-go-box', <Button key="update-go" variant="primary" label="更新" onPress={() => runUpdate($, card)} />),
-          own('update-later-box', <Button key="update-later" variant="secondary" label="後で" onPress={hide} />),
-        ]
-      : card.stage === 'failed'
-        ? [
-            // No CLI: the install line can be cut off on a narrow card, so it is a press away whole.
-            ...(installLine
-              ? [own('update-copy-box', <Button key="update-copy" variant="secondary" label="コマンドをコピー" onPress={async () => {
-                  const r = await $.ui.copy({ text: installLine, surface: e.surface }).catch(() => ({ isCopied: false as const }))
-                  $.ui.toast(r.isCopied ? 'コマンドをコピーしました。PowerShell かターミナルに貼り付けて実行し、アプリを開き直してください。' : `effortless: 次を実行してください: ${installLine}`)
-                }} />)]
-              : []),
-            own('update-go-box', <Button key="update-go" variant="primary" label="再試行" onPress={() => runUpdate($, card)} />),
-            own('update-close-box', <Button key="update-close" plain label="✕" hover={{ backgroundColor: CARD_CLOSE_HOVER }} onPress={hide} />),
-          ]
-        : landed
-          ? [
-              // White and bold: the app's blue link was hard to see on the green and the check.
-              own('update-link-box', <Text color="#ffffff" bold><Link href={WHATS_NEW_URL} label="変更点 →" /></Text>),
-              divider('update-div-1'),
-              own('update-share-box', (
-                // The icon and the word, with a blank button laid over both: its hover veil covers the icon too.
-                <Box key="update-share" position="relative" flexDirection="row" alignItems="center" gap={1} paddingX={1} flexShrink={0}>
-                  <Svg source={SHARE_MARK_SVG} alt="共有" width={14} height={14} />
-                  <Text>共有</Text>
-                  <Box position="absolute" top={0} bottom={0} left={0} right={0} alignItems="center" justifyContent="center">
-                    <Button key="update-share-go" plain hover={{ backgroundColor: UPDATED_HOVER }} label={' '.repeat(23)} onPress={share} />
-                  </Box>
-                </Box>
-              )),
-              divider('update-div-2'),
-              own('update-star-box', (
-                <Box key="update-star" flexDirection="row" alignItems="center" gap={1}>
-                  <Svg source={GITHUB_MARK_SVG} alt="GitHub" width={14} height={14} />
-                  <Link href={REPO_URL} label="GitHub で開く" />
-                </Box>
-              )),
-              own('update-close-box', <Button key="update-close" plain label="✕" hover={{ backgroundColor: UPDATED_HOVER }} onPress={hide} />),
-            ]
-          : []
-  return (
-    <Box key="update-card" position="relative" flexDirection="row" alignItems="center" paddingX={1} overflow="hidden"
-      backgroundColor={landed ? UPDATED_BG : BRAND_BG} borderStyle="round" borderColor={landed ? UPDATED_EDGE : BRAND_EDGE}>
-      {landed ? (
-        <Box key="update-glow" position="absolute" top={-1} left={0} bottom={-1}>
-          <Svg source={UPDATED_GLOW_SVG} alt="effortless" width={FROST_WIDTH * 2} height={FROST_HEIGHT * 2} />
-        </Box>
-      ) : (
-        <Box key="update-art" position="absolute" top={-1} right={0} bottom={-1}>
-          <Svg source={card.stage === 'updating' ? HANDOFF_SVG : BRAND_SVG} alt={card.stage === 'updating' ? '更新中' : 'effortless'} width={FROST_WIDTH * 2} height={FROST_HEIGHT * 2} />
-        </Box>
-      )}
-      <Box key="update-words" position="relative" flexDirection="column" flexShrink={1} minWidth={0}>
-        {markTitle({ Box, Text, Svg }, 'update-title', landed ? DONE_ACCENT : ACCENT, words[0], landed ? DONE_MARK_SVG : MARK_SVG)}
-        <Text wrap="truncate">{words[1]}</Text>
-      </Box>
-      <Box key="update-controls" position="relative" flexGrow={1} flexDirection="row" justifyContent="flex-end" alignItems="center" gap={1}>
-        {/* Positioned by an empty absolute child, so it paints over the art and takes the clicks. */}
-        <Box position="absolute" top={0} left={0} />
-        {controls}
-      </Box>
-    </Box>
-  )
+  // A command to run by hand (the CLI's own install, or the update where this chat's install cannot be told) can be cut off
+  // where the card is one row, so it is a press away whole.
+  const command = card.stage === 'failed' ? card.detail?.match(/irm \S+ \| iex|curl -fsSL \S+ \| bash|claude plugin update \S+ --scope <scope>/)?.[0] : undefined
+  const copyCommand = async () => {
+    const r = await $.ui.copy({ text: command!, surface: e.surface }).catch(() => ({ isCopied: false as const }))
+    const then = command!.endsWith('<scope>') ? '<scope> を user・project・local のどれかに替えて、ターミナルで実行してください。' : 'PowerShell かターミナルに貼り付けて実行し、アプリを開き直してください。'
+    $.ui.toast(r.isCopied ? `コマンドをコピーしました。${then}` : `effortless: 次を実行してください: ${command}`)
+  }
+  const t = ink()
+  const els = elsOf($, e)
+  const { Link, Text } = els
+  // The colour goes on words of its own inside the Link: around it, the Link keeps the app's blue.
+  const link = (key: string, href: string, label: string) => ui.row(els, { key, px: 8 }, <Link href={href}><Text size="footnote" color={t.mid} hover={{ color: t.hi }}>{label}</Text></Link>)
+  const close = ui.closeButton(els, 'update-close', hide)
+  const tone = card.stage === 'failed' ? 'coral' : undefined
+  return toldBand($, e, 'update', {
+    icon: card.stage === 'done' ? 'check' : card.stage === 'failed' ? 'alert' : 'update',
+    tone,
+    since: card.stage === 'updating' ? ((await $.clock.now()) - card.at) / 1000 : undefined,
+    title,
+    body,
+    actions: {
+      offer: [ui.button(els, { key: 'update-later', label: '後で', onPress: hide }, { kind: 'quiet' }), ui.button(els, { key: 'update-go', label: '更新', onPress: go }, { kind: 'main' })],
+      updating: [close],
+      done: [link('update-link-box', WHATS_NEW_URL, '変更点'), ...(columnsOf(e) < 60 ? [] : [ui.button(els, { key: 'update-share-go', label: 'リンクをコピー', onPress: share }, { kind: 'quiet', px: 8 }), link('update-star', REPO_URL, 'GitHub で開く')]), close],
+      failed: [command ? ui.button(els, { key: 'update-copy', label: 'コマンドをコピー', onPress: copyCommand }) : null, ui.button(els, { key: 'update-go', label: '再試行', onPress: go }, { kind: 'main', tone: toneOf(tone) }), close],
+    }[card.stage],
+  })
 }
 
 /** How long "Compact complete" stays above the prompt when nothing else clears it. */
 const COMPACT_CARD_MS = 20_000
-/** A settings part's body on desktop is as tall as the overview's row of cards, so the panel keeps its height going in
- * and out of a part. In lines (a Box height is a number of lines or a percentage) at the app's 19 px line: 56 px makes
- * the band 121.5 px tall in every part, as with the cards, measured on tools/render-band. */
-const SETTINGS_BODY_H = 56 / 19
-/** The card ✕'s hover: the app's ghost fill is lost on the green and violet cards, so a darker wash of the card itself. */
-const CARD_CLOSE_HOVER = '#00000040'
 /** A handoff's or compact's card for the band above the prompt: while it runs, and once landed until the next message
  * is sent, the ✕ is pressed or its time has passed (COMPACT_CARD_MS, HANDOFF_CARD_MS). */
 async function compactCard($: EngineInterface, working = false, held = read($, handoffCard)) {
@@ -6376,132 +6244,14 @@ async function compactCard($: EngineInterface, working = false, held = read($, h
   return card
 }
 
-/** The glow behind the white Handoff button. Check a change on tools/render-band before shipping: an earlier glow looked
- * tight in a preview but far bigger and blurrier in the app. */
-const HANDOFF_GLOW = true
-/** Context share from which the dashboard's Handoff button turns white: below it a handoff saves little. */
-const HANDOFF_LOUD_AT = 30
-// Handoff is calm until Haiku says a fresh chat would suit now (handoffAdvice); then it is the white box with a glow.
-// What the band last read from handoffAdvice, so the drawing helpers need no await.
+// Handoff is calm until Haiku says a fresh chat would suit now (handoffAdvice); then it is the band's main button. What
+// the band last read from handoffAdvice, so the drawing helpers need no await.
 let adviceNow: string | null = null
-const HANDOFF_ADVICE_LEVEL = 50
-// "Always" (the Handoff button setting) keeps the slot as Handoff, calm in a grey box, and loud only once advised.
-const handoffLevel = () => (adviceNow ? HANDOFF_ADVICE_LEVEL : config.handoffButton === 'always' ? HANDOFF_BOX_AT : 0)
 const handoffLoud = () => adviceNow !== null
+// "Always" (the Handoff button setting) keeps the button there, calm until it is advised.
 const handoffSlot = () => handoffLoud() || config.handoffButton === 'always'
-/** Handoff's box: it fades in, grey, up to HANDOFF_BOX_AT, then lightens to white by HANDOFF_LOUD_AT, where the glow
- * takes over (it grows to 80%). A glow only ever sits around the white box. */
-const HANDOFF_BOX_AT = 15
-const HANDOFF_PILL_W = 66
-const HANDOFF_PILL_H = 19
-/** Handoff's look at `percent` of context, a step each percent: no box at 0, the grey box by HANDOFF_BOX_AT, white by
- * HANDOFF_LOUD_AT. The label goes from dim to white, and dark once the box is light enough to need it. */
-export function handoffLook(percent: number, hovered = false): { fill: string; opacity: number; edge: string; label: string } {
-  // Hovered, the box is there even on a fresh chat and a few steps lighter.
-  const p = Math.max(hovered ? HANDOFF_BOX_AT : 0, Math.min(HANDOFF_LOUD_AT, Math.round(percent) + (hovered ? 5 : 0)))
-  const mix = (a: string, b: string, k: number) => {
-    const ch = (hex: string, i: number) => parseInt(hex.slice(1 + i * 2, 3 + i * 2), 16)
-    return `#${[0, 1, 2].map(i => Math.round(ch(a, i) + (ch(b, i) - ch(a, i)) * k).toString(16).padStart(2, '0')).join('')}`
-  }
-  if (p <= HANDOFF_BOX_AT) {
-    const k = p / HANDOFF_BOX_AT
-    return { fill: HOVER_BOX, opacity: k, edge: mix(DASH_BG, '#3a3a40', k), label: mix(DASH_DIM, '#ececf0', k) }
-  }
-  const k = (p - HANDOFF_BOX_AT) / (HANDOFF_LOUD_AT - HANDOFF_BOX_AT)
-  return { fill: mix(HOVER_BOX, '#ececf0', k), opacity: 1, edge: mix('#3a3a40', '#ffffff', k), label: k > 0.45 ? '#141416' : '#ececf0' }
-}
-/** Handoff's box as drawn (see handoffLook). */
-export function handoffPillSvg(percent: number, hovered = false): string {
-  const l = handoffLook(percent, hovered)
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${HANDOFF_PILL_W}" height="${HANDOFF_PILL_H}" viewBox="0 0 ${HANDOFF_PILL_W} ${HANDOFF_PILL_H}"><rect x=".5" y=".5" width="${HANDOFF_PILL_W - 1}" height="${HANDOFF_PILL_H - 1}" rx="6" fill="${l.fill}" fill-opacity="${l.opacity.toFixed(3)}" stroke="${l.edge}" stroke-opacity="${l.opacity.toFixed(3)}"/></svg>`
-}
-/** How hard the glow behind Handoff pulls: 0 below HANDOFF_LOUD_AT, then 1 to 5, one step per 10% of context. */
-export function handoffGlowStep(percent: number): number {
-  return percent < HANDOFF_LOUD_AT ? 0 : Math.min(5, 1 + Math.floor((percent - HANDOFF_LOUD_AT) / 10))
-}
-/** The glow behind the Handoff button, one design per step, drawn on a screenshot of the real bar: a tight violet rim
- * just past the button (about 121 by 32 px there), wider, softer and brighter each step, pulsing between a low and a
- * peak. Centred on the button by the layer the dashboard puts it in. */
-const GLOW_LEVELS: ReadonlyArray<{ spread: number; blur: number; peak: number; low: number; period: number }> = [
-  { spread: 0, blur: 0, peak: 0, low: 0, period: 0 },
-  { spread: 1.5, blur: 1.2, peak: 0.55, low: 0.2, period: 3.4 },
-  { spread: 2, blur: 1.5, peak: 0.65, low: 0.25, period: 2.8 },
-  { spread: 2.5, blur: 1.8, peak: 0.75, low: 0.3, period: 2.3 },
-  { spread: 3, blur: 2.1, peak: 0.85, low: 0.35, period: 1.9 },
-  { spread: 3.5, blur: 2.4, peak: 0.95, low: 0.4, period: 1.5 },
-]
-/** The glow's drawing in CSS px, measured on a faithful render of the desktop band (tools/render-band): the primary
- * Handoff button is 77 by 20 with a 6 px radius, and the band leaves 8 px above and below it. The drawing is no wider
- * than the layer it sits in, so the app never scales it (a Svg is at most as wide as its box). */
-const GLOW_W = HANDOFF_PILL_W + 16
-const GLOW_H = HANDOFF_PILL_H + 16
-const GLOW_BUTTON = { w: HANDOFF_PILL_W, h: HANDOFF_PILL_H, r: 6 }
-export function handoffGlowSvg(step: number, nowMs = 0): string {
-  const { spread: e, blur, peak, low, period } = GLOW_LEVELS[step]
-  // The pulse's place from the clock, so a redraw does not restart it from the low point.
-  const lock = (svg: string) => inPhase(svg, nowMs % (period * 1000))
-  const x = (GLOW_W - GLOW_BUTTON.w) / 2 - e
-  const y = (GLOW_H - GLOW_BUTTON.h) / 2 - e
-  return lock(`<svg xmlns="http://www.w3.org/2000/svg" width="${GLOW_W}" height="${GLOW_H}" viewBox="0 0 ${GLOW_W} ${GLOW_H}"><style>.g{animation:p ${period}s ease-in-out infinite}@keyframes p{0%,100%{opacity:${low}}50%{opacity:${peak}}}</style><defs><filter id="b" x="-30%" y="-80%" width="160%" height="260%"><feGaussianBlur stdDeviation="${blur}"/></filter></defs><g class="g" filter="url(#b)"><rect x="${x}" y="${y}" width="${GLOW_BUTTON.w + 2 * e}" height="${GLOW_BUTTON.h + 2 * e}" rx="${GLOW_BUTTON.r + e}" fill="${ACCENT}"/></g></svg>`)
-}
-
-/** How long the switch's knob takes to slide after a click. */
-const AUTO_SLIDE_MS = 260
-/** Auto as a switch: a pill with its knob right and violet when on, left and grey when off. `slide` draws the move from
- * the other side, for the redraw right after a click only (every redraw replays an image's animation). */
-export function autoSwitchSvg(on: boolean, slideMs: number | null = null): string {
-  const slide = slideMs !== null && slideMs < AUTO_SLIDE_MS
-  const t = `${AUTO_SLIDE_MS / 1000}s cubic-bezier(.3,.7,.2,1)`
-  const css = slide
-    ? `<style>.k{animation:k ${t}}.p{animation:p ${t}}@keyframes k{from{transform:translateX(${on ? -11 : 11}px);fill:${on ? '#8b8b93' : '#ffffff'}}}@keyframes p{from{fill:${on ? '#2c2c31' : ACCENT};stroke:${on ? '#4a4a52' : ACCENT}}}</style>`
-    : ''
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="26" height="15" viewBox="0 0 26 15">${css}<rect class="p" x=".5" y=".5" width="25" height="14" rx="7" fill="${on ? ACCENT : '#2c2c31'}" stroke="${on ? ACCENT : '#4a4a52'}"/><circle class="k" data-keep="1" cx="${on ? 18.5 : 7.5}" cy="7.5" r="5" fill="${on ? '#ffffff' : '#8b8b93'}"/></svg>`
-  return slide ? inPhase(svg, slideMs) : svg
-}
-/** The handoff bar's Quick | Full switch: a dark track with both words in it and a light knob under the picked one,
- * as tall as Go (20 px, 5 px radius, measured on tools/render-band) so the row's controls line up,
- * KIND_CELLS wide each half (the words are app Text laid over it; an image would draw them in another font). */
-const KIND_CELLS = 9
-/** One cell of the desktop band in CSS px (`1ch` of its font, measured on tools/render-band). */
-const CELL_PX = 7.9
-const KIND_W = Math.round(KIND_CELLS * 2 * CELL_PX)
-const KIND_H = 20
-/** The track and the knob under `kind`; `slideMs` slides the knob over from the other half, for the redraw right
- * after a click only (every redraw replays an image's animation). */
-export function kindSwitchSvg(kind: 'quick' | 'full', slideMs: number | null = null): string {
-  const half = KIND_W / 2
-  const at = (k: 'quick' | 'full') => (k === 'full' ? half + 0.5 : 2)
-  const slide = slideMs !== null && slideMs < KIND_SLIDE_DELAY_MS + KIND_SLIDE_MS
-  // It starts a beat after the click: the click redraws the whole bar, its large art included, and a slide in those
-  // same frames stuttered. SMIL, not CSS: it moves the knob's own x, held at the old side until it begins.
-  const from = at(kind === 'full' ? 'quick' : 'full')
-  const begin = slideMs === null ? 0 : KIND_SLIDE_DELAY_MS - slideMs
-  const move = slide
-    ? `<animate attributeName="x" from="${from}" to="${at(kind)}" begin="${(begin / 1000).toFixed(3)}s" dur="${KIND_SLIDE_MS / 1000}s" fill="freeze" calcMode="spline" keyTimes="0;1" keySplines=".3 .7 .2 1"/>`
-    : ''
-  // The track is the app's Select (white at 5%, a 1 px inset edge of white at 10%, 6 px corners), so the row reads as
-  // one set; the knob sits 2 px inside it.
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${KIND_W}" height="${KIND_H}" viewBox="0 0 ${KIND_W} ${KIND_H}"><rect x=".5" y=".5" width="${KIND_W - 1}" height="${KIND_H - 1}" rx="5.5" fill="#ffffff" fill-opacity=".05" stroke="#ffffff" stroke-opacity=".1"/><rect x="${slide ? from : at(kind)}" y="2" width="${half - 2.5}" height="${KIND_H - 4}" rx="4" data-keep="1" fill="#ececf0">${move}</rect>${slide ? `<!--${kindFlipAt}-->` : ''}</svg>`
-}
-const KIND_SLIDE_MS = 300
-const KIND_SLIDE_DELAY_MS = 70
-// When the handoff bar's Quick | Full last changed, for the knob's slide. Stamped into the slide's image too: going
-// back and forth drew the same image twice, and the app reused it without playing the slide again.
-let kindFlipAt = 0
-/** How long the bar's edges glow after Auto is switched on. */
-const AUTO_GLOW_MS = 2600
-const AUTO_GLOW_W = 1100
-const AUTO_GLOW_H = 37
-/** The image starts inside the band's side borders but over its top and bottom ones (the layer's top and bottom are the
- * band's outer edge, its sides the inner), so the line is inset 0.75 px at the sides and 1.75 px at top and bottom: 1 px
- * inside the border all round.
- * The glow inside the bar's edges as Auto comes on: a violet light that rises along the rim, holds, and fades once. Drawn
- * for AUTO_GLOW_MS only (every redraw would replay it). Stretched across the band's width (preserveAspectRatio none: the
- * app scales a Svg to its box's width and keeps its height); drawn at about the band's real width so the sides stay
- * as thick as the top and bottom. Clipped to the bar's inside, so the light falls inward. */
-/** The cold band's rim: the Auto glow's light in ice, breathing slowly for as long as the band shows, so a cold chat
- * looks alive rather than parked. Placed by the clock (inPhase), so a redraw picks up where the breath was. */
-const COLD_GLOW_MS = 4200
+// When the judge last started: the chart's dots are drawn that far into their run.
+let judgeStartedAt = 0
 /** This install's id, effortless@effortless-ayumu for this fork. Read off the
  * cache path (…/plugins/cache/<marketplace>/effortless/<version>). */
 const pluginId = ($: EngineInterface) => `effortless@${marketplaceOf($)}`
@@ -6510,378 +6260,153 @@ export const marketplaceFromRoot = (root: string) =>
   root.match(/[\\/]plugins[\\/]cache[\\/]([^\\/]+)[\\/]effortless[\\/][^\\/]+[\\/]?$/)?.[1] ?? MARKETPLACE
 const marketplaceOf = ($: EngineInterface) => marketplaceFromRoot($.plugin.root)
 
-/** The rim in the brand's violet while the judge decides: it lights up and stays at full while it thinks, then fades from
- * full once the verdict is in. Two images, each placed by the clock on every draw (inPhase): the app swaps the whole
- * band on every redraw and a new image starts its animation over, so nothing here may depend on an image surviving.
- * The rise ends at full and holds there (forwards); the fade starts at full. The fade waits for the rise to finish, so
- * a quick verdict never fades from half-way. */
-export const JUDGE_RISE_MS = 500
-export const JUDGE_FADE_MS = 450
-const JUDGE_GLOW_MAX = 0.85
-/** CSS's ease-in-out, cubic-bezier(.42,0,.58,1): the progress at time t (0 to 1), by bisection on the curve's x. */
-export function easeInOut(t: number): number {
-  const at = (a: number, b: number, u: number) => 3 * (1 - u) * (1 - u) * u * a + 3 * (1 - u) * u * u * b + u * u * u
-  let lo = 0, hi = 1
-  for (let i = 0; i < 30; i++) {
-    const mid = (lo + hi) / 2
-    if (at(0.42, 0.58, mid) < t) lo = mid
-    else hi = mid
-  }
-  return at(0, 1, (lo + hi) / 2)
-}
-/** The rim's brightness `elapsedMs` into its rise or fade, read off the same curve the browser draws. */
-export function judgeBrightnessAt(kind: 'rise' | 'fade', elapsedMs: number): number {
-  const p = Math.min(1, Math.max(0, elapsedMs / (kind === 'rise' ? JUDGE_RISE_MS : JUDGE_FADE_MS)))
-  return kind === 'rise' ? JUDGE_GLOW_MAX * easeInOut(p) : JUDGE_GLOW_MAX * (1 - easeInOut(p))
-}
-/** The rim as one short piece: from its brightness now to its brightness JUDGE_STEP_MS later, in a straight line, then held.
- * The app draws old copies of the band again at moments the mod does not see (measured on a screen recording: a copy
- * from 130 ms into a fade came back 570 ms in, and the fade started over from full). A long animation replayed from a
- * stale copy jumps far; a piece this short is wrong for at most one step, and the schedule draws the next one. The rim
- * at full is a still image with no animation, so a replay changes nothing. */
-export const JUDGE_STEP_MS = 50
-/** How far each piece runs: longer than the gap between the app's redraws (measured 100 to 120 ms, however often the mod
- * asks), so a piece never ends and stands still before the next one is drawn. A piece of 50 ms did, in visible steps. */
-export const JUDGE_PIECE_MS = 150
-export function judgeGlowSvg(kind: 'rise' | 'fade', elapsedMs = 0): string {
-  const W = AUTO_GLOW_W, H = AUTO_GLOW_H
-  const dur = kind === 'rise' ? JUDGE_RISE_MS : JUDGE_FADE_MS
-  const from = judgeBrightnessAt(kind, elapsedMs)
-  // Five points along the true curve, so the piece is where the curve is at every moment and the next one starts on it.
-  const span = Math.max(1, Math.min(JUDGE_PIECE_MS, dur - elapsedMs))
-  const points = [0, 0.25, 0.5, 0.75, 1].map(k => `${(k * 100).toFixed(0)}%{opacity:${judgeBrightnessAt(kind, elapsedMs + k * span).toFixed(3)}}`).join('')
-  const still = kind === 'rise' && elapsedMs >= dur
-  const css = still
-    ? `.r{opacity:${JUDGE_GLOW_MAX}}`
-    : `.r{opacity:${from.toFixed(3)};animation:r ${(span / 1000).toFixed(3)}s linear forwards}@keyframes r{${points}}`
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none"><style>${css}</style><defs><filter id="b" x="-10%" y="-60%" width="120%" height="220%"><feGaussianBlur stdDeviation="1.5"/></filter></defs><g class="r"><rect x="0" y="0" width="${W}" height="${H}" rx="8" fill="none" stroke="${ACCENT}" stroke-width="4" opacity=".16" filter="url(#b)"/><rect x=".75" y="1.75" width="${W - 1.5}" height="${H - 3.5}" rx="8.25" fill="none" stroke="#b9a7ff" stroke-width="1.5" vector-effect="non-scaling-stroke"/></g></svg>`
-}
-/** What the glow is at `now`: nothing, rising or holding, or fading. `endedAt` is null while the judge decides. */
-export function judgeGlowAt(startedAt: number, endedAt: number | null, now: number): string | null {
-  if (now < startedAt) return null
-  const fadeFrom = endedAt === null ? Infinity : Math.max(endedAt, startedAt + JUDGE_RISE_MS)
-  if (now < fadeFrom) return judgeGlowSvg('rise', now - startedAt)
-  if (now < fadeFrom + JUDGE_FADE_MS) return judgeGlowSvg('fade', now - fadeFrom)
-  return null
-}
-/** Redraws the band every JUDGE_STEP_MS from `from` ms over `span` ms, so each piece of the rise or fade is drawn in turn. */
-function drawGlowSteps($: EngineInterface, from: number, span: number) {
-  for (let at = Math.max(0, from); at <= from + span + JUDGE_STEP_MS; at += JUDGE_STEP_MS) $.clock.after(at + 5, () => $.ui.invalidate('ui.render'))
-}
-// The glow's clock is read as late as the draw allows, and set ahead by how long the rest of a draw takes (measured,
-// smoothed): a fade placed where it was when the draw began showed up that much behind, a little brighter at every
-// redraw, which read as lag and as a second glow.
-let glowReadAt: number | null = null
-let drawLead = 20
-// When the judge started, and when it gave its verdict (null while it decides).
-let judgeStartedAt = 0
-let judgeEndedAt: number | null = 0
-/** The verdict is in: the rim starts fading now, together with the effort word's flash, not after the effort and model
- * are applied (that came a beat later and read as a second glow). Redraws when the fade swaps in and once it is over. */
-async function endJudgeGlow($: EngineInterface, why: string) {
-  if (judgeEndedAt !== null) return
-  judgeEndedAt = await $.clock.now().catch(() => Date.now())
-  const fadeAt = Math.max(judgeEndedAt, judgeStartedAt + JUDGE_RISE_MS) - judgeEndedAt
-  renderLog.push(`${new Date().toISOString()} ${loadedSession} glow: ${why} ${judgeEndedAt - judgeStartedAt} ms after start, fade in ${fadeAt} ms`)
-  drawGlowSteps($, fadeAt, JUDGE_FADE_MS)
-  $.ui.invalidate('ui.render')
+/** What the two ways out of a long chat do, on their buttons. */
+const COMPACT_SAYS = ['会話を要約して、この会話を続けます。']
+const HANDOFF_SAYS = ['会話の要点を書き出し、空の会話で続けます。']
+const CACHE_SAYS = ['キャッシュが残っている間は、会話を安く速く読み直せます。', '切れると、次は会話全体を通常の料金で読み直します。']
+/** How full the chat is, in a line or two. */
+function contextSays({ tokens: used, window, percent }: NonNullable<typeof lastContext>, isFull: boolean): string[] {
+  return [`会話は ${Math.round(percent)}%（${kTokens(used)} / ${kTokens(window)} トークン）まで埋まっています。`, ...(isFull ? [`${config.swampAt}% を超えたので、圧縮か引き継ぎがおすすめです。`] : [])]
 }
 
-export function coldGlowSvg(): string {
-  const W = AUTO_GLOW_W, H = AUTO_GLOW_H
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none"><style>.r{opacity:.15;animation:r ${COLD_GLOW_MS / 1000}s ease-in-out infinite}@keyframes r{0%,100%{opacity:.15}50%{opacity:.6}}</style><defs><filter id="b" x="-10%" y="-60%" width="120%" height="220%"><feGaussianBlur stdDeviation="1.5"/></filter></defs><g class="r"><rect x="0" y="0" width="${W}" height="${H}" rx="8" fill="none" stroke="${ICE}" stroke-width="4" opacity=".16" filter="url(#b)"/><rect x=".75" y="1.75" width="${W - 1.5}" height="${H - 3.5}" rx="8.25" fill="none" stroke="#cfeeff" stroke-width="1.5" vector-effect="non-scaling-stroke"/></g></svg>`
-}
-export function autoGlowSvg(on: boolean): string {
-  const W = AUTO_GLOW_W, H = AUTO_GLOW_H
-  const rim = `x="0" y="0" width="${W}" height="${H}" rx="8"`
-  const [wash, line, strength] = on ? [ACCENT, '#b9a7ff', 0.9] : ['#8b8b93', '#c8c8d0', 0.6]
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none"><style>.r{opacity:0;animation:r ${AUTO_GLOW_MS / 1000}s ease-in-out}@keyframes r{0%{opacity:0}15%{opacity:${strength}}45%{opacity:${(strength * 0.85).toFixed(2)}}100%{opacity:0}}</style><defs><filter id="b" x="-10%" y="-60%" width="120%" height="220%"><feGaussianBlur stdDeviation="1.5"/></filter><filter id="s" x="-10%" y="-60%" width="120%" height="220%"><feGaussianBlur stdDeviation=".8"/></filter></defs><g class="r"><rect ${rim} fill="none" stroke="${wash}" stroke-width="4" opacity=".14" filter="url(#b)"/><rect x=".75" y="1.75" width="${W - 1.5}" height="${H - 3.5}" rx="8.25" fill="none" stroke="${line}" stroke-width="1.5" vector-effect="non-scaling-stroke"/></g></svg>`
-}
-// When the bar last saw Auto off or on, when Auto came on (for the edge glow), and when it last changed (for the slide).
-let autoSeen: boolean | undefined
-let autoOnAt = -Infinity
-let autoFlipAt = 0
-let helpersSeen: string | undefined
-let helpersFlipAt = 0
-
-/** The dashboard: what effortless is doing, and Auto, Handoff and settings. The slot above the prompt at rest. */
-async function dashboardBand($: EngineInterface, e: RenderInput<'AbovePrompt'>) {
-  const els = themedEls($.ui.resolve(e))
-  const { Box, Text, Button } = els
+/** The dashboard: what the chat runs at, how full it is, how long its cache lasts, what Auto picks, and the ways on. The
+ * slot above the prompt at rest. */
+async function dashboardBand($: EngineInterface, e: Band) {
   const v = await snap($)
   adviceNow = await adviceShown($)
-  await introShows($, 'dash')
-  // The first draw since another band stood here.
-  const entering = introFresh
-  introFresh = false
-  const nowMs = await $.clock.now()
-  if (autoSeen !== undefined && autoSeen !== v.auto) {
-    autoFlipAt = nowMs
-    // No redraw to end the slide or the glow: both finish inside their images (the glow fades to nothing), and every
-    // redraw rebuilds the buttons under a resting pointer, which flickers their hover.
-    autoOnAt = nowMs
-  }
-  autoSeen = v.auto
-  const effortNow = effortOf(v, v.modelNow ?? (await sessionModel($)))
-  const reason = v.current
-    ? reasonOf(v.current, v.routed)
-    : v.auto
-      ? '次のメッセージからエフォートを自動で選びます'
-      : 'エフォートは手動で選びます'
-  // Desktop draws the cache after the context ring, grey, with a hover that explains both; the terminal says it inline.
-  const drawn = e.surface !== 'terminal' && 'Svg' in els
-  // A cold cache is the cold band's to say; the resting bar shows the countdown only while there is one.
+  const effort = effortNext(v, v.modelNow ?? (await sessionModel($)))
+  const { words, below, lines } = nameCell(v, effort)
+  const filled = lastContext && lastContext.window ? lastContext : null
+  // A cold cache is the cold band's to say: here the countdown shows while there is one.
   const cacheShown = config.hide.includes('timer') || (v.cacheNow !== null && v.cacheNow <= 0) ? null : v.cacheNow
-  const { head, what, rest, detail } = dashboardLines({
-    auto: v.auto,
-    paused: Boolean(v.pausedNow),
-    judging: Boolean(v.judging),
-    effort: effortNow,
-    cacheNow: drawn ? null : cacheShown,
-    // Desktop draws the context as a ring and a figure (as the swamp band does); the terminal says it in words.
-    contextPercent: e.surface === 'terminal' && lastContext && lastContext.window ? lastContext.percent : null,
-    reason: adviceNow ? `引き継ぎをおすすめ: ${adviceNow}` : config.hide.includes('reason') ? '' : reason,
-  })
-  const toggleSettings = async () => {
-    if (await read($, settingsOpen)) await closeSettings($)
-    else await openPluginSettings($)
+  const canHandOff = !config.hide.includes('handoff')
+  const isLoud = handoffLoud()
+  const toggleSettings = async () => ((await read($, settingsOpen)) ? closeSettings($) : openPluginSettings($))
+  if (e.surface === 'terminal') {
+    const { Button, Text } = $.ui.resolve(e)
+    const { what, rest, cache } = dashboardLines({ words, judging: v.judging, paused: v.auto && v.pausedNow, contextPercent: filled ? filled.percent : null, cacheNow: cacheShown })
+    return terminalBand($, e, {
+      key: 'dash', title: effortsIn({ Text }, what, v.isUltra), rest: cacheShown === null ? rest : [rest, <Text color={cacheColor(cacheShown) ?? ink().mid}>{cache}</Text>], detail: isLoud || !config.hide.includes('reason') ? (lines[0] ?? '') : '', autoInBar: true,
+      // A change shows for a moment in the colour of the effort it came to.
+      ...(v.switchedNow && !v.judging && !v.isUltra && effort ? { titleColor: levelColor(effort) } : {}),
+      buttons: [
+        <Button key="dash-auto" hotkey="a" variant={v.auto ? 'primary' : undefined} label={v.auto ? '自動オン' : '自動オフ'} onPress={() => pressAuto($)} />,
+        !canHandOff ? null : isLoud ? (
+          <Button key="dash-handoff" variant="primary" hotkey="h" label="引き継ぎ" onPress={() => openHandoffBar($)} />
+        ) : (
+          <Button key="dash-handoff" variant="secondary" label="引き継ぎ" onPress={() => openHandoffBar($)} />
+        ),
+        <Button key="dash-settings" plain label="設定" onPress={toggleSettings} />,
+      ],
+    })
   }
-  const buttons = [
-    // Auto sits in the bar on both: in the terminal the effort row under the band drops its own (autoInBar), since
-    // there it was cut off at the window's foot. The hotkey only in the terminal; the app draws it faint on grey.
-    e.surface === 'terminal' ? (
-      <Button key="dash-auto" hotkey="a" variant={v.auto ? 'primary' : undefined} label={v.auto ? '自動オン' : '自動オフ'} onPress={() => { switchPressed($); return toggleAutoEffort($) }} />
-    ) : (
-      <Button key="dash-auto" variant="secondary" dimColor={!v.auto} label={v.auto ? '自動オン' : '自動オフ'} onPress={() => { switchPressed($); return toggleAutoEffort($) }} />
-    ),
-    // Once the slot is Handoff (advised, or the setting says always), Compact stays beside it as quiet text, so both are
-    // a press away. Desktop only, where there is room for it; the terminal compacts in one press from its own rows.
-    ...(e.surface !== 'terminal' && 'Svg' in els && !config.hide.includes('handoff') && handoffSlot() && (typeof e.props.bodyColumns !== 'number' || e.props.bodyColumns >= COMPACT_BUTTON_MIN_COLUMNS)
-      ? [<Button key="dash-compact" plain dimColor label="圧縮" onPress={() => openCompact($, e)} />]
-      : []),
-    ...(config.hide.includes('handoff')
-      ? []
-      : [
-          // One button in one place: Compact until Haiku says a fresh chat would suit, then Handoff, loud. Pressing it opens
-          // the matching card, which can switch to the other. Desktop draws it: no box on a fresh chat, then a
-          // step a percent of context to a white box at HANDOFF_FULL_AT (handoffLook), the label as Text over the box and
-          // a blank button over both to take the click. The terminal keeps the plain buttons: grey, white from
-          // HANDOFF_LOUD_AT.
-          'Svg' in els && e.surface !== 'terminal' ? (
-            <Box key="dash-handoff-wrap" flexShrink={0} flexDirection="row">
-              {/* No glow while a reply runs: the band redraws then, and each redraw restarted the glow, so it flickered. */}
-              {HANDOFF_GLOW && handoffLoud() && !e.props.isWorking ? (
-                <Box key="dash-glow" position="absolute" top={0} bottom={0} left={-2} right={-2} alignItems="center" justifyContent="center">
-                  <els.Svg source={handoffGlowSvg(handoffGlowStep(handoffLevel()), nowMs)} alt="引き継ぎの強調" width={GLOW_W} height={GLOW_H} />
-                </Box>
-              ) : null}
-              {/* The H key, once Handoff is loud: on a button of its own, clipped away, since a blank button with a
-                  hotkey draws its letter over the label. */}
-              {handoffLoud() ? (
-                <Box key="dash-handoff-key" width={0} height={1} overflow="hidden">
-                  <Button key="dash-handoff-h" plain hotkey="h" label="引き継ぎ" onPress={() => openHandoffBar($)} />
-                </Box>
-              ) : null}
-              {/* Its width is a spacer in the flow, not the image: the app can lay an image out at no width, and the
-                  label (centred over it) then ran into Auto. */}
-              <Box key="dash-handoff-box" flexShrink={0} flexDirection="row" alignItems="center">
-                <Box width={9} height={1} flexShrink={0} />
-                <Box position="absolute" top={0} bottom={0} left={0} right={0} alignItems="center" justifyContent="center">
-                  <els.Svg source={handoffPillSvg(handoffLevel())} alt="引き継ぎの枠" width={HANDOFF_PILL_W} height={HANDOFF_PILL_H} />
-                </Box>
-                {/* Its hover: a lighter pill shown over the box, not the app's ghost fill, which is sized to the blank
-                    label and sat off the drawn box. */}
-                <Box position="absolute" top={0} bottom={0} left={0} right={0} alignItems="center" justifyContent="center"
-                  display="none" hover={{ scope: 'handoff', display: 'flex' }}>
-                  <els.Svg source={handoffPillSvg(handoffLevel(), true)} alt="引き継ぎの枠" width={HANDOFF_PILL_W} height={HANDOFF_PILL_H} />
-                </Box>
-                <Box position="absolute" top={0} bottom={0} left={0} right={0} alignItems="center" justifyContent="center">
-                  <Text color={handoffLook(handoffLevel()).label} hover={{ scope: 'handoff', color: handoffLook(handoffLevel(), true).label }}>{handoffSlot() ? '引き継ぎ' : '圧縮'}</Text>
-                </Box>
-                {/* The cover that takes the click, as the settings cards' is: in a box that clips it and does not shrink
-                    it. Shrunk, the app cuts its blank label to an ellipsis, white dots on the word. */}
-                <Box position="absolute" top={0} bottom={0} left={0} right={0} flexDirection="row" alignItems="center" justifyContent="center" overflow="hidden">
-                  <Box flexShrink={0}>
-                    <Button key="dash-handoff" plain label={' '.repeat(14)} hover={{ scope: 'handoff', backgroundColor: '#00000000' }} onPress={() => (handoffSlot() ? openHandoffBar($) : openCompact($, e))} />
-                  </Box>
-                </Box>
-              </Box>
-            </Box>
-          ) : handoffLoud() ? (
-            <Button key="dash-handoff" variant="primary" hotkey="h" label="引き継ぎ" onPress={() => openHandoffBar($)} />
-          ) : (
-            <Button key="dash-handoff" variant="secondary" label="引き継ぎ" onPress={() => openHandoffBar($)} />
-          ),
-        ]),
-    // The terminal says it in a word; the desktop draws an icon, with this button laid blank over it to take the click.
-    // No-break spaces, not braille blanks: some fonts draw U+2800 as a dot.
-    <Button key="dash-settings" plain label={'Svg' in els && e.surface !== 'terminal' ? '   ' : '設定'} onPress={toggleSettings} />,
+  const els = elsOf($, e)
+  const { Svg } = els
+  const t = ink()
+  const now = await $.clock.now()
+  const left = (cacheExpires - now) / 1000
+  const lifetime = CACHE_TTL[cacheTtl] / 1000
+  // Where the app draws the buttons, they are wider than effortless's own.
+  const room = roomFor(columnsOf(e) - (els.hasCards ? 0 : 5), {
+    context: filled !== null,
+    cache: cacheShown !== null && left > 0,
+    choices: els.hasCards,
+    compact: canHandOff,
+    handoff: canHandOff && handoffSlot(),
+  }, isLoud ? 230 : v.auto && !config.hide.includes('reason') ? 170 : NAME_W)
+
+  const [first = '', level] = words
+  // What has just changed is for a moment in the colour of the effort it came to, as its dot is. Under ultracode, which
+  // gives them every colour, the light's move alone tells.
+  const was = v.judging || v.isUltra ? null : v.switchedNow
+  const said = ui.small(els, isLoud ? t.hi : t.mid, below, { wrap: 'truncate' })
+  const isWide = room.name >= NAME_W - 8
+  // The effort is the band's strongest word: it is what changes from message to message.
+  const nameText = (word: string, isStrong: boolean, isNew: boolean) => ui.text(els, isNew && effort ? levelColor(effort) : v.judging || !isStrong ? t.mid : t.hi, word, { wrap: 'truncate', ...(isWide ? { size: 'heading' } : {}), ...(isStrong ? { weight: 'semibold' } : {}) })
+  const modelWord = nameText(first, !level, Boolean(was?.fromLane && was.fromLane !== v.modelNow))
+  const levelWord = !level ? null : v.isUltra ? ui.rainbow(els, level, { wrap: 'truncate', ...(isWide ? { size: 'heading' } : {}), weight: 'semibold' }) : nameText(level, true, Boolean(was && was.from !== effort))
+
+  // In two lines there is none under them that says these.
+  const mark = v.auto && v.pausedNow ? '停止中' : isHeldDown(v) ? '節約' : ''
+  const levelLine = mark ? ui.row(els, { gap: 5, flexShrink: 1, minWidth: 0 }, ui.row(els, {}, levelWord), ui.small(els, t.mid, mark, { wrap: 'truncate' })) : levelWord
+
+  const isFull = filled !== null && filled.percent >= config.swampAt && !config.hide.includes('swamp')
+  const full = isFull ? t.warn : undefined
+  const readings = [
+    room.hasContext && filled ? ui.reading(els, 'dash-context', '会話', ui.percent(els, filled.percent, full), room.hasScales ? { source: scaleSvg(filled.percent / 100, full ? { color: full } : {}), ticks: 20, alt: `会話 ${Math.round(filled.percent)}%` } : undefined, contextSays(filled, isFull)) : null,
+    room.hasCache ? ui.reading(els, 'dash-cache-time', 'キャッシュ', <Svg source={clockSvg(left, lifetime)} alt={`キャッシュ ${cacheLabel(cacheShown!)}`} width={CLOCK_W} height={CLOCK_H} />, room.hasScales ? { source: scaleSvg(Math.min(1, left / lifetime), { ticks: 24, secondsLeft: left, lifetime }), ticks: 24, alt: '' } : undefined, CACHE_SAYS) : null,
   ].filter(Boolean)
-  // The terminal flashes the effort word as the desktop does: violet on a change, fading back to white.
-  if (e.surface === 'terminal')
-    return terminalBand($, e, { key: 'dash', kind: 'calm', color: DASH_TEXT, bg: DASH_BG, edge: DASH_EDGE, title: head.replace(/^✦ /, ''), detail, buttons, autoInBar: true,
-      word: { text: what, color: await effortFlash($, what, Boolean(v.judging), entering), rest } })
-  const Svg = 'Svg' in els ? els.Svg : undefined
-  const wordColor = await effortFlash($, what, Boolean(v.judging), entering)
-  glowReadAt = Date.now()
-  const glowNow = (await $.clock.now().catch(() => nowMs)) + drawLead
-  const glowSource = Svg ? judgeGlowAt(judgeStartedAt, judgeEndedAt, glowNow) : null
-  if (glowSource && judgeEndedAt !== null) renderLog.push(`${new Date().toISOString()} ${loadedSession} glow: fade drawn at +${Math.round(glowNow - Math.max(judgeEndedAt, judgeStartedAt + JUDGE_RISE_MS))} ms, lead ${Math.round(drawLead)} ms, ${Math.round(glowNow - drawLead - nowMs)} ms after the draw began`)
-  return (
-    <Box key="dash" position="relative" flexDirection="row" alignItems="center" paddingX={1} overflow="hidden"
-      backgroundColor={DASH_BG} borderStyle="round" borderColor={DASH_EDGE}>
-      {Svg ? (
-        // Auto off: the art goes, so the bar reads as resting, not working.
-        v.auto ? (
-          <Box key="dash-art" position="absolute" top={-1} right={0} bottom={-1}>
-            <Svg source={DASH_SVG} alt="effortless" width={FROST_WIDTH * 2} height={FROST_HEIGHT * 2} />
-          </Box>
-        ) : null
-      ) : null}
-      {Svg && v.auto && nowMs - autoOnAt < AUTO_GLOW_MS && renderLog.push(`glow ${v.auto ? 'on' : 'off'} at ${nowMs - autoOnAt} ms`) ? (
-        <Box key="dash-auto-glow" position="absolute" top={0} left={0} right={0} bottom={0}>
-          <Svg source={inPhase(autoGlowSvg(v.auto), nowMs - autoOnAt)} alt="自動の切り替え" width={AUTO_GLOW_W} height={AUTO_GLOW_H} />
-        </Box>
-      ) : null}
-      {/* The judge decides: the violet rim lights up, holds, and fades from full once the verdict is in. */}
-      {Svg && glowSource ? (
-        <Box key="dash-judge-glow" position="absolute" top={0} left={0} right={0} bottom={0}>
-          <Svg source={glowSource} alt="判定中" width={AUTO_GLOW_W} height={AUTO_GLOW_H} />
-        </Box>
-      ) : null}
-      {/* One row: the effort word, the context ring, the cache, then the reason and the last reply, dim. The word never shrinks;
-          when room runs out the reason goes first (it shrinks a hundred times faster), then the cache, and the row clips
-          rather than run under the buttons. Siblings, not nested: a shrunk parent let the word spill under the ring. */}
-      <Box key="dash-words" position="relative" flexDirection="row" flexGrow={1} flexShrink={1} minWidth={0} overflow="hidden">
-        <Box flexShrink={0} flexDirection="row">
-          {Svg ? (
-            // The mark, as it is, where the ✦ stood; faded while Auto is off.
-            <Box key="dash-mark" flexShrink={0} marginRight={1} alignItems="center">
-              <Svg source={v.auto ? MARK_SVG : DASH_MARK_OFF} alt="effortless" width={DASH_MARK_SIZE} height={DASH_MARK_SIZE} />
-            </Box>
-          ) : <Text color={v.auto ? ACCENT : DASH_DIM} bold>✦ </Text>}
-          {/* A new effort shows in violet, then white (effortFlash): plain text in the app's font. An animated image of the
-              word looked cheap: another font, a late start and a jump back to the text. */}
-          <Text key="dash-level" color={wordColor} bold>{v.judging && Svg ? '判定中' : what}</Text>
-          {/* The chat's model, dim, after the effort. */}
-          {!v.judging && v.auto && MODELS.find(m => m.key === v.modelNow) ? (
-            <Text key="dash-model" color={DASH_DIM}>{` · ${MODELS.find(m => m.key === v.modelNow)!.label}`}</Text>
-          ) : null}
-          {/* While the judge decides: thinking dots, as a plain image (its CSS still runs, and a
-              redraw does not restart it the way an interactive frame does). */}
-          {v.judging && Svg ? (
-            <Box key="dash-thinking" flexShrink={0} marginLeft={1} alignItems="center">
-              <Svg source={thinkingSvg()} alt="判定中" width={THINK_W} height={THINK_H} />
-            </Box>
-          ) : null}
-        </Box>
-        {rest ? (
-          <Box flexShrink={detail ? 0 : 1} minWidth={0}>
-            <Text color={DASH_TEXT} bold wrap="truncate">{rest}</Text>
-          </Box>
-        ) : null}
-        {/* What shows when room runs out, most needed first: the effort and the context never shrink; the cache shrinks
-            next and goes; the reason (dim, after it) goes first of all. Hovering the ring or the cache swaps the reason
-            for what they mean. */}
-        {Svg && lastContext && lastContext.window ? (
-          <Box key="dash-ring" flexShrink={0} marginLeft={2} flexDirection="row" gap={1} alignItems="center"
-            hover={{ scope: 'dash-cache', backgroundColor: HOVER_BOX }}>
-            <Svg source={ringSvg(lastContext.percent, DASH_TEXT)} alt={`コンテキスト ${Math.round(lastContext.percent)}%`} width={16} height={16} />
-            <Text color={DASH_TEXT}>{`${Math.round(lastContext.percent)}%`}</Text>
-          </Box>
-        ) : null}
-        {/* The tail: the cache, then the judge's reason, on one wrapping row one line high. The reason has no width of
-            its own (it only takes what is left, truncated), so it always fits the first row and goes first; the cache
-            keeps its fixed width (the ticking seconds never shift the row) and, once it no longer fits, wraps to the
-            hidden second row whole, taking the reason with it. */}
-        {Svg && (cacheShown !== null || detail) ? (
-          <Box key="dash-tail" flexGrow={1} flexShrink={1} minWidth={0} height={1} overflow="hidden" flexDirection="row" flexWrap="wrap" marginLeft={2}>
-            <Box width={0} height={1} />
-            {cacheShown !== null ? (
-              <Box key="dash-cache-time" width={15} flexShrink={0} hover={{ scope: 'dash-cache', backgroundColor: HOVER_BOX }}>
-                <Svg source={cacheClockSvg(cacheExpires - (await $.clock.now()), cacheShown === 0 ? ICE : (cacheColor(cacheShown) ?? DASH_DIM))}
-                  alt={`キャッシュ ${cacheClock(cacheExpires - (await $.clock.now()))}`} width={116} height={17} />
-              </Box>
-            ) : null}
-            {detail ? (
-              // Over the reason, shown only while the ring or cache is hovered, what they mean: a hover can only
-              // reveal, so the tip is a layer on the band's colour that covers the reason.
-              <Box key="dash-detail" position="relative" width={0} flexGrow={1} flexShrink={1} minWidth={10} marginLeft={cacheShown !== null ? 2 : 0}>
-                <Text dimColor wrap="truncate">{detail}</Text>
-                <Box key="dash-cache-tip" position="absolute" top={0} left={0} right={0} bottom={0} backgroundColor={DASH_BG}
-                  display="none" hover={{ scope: 'dash-cache', display: 'flex' }}>
-                  <Text dimColor wrap="truncate">{cacheTip(v)}</Text>
-                </Box>
-              </Box>
-            ) : null}
-          </Box>
-        ) : detail ? (
-          <Box key="dash-detail" flexShrink={1000} minWidth={0} marginLeft={2}>
-            <Text dimColor wrap="truncate">{detail}</Text>
-          </Box>
-        ) : null}
-      </Box>
-      {/* The buttons in the flow, their real width and no more, so the words get all the rest. An empty absolute child
-          makes the box positioned, which paints it over the art (a plain flow box sits under it and loses clicks). */}
-      <Box minWidth={1} />
-      <Box key="dash-actions" flexShrink={0} flexDirection="row" gap={1} alignItems="center" marginLeft={1}>
-        <Box position="absolute" top={0} left={0} />
-        {Svg ? (
-          // Auto as a switch, drawn, with a blank button laid over it to take the click (the cog's pattern).
-          <Box key="dash-auto-switch" position="relative" flexDirection="row" alignItems="center" gap={1} paddingX={1}>
-            <Svg source={autoSwitchSvg(v.auto, nowMs - autoFlipAt)} alt={v.auto ? '自動オン' : '自動オフ'} width={26} height={15} />
-            <Text color={v.auto ? DASH_TEXT : DASH_DIM}>自動</Text>
-            <Box position="absolute" top={0} bottom={0} left={0} right={0} alignItems="center" justifyContent="center">
-              <Button key="dash-auto" plain label={' '.repeat(24)} onPress={() => { switchPressed($); return toggleAutoEffort($) }} />
-            </Box>
-          </Box>
-        ) : null}
-        {Svg ? buttons.slice(1, -1) : buttons}
-        {Svg ? (
-          // The cog sits in the flow and the button in an absolute layer after it: an absolute layer paints over plain
-          // ones, and the desktop ignores position="relative" on a Box without absolute children. A Button is at most as
-          // wide as its box, so the box keeps a cell of padding each side of the cog for the hover box.
-          <Box key="dash-settings-icon" position="relative" alignItems="center" justifyContent="center" paddingX={1}>
-            <Svg source={settingsSvg(DASH_TEXT)} alt="設定" width={14} height={14} />
-            <Box position="absolute" top={0} bottom={0} left={0} right={0} alignItems="center" justifyContent="center">
-              {buttons[buttons.length - 1]}
-            </Box>
-          </Box>
-        ) : null}
-      </Box>
-    </Box>
-  )
+  const range = rangeNow(v)
+  const { chart, alt } = chartOf(v, effort, now)
+  return ui.frame(els, 'dash', [
+    room.hasChart ? ui.chartCell(els, chart, alt, chartSays(chart)) : null,
+    ui.row(els, { key: 'dash-name', px: 10, flexGrow: 1, flexShrink: 1, minWidth: 0 },
+      // Where the two words do not fit side by side, the effort takes the second line, and the judge at work says so there.
+      isWide || !level
+        ? ui.twoLines(els, ui.row(els, { gap: 5, flexShrink: 1, minWidth: 0 }, modelWord, levelWord), said)
+        : ui.twoLines(els, modelWord, v.judging ? said : levelLine),
+      ui.help(els, lines)),
+    readings.length ? ui.row(els, { gap: 18, paddingRight: 14 / CELL }, readings) : null,
+    ui.rule(els),
+    room.hasChoices
+      ? ui.row(els, { key: 'dash-range', gap: 8, paddingLeft: 13 / CELL }, ui.small(els, t.mid, '自動'),
+          ui.choices(els, RANGES.map((to, i) => ({ key: `dash-auto-${to}`, name: RANGE_NAMES[i]!, label: `自動: ${RANGE_NAMES[i]}`, onPress: () => pressRange($, to), help: rangeHelp(v, to) })), range, { isHand: !v.auto }))
+      : ui.row(els, { paddingLeft: 10 / CELL }, ui.onOff(els, { key: 'dash-auto', onPress: () => pressAuto($), help: [
+          ...rangeHelp(v, RANGES[range]!, 'オフにしてからオンに戻すと'),
+          `${v.auto ? '押すとオフになります。' : `押すと「${RANGE_NAMES[config.autoPicks === 'model' ? 2 : 1]}」に戻ります。`}何を選ぶかは、設定で替えられます。`,
+        ] }, '自動', RANGE_NAMES[range]!, v.auto)),
+    ui.row(els, { key: 'dash-ways', gap: 6, paddingLeft: 6 / CELL, paddingRight: 7 / CELL }, [
+      room.hasCompact ? ui.button(els, { key: 'dash-compact', label: '圧縮', onPress: () => openCompact($, e), help: COMPACT_SAYS }) : null,
+      canHandOff && handoffSlot() ? ui.button(els, { key: 'dash-handoff', label: '引き継ぎ', onPress: () => openHandoffBar($), help: HANDOFF_SAYS, ...(isLoud ? { hotkey: 'h' } : {}) }, { kind: isLoud ? 'main' : 'plain' }) : null,
+      ui.iconButton(els, { key: 'dash-settings', label: '設定', onPress: toggleSettings, help: ['設定'] }, gearSvg(t.mid)),
+    ]),
+  ], { tone: t })
 }
+
+/** A setting to switch where there is no toggle to draw. */
+const checkLabel = (isOn: boolean, label: string) => `${isOn ? '☑' : '☐'}︎ ${label}`
 
 /** The terminal's row above the prompt: the effort steps and Auto. It also sits under an alert band, so effort never
  * goes away. */
-async function effortRows($: EngineInterface, e: RenderInput<'AbovePrompt'>, opts: { auto?: boolean } = {}) {
-  const { Box, Text, Button } = themedEls($.ui.resolve(e))
+async function effortRows($: EngineInterface, e: Band, opts: { auto?: boolean } = {}) {
+  const { Box, Text, Button } = $.ui.resolve(e)
   const v = await snap($)
   const { auto, current, judging, shownByApp } = v
   const inUse = v.modelNow ?? (await sessionModel($))
-  const effortNow = effortOf(v, inUse)
+  const effortNow = effortNext(v, inUse)
   const setEffort = (level: Effort) => () => pickEffort($, level)
+  const picksModel = config.autoPicks === 'model'
   const notAligned = current && inUse !== 'haiku' && shownByApp && shownByApp !== current.effort
   const note = judging
-    ? '判定中…'
+    // Under the dashboard its title says so.
+    ? (opts.auto === false ? '' : '判定中…')
+    : auto && inUse === 'haiku' ? '自動の対象外'
     : notAligned
-      ? `/effort の表示は ${EFFORT_LABELS[shownByApp as Effort] ?? shownByApp}`
-      : current
-        ? (config.hide.includes('reason') ? '' : reasonOf(current, v.routed))
-        : auto
-          ? '次のメッセージで選びます'
-          : 'エフォートを選んでください'
+      ? `/effort は ${EFFORT_LABELS[shownByApp as Effort] ?? shownByApp}`
+      : current && inUse !== 'haiku'
+        // Under the dashboard the reason is a line above.
+        ? (config.hide.includes('reason') || opts.auto === false ? '' : reasonOf(current, v.routed))
+        : v.pausedNow && auto
+          // Under the dashboard its title says so.
+          ? (opts.auto === false ? '' : '自動は一時停止中')
+          : auto
+            ? '次の依頼で選びます'
+            // Under the dashboard only till the effort is known, and where the line above does not say it.
+            : opts.auto === false && (effortNow || !config.hide.includes('reason')) ? '' : AS_APP
+  // Without the room for it in one line, the row takes another.
+  const isCut = columnsOf(e) < (opts.auto === false ? 60 : 74)
   return (
     <Box flexDirection="column">
-      <Box flexDirection="row" gap={1} alignItems="center">
+      <Box key="efforts" flexDirection="row" gap={1} alignItems="center" {...(isCut ? { flexWrap: 'wrap' as const } : {})}>
         {/* The word never breaks: the note at the end gives way first. */}
         <Box flexShrink={0}>
           <Text dimColor>エフォート</Text>
         </Box>
         {EFFORTS.map(level =>
           level === effortNow ? (
-            <Button key={`e-${level}`} variant="primary" label={level} onPress={setEffort(level)} />
+            // Every colour does not read on the main button's fill.
+            v.isUltra ? <Button key={`e-${level}`} variant="secondary" label={level} onPress={setEffort(level)}>{ui.rainbow({ Text }, level)}</Button>
+              : <Button key={`e-${level}`} variant="primary" label={level} onPress={setEffort(level)} />
           ) : (
             <Button key={`e-${level}`} plain dimColor label={level} onPress={setEffort(level)} />
           ),
@@ -6893,15 +6418,716 @@ async function effortRows($: EngineInterface, e: RenderInput<'AbovePrompt'>, opt
             hotkey="a"
             variant={auto ? 'primary' : undefined}
             label={auto ? '自動オン' : '自動オフ'}
-            onPress={() => { switchPressed($); return toggleAutoEffort($) }}
+            onPress={() => pressAuto($)}
           />
         )}
+        {auto ? <Button key="auto-model" plain dimColor={!picksModel} label={checkLabel(picksModel, 'モデルも自動')} onPress={() => pressRange($, config.autoPicks === 'model' ? 'effort' : 'model')} /> : null}
         <Box flexShrink={1} minWidth={0}>
           <Text dimColor wrap="truncate-end">
             {note}
           </Text>
         </Box>
       </Box>
+    </Box>
+  )
+}
+
+type BandAction = { key: string; label: string; onPress: () => unknown; hotkey?: string; kind?: 'main' | 'quiet'; help?: string[] }
+/** `tone`: what the band is whole in; without one it only tells. `extra`: a reading, given where there is room (hasReading). */
+type Asking = { key: string; icon: IconName; tone?: ToneName; title: string; body: string; short?: string; extra?: unknown; actions: BandAction[]; close?: { key: string; label?: string; onPress: () => unknown } }
+const READING_PX = 16
+/** Whether a band has room for a reading beside its words: else its figure is among them. */
+const hasReading = (e: Band) => e.surface === 'desktop' && columnsOf(e) >= 75
+/** From this many columns on, one row has room for what a cold or a long chat costs. */
+const FULL_COLUMNS = 82
+/** A band that tells something and says what to do about it. On the terminal the effort steps stay under it. */
+async function askingBand($: EngineInterface, e: Band, { key, icon, tone, title, body, short, extra, actions, close }: Asking) {
+  if (e.surface === 'terminal') {
+    const { Button } = $.ui.resolve(e)
+    return terminalBand($, e, {
+      key, title, detail: body, ...(tone ? { tone: toneOf(tone).on } : {}),
+      buttons: [
+        ...actions.map(({ key, hotkey, kind, label, onPress }) => <Button key={key} hotkey={hotkey} {...(kind === 'main' ? { variant: 'primary' as const } : kind === 'quiet' ? { plain: true as const } : {})} label={label} onPress={() => onPress()} />),
+        close ? <Button key={close.key} plain role="dismiss" label="✕" onPress={() => close.onPress()} /> : null,
+      ],
+    })
+  }
+  const els = elsOf($, e)
+  return toldBand($, e, key, {
+    icon,
+    tone,
+    title,
+    body,
+    short,
+    extra: extra ? ui.row(els, { px: READING_PX }, extra as never) : null,
+    actions: [
+      // Of the keys, the countdown's works in the app as well.
+      ...actions.map(({ kind, hotkey, ...what }) => ui.button(els, { ...what, ...(key === 'auto-handoff' && hotkey ? { hotkey } : {}) }, { ...(kind ? { kind } : {}), tone: toneOf(tone) })),
+      close ? ui.closeButton(els, close.key, close.onPress, close.label) : null,
+    ],
+  })
+}
+
+/** The judge the person picked is failing: Haiku stands in until it works again. */
+const downBand = ($: EngineInterface, e: Band, why: string) =>
+  askingBand($, e, {
+    key: 'down', icon: 'alert', tone: 'coral', title: 'Jev で判定できません',
+    // Nothing in the settings brings a balance back.
+    body: why.includes('(402)') ? '残高がありません。typesafe.ai で残高を追加するまで、Haiku が判定します。' : `${why}。代わりに Haiku が判定しています。`,
+    actions: [{ key: 'down-settings', hotkey: 's', kind: 'main', label: '設定を開く', onPress: async () => {
+      await update($, settingsCard, () => 'judge')
+      await openPluginSettings($)
+    } }],
+    close: { key: 'down-close', onPress: () => update($, judgeDownHidden, () => why) },
+  })
+
+/** A usage limit is close: Save mode keeps Auto at medium or below until it resets. */
+async function hotBand($: EngineInterface, e: Band, heat: { kind: string; percent: number; resetsAt: string | null }) {
+  const isSaving = (await read($, saveUntil)) !== null
+  const window = heat.kind === 'five_hour' ? '5 時間' : '週'
+  const resets = resetLabel(heat.resetsAt, await $.clock.now())
+  const used = Math.round(heat.percent)
+  const isRead = hasReading(e)
+  const { on } = toneOf('ember')
+  const els = elsOf($, e)
+  return askingBand($, e, {
+    key: 'hot', icon: 'gauge', tone: 'ember', title: '利用上限が近づいています',
+    body: [isRead ? '' : `${window}の上限の ${used}% を使用`, resets ? `${resets} にリセット` : ''].filter(Boolean).join(' · ') || `${window}の上限の ${used}% を使用`,
+    extra: isRead ? ui.reading(els, 'hot-used', `${window}の使用量`, ui.percent(els, heat.percent, on), { source: scaleSvg(heat.percent / 100, { ticks: 33, color: on }), ticks: 33, alt: `${used}%` }) : null,
+    actions: [{
+      key: 'hot-save', hotkey: 's', kind: 'main', label: isSaving ? '節約モードを終了' : '節約モード',
+      // On already, it does not go on for five hours from now.
+      help: [`${isSaving && !heat.resetsAt ? '' : `${saveLasts(heat.resetsAt)}、`}自動で選ぶエフォートを Medium 以下に${isSaving ? '抑えています' : '抑えます'}。`, ...(config.autoPicks === 'model' ? ['Sonnet で答えている会話は、Opus に切り替えません。'] : [])],
+      onPress: async () => {
+        switchPressed($)
+        $.ui.toast(`effortless: ${await toggleSave($)}`)
+      },
+    }],
+    close: { key: 'hot-close', onPress: () => closeHot($, heat) },
+  })
+}
+
+/** The cache went cold: the next message rereads the whole chat at full price. */
+function coldBand($: EngineInterface, e: Band, chatTokens: number) {
+  const line = `次のメッセージで ${kTokens(chatTokens)} トークンを通常の料金で読み直します。`
+  return askingBand($, e, {
+    key: 'cold', icon: 'snow', tone: 'ice', title: 'キャッシュが切れました', body: e.surface === 'terminal' ? `${line}先に引き継ぎか圧縮をすると節約できます。` : line,
+    ...(columnsOf(e) < FULL_COLUMNS ? { short: `次は ${kTokens(chatTokens)} トークンを読み直します。` } : {}),
+    actions: [
+      { key: 'cold-hide', hotkey: 'n', kind: 'quiet', label: '今はしない', onPress: () => update($, isColdHidden, () => true) },
+      { key: 'cold-compact', hotkey: 'c', label: '圧縮', onPress: () => openCompact($, e), help: COMPACT_SAYS },
+      { key: 'cold-handoff', hotkey: 'h', kind: 'main', label: '引き継ぎ', onPress: () => openHandoffBar($), help: HANDOFF_SAYS },
+    ],
+  })
+}
+
+/** The chat has grown long: every message rereads all of it. Compact or hand off, right here. Where Haiku says a fresh
+ * chat would suit now, that comes first. */
+async function swampBand($: EngineInterface, e: Band, chatTokens: number) {
+  const isHanding = (await read($, handoffStage)) !== null
+  const advice = await adviceShown($)
+  const filled = lastContext && lastContext.window ? lastContext.percent : null
+  const isRead = filled !== null && hasReading(e)
+  const handoff: BandAction = { key: 'swamp-handoff', label: isHanding ? '引き継ぎ中…' : '引き継ぎ', onPress: () => openHandoffBar($), help: HANDOFF_SAYS }
+  const compact: BandAction = { key: 'swamp-compact', label: '圧縮', onPress: () => openCompact($, e), help: COMPACT_SAYS }
+  const { on } = toneOf('jade')
+  const els = elsOf($, e)
+  const line = `${filled !== null && !isRead ? `会話の使用率は ${Math.round(filled)}% です。` : ''}毎回 ${Math.round(chatTokens / 1000)}k トークンを読み直`
+  return askingBand($, e, {
+    key: 'swamp', icon: 'layers', tone: 'jade', title: advice ? '引き継ぎがおすすめです' : '会話が長くなっています',
+    body: advice ?? `${line}し、使用量が増えています。`,
+    ...(!advice && columnsOf(e) < FULL_COLUMNS ? { short: `${line}しています。` } : {}),
+    extra: isRead ? ui.reading(els, 'swamp-filled', '会話', ui.percent(els, filled, on), { source: scaleSvg(filled / 100, { color: on }), ticks: 20, alt: `会話 ${Math.round(filled)}%` }) : null,
+    // Each stays in its place; the one that suits now is the main one.
+    actions: advice ? [compact, { ...handoff, kind: 'main' }] : [{ ...compact, kind: 'main' }, handoff],
+    close: { key: 'swamp-close', onPress: () => update($, swampHiddenAt, () => chatTokens) },
+  })
+}
+
+/** An auto handoff about to begin: what it will do, and a button to call it off before the countdown ends. Or none till the
+ * person writes again: they went on by themselves often enough. */
+async function autoHandoffBand($: EngineInterface, e: Band, { until, percent }: { until: number | null; percent: number }) {
+  if (until === null)
+    return askingBand($, e, {
+      key: 'auto-handoff', icon: 'handoff', title: '自動の引き継ぎは停止中です', body: `入力がないまま ${AUTO_RUNS_MAX} 回引き継ぎました。メッセージを送ると再開します。`,
+      actions: [], close: { key: 'auto-handoff-close', onPress: () => closeAutoPause($) },
+    })
+  const secs = Math.max(0, Math.ceil((until - (await $.clock.now().catch(() => Date.now()))) / 1000))
+  return askingBand($, e, {
+    key: 'auto-handoff', icon: 'clock', tone: 'ember', title: '自動の引き継ぎ',
+    body: `${secs ? `${secs} 秒後に` : ''}簡易な引き継ぎを作り、会話を消去して続けます（会話の使用率 ${percent}%、操作なし）。`,
+    actions: [{ key: 'auto-handoff-cancel', hotkey: 'n', kind: 'main', label: '今はしない', onPress: () => callOffAutoHandoff($) }],
+  })
+}
+
+/** A handoff written by a turn, or by an auto handoff, about to go on by itself or waiting for the person: its start, and
+ * the press that clears (or copies). */
+async function handoffReadyBand($: EngineInterface, e: Band) {
+  const start = handoffStart(handoffText ?? '')
+  const copies = handoffCopies()
+  const isLeft = handoffOwnMoves === undefined
+  // What comes next first: the line is cut at the band's width.
+  const then = copies ? 'コピーします' : `会話を消去して${handoffThen === 'confirm' ? '指示を待ちます' : '続けます'}`
+  const secs = handoffReadyAt === undefined ? undefined : Math.max(1, Math.ceil((HANDOFF_GRACE_MS - ((await $.clock.now().catch(() => Date.now())) - handoffReadyAt)) / 1000))
+  const says = handoffHeldWhy
+    ? `${handoffHeldWhy}ため待っています。その後、${then}。止めるには ✕`
+    : `${secs === undefined ? 'まもなく' : `${secs} 秒後に`}${then}。止めるには ✕`
+  const written = handoffAutoWritten !== undefined ? '離れている間に自動で作成しました' : '作成しました'
+  return askingBand($, e, {
+    key: 'handoff-ready', icon: isLeft ? 'handoff' : 'clock', ...(isLeft ? {} : { tone: 'ember' as const }),
+    title: isLeft ? '引き継ぎの冒頭を確認してください' : '引き継ぎ',
+    body: isLeft ? `${start}（${handoffAskWhy ? `理由: ${handoffAskWhy}。` : ''}${written}）` : `${says}（${written}）: ${start}`,
+    actions: [{
+      key: 'handoff-ready-go', kind: 'main', label: handoffGoAsked === handoffGen ? '実行中…' : copies ? 'コピー' : handoffThen === 'confirm' ? '消去して待つ' : '消去して続ける',
+      onPress: () => $.ui.toast(`effortless: ${goReadyHandoff($, copies)}`),
+    }],
+    close: { key: 'handoff-ready-off', label: '引き継ぎをやめる', onPress: () => stopHandoff($) },
+  })
+}
+
+/** From the bar of one way out of a long chat to the other's. */
+async function toHandoffBar($: EngineInterface) {
+  await update($, compactAsk, () => false)
+  await openHandoffBar($)
+}
+async function toCompactBar($: EngineInterface, e: Band) {
+  await closeHandoffBar($)
+  await openCompact($, e)
+}
+/** The two ways, at the left end of the bar of either: what it is about, and the way to the other. */
+function waysOut($: EngineInterface, e: Band, els: ui.Els, here: 'compact' | 'handoff') {
+  return ui.row(els, { key: `${here}-words`, paddingLeft: 7 / CELL }, ui.choices(els, here === 'compact'
+    ? [{ key: 'compact-here', name: '圧縮', onPress: () => {} }, { key: 'compact-to-handoff', name: '引き継ぎ', label: '引き継ぎに変更', onPress: () => toHandoffBar($), help: HANDOFF_SAYS }]
+    : [{ key: 'handoff-to-compact', name: '圧縮', label: '圧縮に変更', onPress: () => toCompactBar($, e), help: COMPACT_SAYS }, { key: 'handoff-here', name: '引き継ぎ', onPress: () => {} }], here === 'compact' ? 0 : 1, { isHand: true }))
+}
+
+/** What Enter does in a field, said beside it on every surface but the desktop: there it would draw a button of its own.
+ * Not told, the app writes "submit". */
+const sends = (e: Band, submitLabel: string) => (e.surface === 'desktop' ? {} : { submitLabel })
+/** The compact bar: an optional note for the summary, then Compact (or Enter). The terminal compacts without it. */
+async function compactBar($: EngineInterface, e: Band) {
+  const els = elsOf($, e)
+  const { Box, Input } = els
+  const go = () => compactCold($, compactNote)
+  const field = <Input key="compact-note" placeholder="要約への指示（任意）" {...sends(e, '\u200b')} onInput={v => { compactNote = v }} onSubmit={v => { compactNote = v; void go() }} />
+  const actions = [
+    ui.button(els, { key: 'compact-go', label: '圧縮する', onPress: go }, { kind: 'main' }),
+    ui.closeButton(els, 'compact-close', () => update($, compactAsk, () => false)),
+  ]
+  if (!els.hasCards || columnsOf(e) < 48)
+    return wrappedPanel($, e, 'compact-bar', '圧縮', COMPACT_SAYS.join(''), [
+      <Box key="compact-field" width={38} flexGrow={1} flexShrink={1}>{field}</Box>,
+      ui.button(els, { key: 'compact-to-handoff', label: '引き継ぎに変更', onPress: () => toHandoffBar($) }),
+    ], actions)
+  const said = columnsOf(e) < 75 ? '' : '会話を要約して短くします。'
+  return ui.frame(els, 'compact-bar', [
+    waysOut($, e, els, 'compact'),
+    said ? ui.row(els, { px: 12 }, ui.text(els, ink().mid, said, { size: 'footnote' })) : null,
+    // The app draws a field 270 px wide at most; in less room it gives way first.
+    ui.row(els, { key: 'compact-field', px: 8, justifyContent: 'flex-end', flexGrow: 1, flexShrink: 1, minWidth: 0, width: 1 }, field),
+    ui.row(els, { gap: 6, paddingRight: 8 / CELL }, actions),
+  ])
+}
+/** The handoff bar: quick or full, then what follows, and a line on what that does. Enter presses Go once the bar holds the
+ * keyboard; Go keeps the choice for next time. */
+async function handoffBar($: EngineInterface, e: Band, choice: HandoffChoice) {
+  const isTerminal = e.surface === 'terminal'
+  // On the choice as it is, not as it was drawn: two presses may come between one draw and the next.
+  const setBar = (change: Partial<HandoffChoice>) => update($, handoffPick, held => held && { ...held, ...change })
+  const els = elsOf($, e)
+  // In one row, a narrower band would cut the few words on what becomes of the chat.
+  const isWrapped = !els.hasCards || columnsOf(e) < 72
+  // The terminal says all of it. Elsewhere there is room for what becomes of this chat, the one thing not undone here.
+  const what = handoffWhat(choice, config.handoffSkill)
+  const isCopy = choice.after === 'copy'
+  const said = isTerminal ? `${what.by}。${what.then}`
+    : !isWrapped && columnsOf(e) < 82 ? (isCopy ? '会話は残します' : '会話を消去します')
+    : isCopy ? '要点をコピーし、会話は残します。' : '要点を残して会話を消去します。'
+  // Haiku's reason for a fresh chat, when it gave one, goes first: the minimal footer has no room to say it.
+  const advice = await adviceShown($)
+  const line = advice ? `引き継ぎをおすすめ: ${advice.replace(/[.。\s]+$/, '')}。${said}` : said
+  const kinds = [
+    { key: 'handoff-quick', name: '簡易', letter: 'q', onPress: () => setBar({ kind: 'quick' }) },
+    { key: 'handoff-full', name: '詳細', letter: 'f', onPress: () => setBar({ kind: 'full' }) },
+  ]
+  const picked = choice.kind === 'full' ? 1 : 0
+  const { Select } = els
+  const after = (
+    <Select key="handoff-after" value={choice.after}
+      options={[
+        { value: 'continue', label: '消去して続ける' },
+        { value: 'confirm', label: '消去して待つ' },
+        { value: 'copy', label: '残してコピー' },
+      ]}
+      onSelect={v => setBar({ after: v as HandoffAfter })} />
+  )
+  const actions = [
+    ui.button(els, { key: 'handoff-go', label: isCopy ? 'コピー' : '引き継ぐ', onPress: () => goHandoff($), autoFocus: true, help: [what.then] }, { kind: 'main' }),
+    ui.closeButton(els, 'handoff-close', () => closeHandoffBar($)),
+  ]
+  if (isWrapped)
+    return wrappedPanel($, e, 'handoff-bar', '引き継ぎ', line, [
+      // The terminal's compaction asks nothing, so it has no bar to go to.
+      isTerminal ? null : ui.button(els, { key: 'handoff-to-compact', label: '圧縮に変更', onPress: () => toCompactBar($, e) }),
+      // The app draws a hotkey's letter faint on a grey button, so only the terminal gets letters there.
+      wrappedChoices($, e, kinds.map(({ letter, ...kind }) => (isTerminal ? { ...kind, hotkey: letter } : kind)), picked),
+      after,
+    ], actions)
+  return ui.frame(els, 'handoff-bar', [
+    waysOut($, e, els, 'handoff'),
+    ui.row(els, { key: 'handoff-says', px: 12, flexGrow: 1, flexShrink: 1, minWidth: 0 },
+      ui.text(els, ink().mid, line, { size: 'footnote', wrap: 'truncate' }),
+      ui.help(els, [advice ? line : `${what.by}。${what.then}`])),
+    ui.row(els, { gap: 8, paddingRight: 8 / CELL }, [ui.choices(els, kinds, picked), ui.row(els, {}, after), ...actions]),
+  ])
+}
+
+/** The setup guide, a step at a time: what Auto picks, the judge (and only what that judge needs), the lean, the handoff,
+ * the look, then where to change them. Each choice is saved, and in force, at its press. */
+async function setupBand($: EngineInterface, e: Band, step: SetupStep) {
+  const [leanName, leanSays] = LEAN_STOPS[config.bias + 2]!
+  const isOn = await read($, isAuto)
+  const picksModel = config.autoPicks === 'model'
+  const [title, says] = {
+    range: ['自動で選ぶもの', isOn ? `依頼ごとに、${picksModel ? 'モデルと' : ''}考える深さ（エフォート）を選びます。` : '自動は今オフです。どちらかを選ぶと、オンになります。'],
+    pick: ['判定', '依頼の難しさを判定する AI を選びます。Jev を追加すると、判定が速くなります。'],
+    jev: ['Jev のキー', SENT_TO_JEV],
+    lean: ['傾向', `判定に迷うときの寄せ方です。${leanName}: ${leanSays}。`],
+    handoff: ['引き継ぎ', '会話の要点を書き出し、空の会話で続ける機能です。作り方は標準のままで使えます。'],
+    look: ['明るさ', '自動にすると、Claude Code の画面の明るさに合わせます。'],
+    // The minimal look has a button for them on the desktop alone.
+    done: ['初期設定が終わりました', `あとから${config.layout === 'minimal' ? (e.surface === 'desktop' ? '「設定」' : ' /effortless settings ') : e.surface === 'desktop' ? '右端の歯車（設定）' : '「設定」'}で変えられます。`],
+  }[step] as [string, string]
+  const save = (field: SettingField, value: string) => saveSettings($, { [field]: value })
+  const ways: readonly (ui.Way & { isPicked: boolean })[] =
+    step === 'range' ? [
+      { key: 'setup-range-effort', name: RANGE_NAMES[1], says: 'モデルは、アプリで選んだままです。', isPicked: isOn && !picksModel, onPress: () => pressRange($, 'effort'), chart: { rows: 1, state: 'auto', ...(isOn && !picksModel ? { at: { row: 0, col: 1 } } : {}) } },
+      { key: 'setup-range-model', name: RANGE_NAMES[2], says: '難しさで Sonnet か Opus を選びます。', isPicked: isOn && picksModel, onPress: () => pressRange($, 'model'), chart: { rows: 2, state: 'auto', ...(isOn && picksModel ? { at: { row: 1, col: 1 } } : {}) } },
+    ] : step === 'pick' ? [
+      { key: 'setup-haiku', name: 'Haiku だけ', says: 'キーは要りません。', isPicked: config.judge !== 'jev', onPress: () => pickJudge($, 'haiku') },
+      { key: 'setup-jev', name: 'Jev を追加', says: SENT_TO_JEV, isPicked: config.judge === 'jev', onPress: () => pickJudge($, 'jev') },
+    ] : []
+  const steps: readonly (ui.Choice & { isPicked: boolean })[] =
+    step === 'lean' ? LEAN_STOPS.map(([name, does], i) => ({ key: `setup-bias${i}`, name, help: [does], isPicked: i === config.bias + 2, onPress: () => save('bias', String(i - 2)) }))
+      : step === 'look' ? ([['auto', '自動'], ['dark', 'ダーク'], ['light', 'ライト']] as const).map(([value, name]) => ({ key: `setup-look-${value}`, name, isPicked: config.appearance === value, onPress: () => save('appearance', value) }))
+      : []
+  const back = setupBack(step)
+  const counter = setupCounter(step)
+  const go = (to: SetupStep | null) => () => goSetup($, to)
+  // The ✕ closes the guide without picking: until the judge is settled the footer keeps offering "Setup".
+  const onward = step === 'done' ? { key: 'setup-done', label: '完了', onPress: () => finishSetup($) }
+    : step === 'jev' ? ((await read($, setupKey)).trim()
+        ? { key: 'setup-key-save', label: '保存して次へ', onPress: () => saveSetupKey($) }
+        : { key: 'setup-skip', label: 'Haiku だけで進む', onPress: () => settleJudge($, 'jev', 'haiku', 'Haiku 5.5 が判定します。Jev のキーは後から設定で追加できます。') })
+    : { key: 'setup-next', label: '次へ', onPress: async () => {
+        // Jev kept from before with its key gone: that is asked for, or every message would fail on it.
+        if (step === 'pick' && config.judge === 'jev' && !(await jevKey($).catch(() => undefined))) return goSetup($, 'jev', step)
+        // The judge is the one marked, or, where Haiku always judges, not asked about.
+        if (step === 'pick' || (step === 'range' && config.autoPicks === 'model')) await markSetupDone($)
+        await goSetup($, setupNext(step), step)
+      } }
+  const els = elsOf($, e)
+  const { Box, Input, Select, Svg } = els
+  const field = step === 'jev' ? (
+    <Input key="setup-key" placeholder="TypeSafe のキー" value={await read($, setupKey)} {...sends(e, '保存')}
+      onInput={v => update($, setupKey, () => v)}
+      onSubmit={async v => {
+        if (!v.trim()) return
+        await update($, setupKey, () => v)
+        await saveSetupKey($)
+      }} />
+  ) : step === 'handoff' ? (
+    <Select key="setup-skill" value={config.handoffSkill || '-'}
+      options={[
+        { value: '-', label: '標準（effortless）' },
+        ...[...new Set([...(config.handoffSkill ? [config.handoffSkill] : []), ...(await read($, installedSkills))])].map(name => ({ value: name, label: `/${name}` })),
+      ]}
+      onSelect={v => save('handoffSkill', v === '-' ? '' : v)} />
+  ) : null
+  const list = [...ways, ...steps]
+  const picked = list.findIndex(option => option.isPicked)
+  const actions = [
+    back ? ui.button(els, { key: 'setup-back', label: '戻る', onPress: go(back) }) : null,
+    ui.button(els, { ...onward, autoFocus: step === 'done' }, { kind: 'main', px: 14 }),
+    ui.closeButton(els, 'setup-close', go(null)),
+  ]
+  if (!els.hasCards || columnsOf(e) < 70) {
+    const now = step === 'range' ? ways[picked] : undefined
+    const words = step === 'jev' ? [JEV_SENDS, KEYS_FROM] : [says, now ? `${now.name}: ${now.says}` : '', step === 'pick' ? JEV_SENDS : '']
+    return wrappedPanel($, e, 'setup', counter ? `effortless の初期設定 ${counter} · ${title}` : `effortless の${title}`, words.filter(Boolean).join('\n'), [
+      list.length ? wrappedChoices($, e, list, picked, step === 'lean' ? { size: 'caption', px: 6 } : {}) : null,
+      field ? <Box key="setup-field" width={38} flexShrink={1}>{field}</Box> : null,
+      <Box flexGrow={1} />,
+    ], actions)
+  }
+  const t = ink()
+  const [at, of] = counter.split('/').map(Number)
+  const head = [
+    at && of
+      // The steps' place is as wide for four as for five, so the title beside it stays where it is.
+      ? ui.column(els, { key: 'setup-counter', paddingLeft: 14 / CELL, gap: 5 }, ui.small(els, t.mid, '初期設定'), ui.row(els, { width: 50 }, <Svg source={stepsSvg(of, at - 1)} alt={counter} width={of * 10} height={8} />))
+      : ui.iconCell(els, 'check', toneOf()),
+    ui.row(els, { key: 'setup-words', px: at ? 18 : 12, flexGrow: 1, flexShrink: 1, minWidth: 0 },
+      ui.twoLines(els, ui.text(els, t.hi, title, { weight: 'semibold', wrap: 'truncate' }), ui.text(els, t.mid, says, { size: 'footnote', wrap: 'truncate' })),
+      ui.help(els, [says])),
+    ui.row(els, { gap: 6, paddingRight: 8 / CELL }, actions),
+  ]
+  if (step === 'done') return ui.frame(els, 'setup', head)
+  const BODY = 60
+  return ui.frame(els, 'setup', [
+    ui.row(els, { height: ui.ROW_H }, head),
+    ui.row(els, { key: 'setup-controls', height: BODY, px: ways.length ? 8 : 14, gap: ways.length ? 8 : 14, paddingBottom: 0.4 },
+      ways.length ? ui.ways(els, columnsOf(e) < 80 ? ways.map(({ chart: _, ...way }) => way) : ways, picked, 52)
+        : steps.length ? ui.choices(els, steps, picked, { px: 16 })
+        : [
+            ui.row(els, { width: 256 }, field),
+            step === 'jev' && columnsOf(e) >= 82 ? ui.row(els, { flexShrink: 1, minWidth: 0 }, ui.small(els, t.mid, KEYS_FROM, { wrap: 'truncate' })) : null,
+          ]),
+  ], { height: ui.ROW_H + BODY + 2 })
+}
+
+// What the judge answers with: a level, and the model it would give the work to.
+const JUDGED: readonly (readonly [Effort, 'sonnet' | 'opus'])[] = [['low', 'sonnet'], ['medium', 'sonnet'], ['medium', 'opus'], ['high', 'sonnet'], ['high', 'opus'], ['xhigh', 'opus'], ['max', 'opus']]
+/** The levels each model can be picked at with these settings: every answer of the judge, put through the rules a message
+ * goes by. Mythos's is the one it takes over from Opus at. */
+export function plannedReach(cfg: { floor: Effort; ceiling: Effort; fableCeiling: Effort | 'same'; mythos: 'on' | 'off' }): Record<Lane, Effort[]> {
+  const reach: Record<Lane, Effort[]> = { sonnet: [], opus: [], mythos: [] }
+  const add = ({ lane, effort }: Done) => {
+    const goes = modelCapped(effort, laneModel(lane).id, cfg)
+    if (!reach[lane].includes(goes)) reach[lane].push(goes)
+  }
+  const chat = { warm: undefined, tokens: 0, saving: false, mythos: cfg.mythos === 'on' && mythosTakesOver(cfg) }
+  for (const [level, tier] of JUDGED) add(routeTo({ ...chat, need: bounded(level, cfg.floor, loosestCeiling(cfg)), tier }))
+  for (const effort of [...reach.opus]) {
+    const next = routeTo({ ...chat, need: 'low', failed: { lane: 'opus', effort } })
+    if (next.lane === 'mythos') add(next)
+  }
+  return reach
+}
+
+const MYTHOS_COSTS = 'Mythos の費用は Opus の 2〜4 倍で、プランによっては別に請求されます。'
+const HELPERS_SAYS = 'サブエージェントごとに、エフォートを選びます（原則 Medium 以上）。モデルは替えません。'
+const HAIKU_JUDGES = 'モデルも自動で選ぶときは、Jev を選んでいても Haiku が判定します。'
+
+/** The settings panel. Every control writes to a draft alone; Save applies it, the cross drops it. */
+async function settingsPanel($: EngineInterface, e: Band) {
+  const [draft, tested, held, checking, skillNames] = await Promise.all([read($, settingsDraft), read($, judgeTest), read($, settingsCard), read($, updateCheck), read($, installedSkills)])
+  // One an older version left open and this one no longer has is none.
+  const card = CARDS.find(c => c.id === held) ?? CARDS[0]!
+  const openCard = (to: SettingsCard) => async () => {
+    await update($, settingsCard, () => to)
+    $.ui.invalidate('ui.render')
+  }
+  const set = (field: keyof SettingsDraft) => async (value: string) => {
+    await update($, settingsDraft, d => ({ ...d, [field]: value }))
+    if (field === 'judge' || field === 'key') await endJudgeTest($)
+    $.ui.invalidate('ui.render')
+  }
+  const hiddenIn = (d: SettingsDraft) => (d.hide ?? config.hide.join(',')).split(',').filter(Boolean)
+  const shown = {
+    bias: draft.bias !== undefined ? Number(draft.bias) : config.bias,
+    floor: (draft.floor ?? config.floor) as Effort,
+    ceiling: (draft.ceiling ?? config.ceiling) as Effort,
+    fableCeiling: (draft.fableCeiling ?? config.fableCeiling) as JudgeConfig['fableCeiling'],
+    judge: (draft.judge ?? config.judge) as JudgeConfig['judge'],
+    handoffSkill: draft.handoffSkill ?? config.handoffSkill,
+    swampAt: draft.swampAt ?? String(config.swampAt),
+    layout: draft.layout ?? config.layout,
+    compactWith: draft.compactWith ?? config.compactWith,
+    handoffButton: draft.handoffButton ?? config.handoffButton,
+    autoHandoff: draft.autoHandoff ?? config.autoHandoff,
+    helpers: draft.helpers ?? config.helpers,
+    autoPicks: (draft.autoPicks ?? config.autoPicks) as JudgeConfig['autoPicks'],
+    mythos: (draft.mythos ?? config.mythos) as JudgeConfig['mythos'],
+    theme: draft.theme ?? config.theme,
+    appearance: draft.appearance ?? config.appearance,
+  }
+  const isRouting = shown.autoPicks === 'model'
+  const isDirty = isUnsaved(draft)
+  // The key the judge would use with this choice, so the panel, the Test and the judge name the same one.
+  const hasKey = shown.judge === 'jev' && Boolean(await jevKey($).catch(() => undefined))
+  const isShown = (part: Hideable) => !hiddenIn(draft).includes(part)
+  // On the draft as it is, not as it was drawn: two presses may come between one draw and the next.
+  const flip = (part: Hideable) => async () => {
+    await update($, settingsDraft, d => {
+      const hidden = hiddenIn(d)
+      return { ...d, hide: (hidden.includes(part) ? hidden.filter(h => h !== part) : [...hidden, part]).join(',') }
+    })
+    $.ui.invalidate('ui.render')
+  }
+  const turn = (field: 'helpers' | 'mythos') => async () => {
+    const now = await update($, settingsDraft, d => ({ ...d, [field]: (d[field] ?? config[field]) === 'on' ? 'off' : 'on' }))
+    // What Mythos costs is said at the press: a card over the switch would lie on Save.
+    if (field === 'mythos' && now.mythos === 'on') $.ui.toast(`effortless: ${MYTHOS_COSTS}`)
+    $.ui.invalidate('ui.render')
+  }
+  const test = async () => {
+    const [now, last] = await Promise.all([update($, settingsDraft, asIs), update($, judgeTest, asIs)])
+    if (last?.ok === null) return
+    const run = ++judgeTestRun
+    await update($, judgeTest, () => ({ ok: null, text: '' }))
+    $.ui.invalidate('ui.render')
+    const result = await testJudge($, (now.judge ?? config.judge) as JudgeConfig['judge'], now.key ?? '')
+    if (run !== judgeTestRun) return
+    await update($, judgeTest, () => result)
+    $.ui.invalidate('ui.render')
+  }
+  const testLabel = tested?.ok === null ? '確認中…' : '判定を試す'
+  const result = tested && tested.ok !== null ? { isGood: tested.ok, words: `${tested.ok ? '✓' : '✗'} ${tested.text}` } : null
+  const close = () => closeSettings($)
+  const found = checking.startsWith('found ') && (!ownVersion || isNewer(checking.slice(6), ownVersion)) ? checking.slice(6) : null
+  const install = async () => {
+    const card = await read($, updateCard)
+    await update($, updateCheck, () => 'idle')
+    if (card) void runUpdate($, card)
+    await close()
+  }
+  const lookUp = () => void checkUpdateNow($)
+  // "fork": this build comes from the AyumuIshihara/effortless fork, not upstream. Shown with an unread version too.
+  const version = ownVersion ? `v${ownVersion} fork` : 'fork'
+
+  type Option = { value: string; label: string; help?: string; key?: string }
+  const levels = EFFORTS.map(effort => ({ value: effort, label: EFFORT_LABELS[effort] }))
+  const SAME_OR_LEVELS = [{ value: 'same', label: 'ほかと同じ' }, ...levels]
+  const PICKS: Option[] = [{ value: 'effort', label: RANGE_NAMES[1], help: RANGE_SAYS.effort }, { value: 'model', label: RANGE_NAMES[2], help: RANGE_SAYS.model }]
+  const LEANS: Option[] = BIAS_WORDS.map((label, i) => ({ value: String(i - 2), label, help: LEAN_STOPS[i]![1], key: `bias${i}` }))
+  const LOOKS: Option[] = [{ value: 'auto', label: '自動', help: 'Claude Code の画面の明るさに合わせます。' }, { value: 'dark', label: 'ダーク' }, { value: 'light', label: 'ライト' }]
+  const LAYOUTS: Option[] = [{ value: 'default', label: 'ダッシュボード', help: '入力欄の上に帯を出します。' }, { value: 'minimal', label: '最小表示', help: '入力欄の下に、小さなボタンと文字を出します（VS Code とモバイルでは出しません）。帯は、通知があるときだけ出します。' }]
+  const SUMMARIZERS: Option[] = [{ value: 'haiku', label: 'Haiku 5.5' }, { value: 'session', label: '会話のモデル' }]
+  const SLOTS: Option[] = [{ value: 'advised', label: 'おすすめの時だけ' }, { value: 'always', label: '常に表示' }]
+  const JUDGES: Option[] = [{ value: 'haiku', label: 'Haiku だけ' }, { value: 'jev', label: 'Haiku + Jev' }]
+  const autoHandoffs = AUTO_HANDOFF_STEPS.map(s => ({ value: s, label: s === 'off' ? 'オフ' : `${s}% で消去して続ける` }))
+  const shares = SWAMP_STEPS.map(n => ({ value: String(n), label: `${n}%` }))
+  // The skills and commands installed here, to pick the handoff's writer from: no typing, no file paths.
+  const skills = [{ value: '-', label: '標準（effortless）' }, ...[...new Set([...(shown.handoffSkill ? [shown.handoffSkill] : []), ...skillNames])].map(name => ({ value: name, label: `/${name}` }))]
+  const setSkill = (value: string) => set('handoffSkill')(value === '-' ? '' : value)
+  const keyHint = hasKey ? 'キーは保存済み（貼り付けで変更）' : 'TypeSafe のキーを貼り付け'
+  const t = ink()
+
+  // The desktop app shows maxRows rows of 20 px and scrolls a taller band: the panel is 12 of them.
+  if (e.surface !== 'desktop' || columnsOf(e) < 88 || (typeof e.props.maxRows === 'number' ? e.props.maxRows : 12) < 12) {
+    // Everywhere else, and in a low or narrow pane: a page's controls in rows that wrap.
+    const isTerminal = e.surface === 'terminal'
+    const { Box, Text, Button, Select, Input, Link } = $.ui.resolve(e)
+    // The terminal's dropdown opens its list inside the wrapping row, which jumps the layout and is hard to click. There a
+    // short list is a row of buttons, the picked one boxed; a long one (the skills) stays a dropdown.
+    const pickOne = (key: string, label: string, value: string, options: Option[], onSelect: (value: string) => unknown) => isTerminal && options.length <= 6 ? (
+      <Box key={key} width="100%" flexDirection="row" flexWrap="wrap" columnGap={1} alignItems="center">
+        {label ? <Text key={`${key}-label`} color={t.mid}>{label}</Text> : null}
+        {options.map(o => o.value === value ? (
+          <Button key={o.key ?? `${key}-${o.value}`} variant="secondary" label={o.label} onPress={() => onSelect(o.value)} />
+        ) : (
+          <Button key={o.key ?? `${key}-${o.value}`} plain dimColor label={o.label} onPress={() => onSelect(o.value)} />
+        ))}
+      </Box>
+    ) : (
+      <Select key={key} {...(label ? { label } : {})} value={value} options={options.map(({ value, label }) => ({ value, label }))} onSelect={onSelect} />
+    )
+    const check = (key: string, label: string, isOn: boolean, onPress: () => unknown) => <Button key={key} plain dimColor={!isOn} label={checkLabel(isOn, label)} onPress={() => onPress()} />
+    // The desktop app's own main button is white, the one thing on the panel that is: there the word carries the accent.
+    const main = (key: string, label: string, onPress: () => unknown, hotkey?: string) => e.surface === 'desktop'
+      ? <Button key={key} variant="secondary" hotkey={hotkey} label={label} onPress={() => onPress()}><Text color={t.on} bold>{label}</Text></Button>
+      : <Button key={key} variant="primary" hotkey={hotkey} label={label} onPress={() => onPress()} />
+    const floorAndCeiling = [pickOne('settings-floor', 'エフォートの下限', shown.floor, levels, set('floor')), pickOne('settings-ceiling', '上限', shown.ceiling, levels, set('ceiling'))]
+    const pages: Record<SettingsCard, unknown[]> = {
+      effort: [
+        pickOne('settings-auto-picks', '自動で選ぶもの', shown.autoPicks, PICKS, set('autoPicks')),
+        isRouting ? check('settings-mythos', 'Mythos も使う', shown.mythos === 'on', turn('mythos')) : null,
+        pickOne('settings-bias', '傾向', String(shown.bias), LEANS, set('bias')),
+        isTerminal ? floorAndCeiling : <Box key="settings-range" flexShrink={0} flexDirection="row" columnGap={1}>{floorAndCeiling}</Box>,
+        pickOne('settings-fable-ceiling', 'Fable／Mythos の上限', shown.fableCeiling, SAME_OR_LEVELS, set('fableCeiling')),
+        check('settings-helpers-switch', 'サブエージェントのエフォートも自動', shown.helpers === 'on', turn('helpers')),
+      ],
+      handoff: [
+        pickOne('settings-skill', '引き継ぎのスキル', shown.handoffSkill || '-', skills, setSkill),
+        pickOne('settings-handoff-button', '引き継ぎのボタン', shown.handoffButton, SLOTS, set('handoffButton')),
+        pickOne('settings-auto-handoff', '自動の引き継ぎ', shown.autoHandoff, autoHandoffs, set('autoHandoff')),
+        pickOne('settings-compact-with', '圧縮のモデル', shown.compactWith, SUMMARIZERS, set('compactWith')),
+        check('show-box-swamp', '会話が長くなったときの通知', isShown('swamp'), flip('swamp')),
+        pickOne('settings-swamp', '通知する会話の使用率', shown.swampAt, shares, set('swampAt')),
+        check('show-box-hot', '利用上限が近づいたときの通知', isShown('hot'), flip('hot')),
+        check('show-box-cold', 'キャッシュが切れたときの通知', isShown('cold'), flip('cold')),
+      ],
+      show: [
+        pickOne('settings-layout', 'レイアウト', shown.layout, LAYOUTS, set('layout')),
+        pickOne('settings-appearance', '明るさ', shown.appearance, LOOKS, set('appearance')),
+        pickOne('settings-theme', '強調色', shown.theme, THEMES.map(value => ({ value, label: THEME_NAMES[value] })), set('theme')),
+        check('show-box-timer', 'キャッシュの残り時間', isShown('timer'), flip('timer')),
+        check('show-box-reason', '判定の理由', isShown('reason'), flip('reason')),
+        uninstallButton($, e),
+      ],
+      judge: [
+        pickOne('settings-judge-pick', '', shown.judge, JUDGES, set('judge')),
+        shown.judge === 'jev' ? <Box key="key-field" width={38} flexShrink={1}><Input key="settings-key" placeholder={keyHint} value={draft.key ?? ''} {...sends(e, '確定')} onInput={set('key')} onSubmit={set('key')} /></Box> : null,
+        <Button key="settings-judge-test" variant="secondary" dimColor={tested?.ok === null} label={testLabel} onPress={test} />,
+        result ? <Text key="settings-judge-result" color={result.isGood ? t.on : t.fault}>{result.words}</Text> : null,
+        <Text color={t.mid}>{JEV_SENDS}</Text>,
+        isRouting ? <Text color={t.mid}>{HAIKU_JUDGES}</Text> : null,
+      ],
+    }
+    return (
+      <Box key="settings" flexDirection="column" paddingX={1} backgroundColor={t.accent.face} borderStyle="round" borderColor={t.accent.edge}>
+        <Box key="settings-head" flexDirection="row" flexWrap="wrap" justifyContent="space-between" columnGap={2}>
+          <Box key="settings-title" flexShrink={0} flexDirection="row" alignItems="center" gap={1}>
+            <Text color={t.hi} bold>effortless 設定</Text>
+            <Text color={t.mid}>{version}</Text>
+          </Box>
+          <Box key="settings-actions" flexShrink={1} flexDirection="row" flexWrap="wrap" alignItems="center" columnGap={2}>
+            {checking === 'checking' ? <Text color={t.mid}>確認中…</Text>
+              : checking === 'newest' ? <Text color={t.mid}>最新の版です</Text>
+              : found ? main('settings-update', `${found} に更新`, install)
+              : <Button key="settings-check-update" plain dimColor label={checking === 'failed' ? '確認できませんでした · 再試行' : '更新を確認'} onPress={lookUp} />}
+            {/* A terminal without link support prints the whole address after the label, so there it copies instead. */}
+            {isTerminal ? (
+              <Button key="settings-bug" plain dimColor label="不具合を報告" onPress={async () => {
+                const r = await $.ui.copy({ text: REPORT_BUG_URL, surface: e.surface }).catch(() => ({ isCopied: false as const }))
+                $.ui.toast(r.isCopied ? `不具合の報告先をコピーしました: ${REPORT_BUG_URL}` : `effortless: 不具合の報告先: ${REPORT_BUG_URL}`)
+              }} />
+            ) : (
+              <Link href={REPORT_BUG_URL}><Text color={t.mid}>不具合を報告</Text></Link>
+            )}
+            {isDirty ? main('settings-save', '保存', () => saveDraft($), 's') : <Button key="settings-save" plain dimColor label="保存" onPress={() => {}} />}
+            <Button key="settings-close" plain label="✕" onPress={close} />
+          </Box>
+        </Box>
+        <Box key="settings-pages" flexDirection="row" flexWrap="wrap" columnGap={1}>
+          {CARDS.map(c => c === card ? (
+            <Button key={`settings-card-${c.id}`} variant="secondary" label={c.title} onPress={openCard(c.id)} />
+          ) : (
+            <Button key={`settings-card-${c.id}`} plain dimColor label={c.title} onPress={openCard(c.id)} />
+          ))}
+        </Box>
+        <Box key={`settings-${card.id}`} flexDirection="column">
+          <Text color={t.mid}>{card.about}</Text>
+          <Box flexDirection="row" flexWrap="wrap" columnGap={isTerminal ? 1 : 3} alignItems="center">
+            {pages[card.id]}
+          </Box>
+        </Box>
+      </Box>
+    )
+  }
+
+  const els = elsOf($, e)
+  const { Box, Text, Select, Input, Link } = els
+  // A row of a page: the name, then the control.
+  const setting = (name: string, control: unknown, width = 96) => ui.row(els, { height: 35 }, ui.row(els, { width }, ui.small(els, t.mid, name)), control as never)
+  const oneOf = (key: string, value: string, options: Option[], onSelect: (value: string) => unknown, look: Parameters<typeof ui.choices>[3] = {}) =>
+    ui.choices(els, options.map(o => ({ key: o.key ?? `${key}-${o.value}`, name: o.label.replace('（', '(').replace('）', ')'), label: o.label, onPress: () => onSelect(o.value), ...(o.help ? { help: [o.help] } : {}) })), options.findIndex(o => o.value === value), look)
+  // As wide as its words, unless told.
+  const select = (key: string, value: string, options: Option[], onSelect: (value: string) => unknown, width?: number) =>
+    ui.row(els, width ? { width } : {}, <Select key={key} value={value} options={options.map(({ value, label }) => ({ value, label }))} onSelect={onSelect} />)
+  const onOff = (key: string, words: string, isOn: boolean, onPress: () => unknown, lines: string[] = []) => ui.toggle(els, key, words, isOn, onPress, { help: lines })
+  // The right side's heading, level with the first row on the left.
+  const heading = (words: string, more: unknown = null, height = 35) => ui.row(els, { height, justifyContent: 'space-between' }, ui.small(els, t.mid, words), more as never)
+  const LEFT = 362
+  const page = (left: unknown[], right: unknown[]) => (
+    <Box key={`settings-${card.id}`} flexDirection="row" flexGrow={1} alignItems="stretch">
+      {ui.column(els, { width: LEFT, px: 16, py: 9 }, left as never)}
+      <Box width={1 / CELL} flexShrink={0} marginY={1.6} backgroundColor={t.line} />
+      {ui.column(els, { px: 14, py: 9, flexGrow: 1, flexShrink: 1, minWidth: 0 }, right as never)}
+    </Box>
+  )
+  const drawn = async (): Promise<unknown> => {
+    if (card.id === 'effort') {
+      const v = await snap($)
+      const now = v.modelNow ? { lane: v.modelNow, effort: effortNext(v, v.modelNow) } : undefined
+      const reach = plannedReach(shown)
+      const at = (lane: ModelKey) => (now?.lane === lane && now.effort ? { now: now.effort } : {})
+      const app = MODELS.find(m => m.key === v.appModel)
+      const isPicked = app !== undefined && app.key !== 'haiku' && !v.pausedNow
+      const alone = isPicked ? [...new Set(EFFORTS.map(effort => modelCapped(bounded(effort, shown.floor, loosestCeiling(shown)), app.id, shown)))] : []
+      const rows: (PlanRow & { name: string; says: string; isOff?: boolean })[] = isRouting
+        ? [
+            { name: 'Mythos', says: now?.lane === 'mythos' ? '費用は Opus の 2〜4 倍です。' : `${mythosTakesOver(shown) ? 'Opus の Max でうまくいかなかったとき' : 'メッセージで指定したときだけ'}（費用は 2〜4 倍）`, reach: reach.mythos, isOff: shown.mythos !== 'on', ...at('mythos') },
+            { name: 'Opus', says: '設計や、原因の分からない不具合', reach: reach.opus, ...at('opus') },
+            { name: 'Sonnet', says: 'やり方の決まった仕事', reach: reach.sonnet, ...at('sonnet') },
+          ]
+        : [{ name: app?.label ?? 'モデル', says: isPicked || !app ? 'モデルは、アプリで選んだまま' : app.key === 'haiku' ? NOT_ON_HAIKU : v.auto ? '自動は一時停止中' : '自動をオンにしても一時停止します', reach: alone, ...(app ? at(app.key) : {}) }]
+      // Where Auto picks the model too, the range is that of a chat with no cache to keep; and on another model in the app it
+      // picks none.
+      const appId = await $.session.model().catch(() => '')
+      const title = !isRouting ? 'この設定で選ばれる範囲' : !appId || isBetween(laneOf(appId)) ? '新しい会話で選ばれる範囲' : 'Opus・Sonnet のときの範囲'
+      return page([
+        setting('自動で選ぶもの', oneOf('settings-auto-picks', shown.autoPicks, PICKS, set('autoPicks'))),
+        setting('傾向', oneOf('settings-bias', String(shown.bias), LEANS, set('bias'), { size: 'caption', px: 6 })),
+        setting('エフォート', [select('settings-floor', shown.floor, levels, set('floor')), ui.row(els, { px: 10 }, ui.small(els, t.mid, '〜')), select('settings-ceiling', shown.ceiling, levels, set('ceiling'))]),
+        setting('Fable／Mythos', select('settings-fable-ceiling', shown.fableCeiling, SAME_OR_LEVELS.map(o => ({ ...o, label: o.value === 'same' ? '上限はほかと同じ' : `上限は ${o.label}` })), set('fableCeiling'))),
+        onOff('settings-helpers-switch', 'サブエージェントのエフォートも自動', shown.helpers === 'on', turn('helpers'), [HELPERS_SAYS]),
+      ], [
+        heading(title, isRouting ? onOff('settings-mythos', 'Mythos も使う', shown.mythos === 'on', turn('mythos')) : null, 28),
+        planOf(els, rows, v.isUltra),
+      ])
+    }
+    if (card.id === 'handoff') {
+      return page([
+        setting('引き継ぎのスキル', select('settings-skill', shown.handoffSkill || '-', skills, setSkill, 200), 118),
+        setting('引き継ぎのボタン', select('settings-handoff-button', shown.handoffButton, SLOTS, set('handoffButton')), 118),
+        setting('自動の引き継ぎ', select('settings-auto-handoff', shown.autoHandoff, autoHandoffs, set('autoHandoff'), 200), 118),
+        setting('圧縮のモデル', oneOf('settings-compact-with', shown.compactWith, SUMMARIZERS, set('compactWith')), 118),
+      ], [
+        heading('通知'),
+        ui.row(els, { height: 30, justifyContent: 'space-between' }, onOff('show-box-swamp', '会話が長くなったとき', isShown('swamp'), flip('swamp')), select('settings-swamp', shown.swampAt, shares, set('swampAt'))),
+        onOff('show-box-hot', '利用上限が近づいたとき', isShown('hot'), flip('hot')),
+        onOff('show-box-cold', 'キャッシュが切れたとき', isShown('cold'), flip('cold')),
+      ])
+    }
+    if (card.id === 'show') {
+      return page([
+        setting('レイアウト', oneOf('settings-layout', shown.layout, LAYOUTS, set('layout'))),
+        setting('明るさ', oneOf('settings-appearance', shown.appearance, LOOKS, set('appearance'))),
+        setting('強調色', ui.row(els, { gap: 6, marginLeft: -3 / CELL }, THEMES.map(theme => ui.iconButton(els, { key: `settings-theme-${theme}`, label: `${THEME_NAMES[theme]}${theme === shown.theme ? '（選択中）' : ''}`, onPress: () => set('theme')(theme), help: [THEME_NAMES[theme]] }, swatchSvg(accentOf(theme, t.isLight), theme === shown.theme), 20)))),
+      ], [
+        heading('帯に出す項目'),
+        onOff('show-box-timer', 'キャッシュの残り時間', isShown('timer'), flip('timer')),
+        onOff('show-box-reason', '判定の理由', isShown('reason'), flip('reason')),
+        <Box flexGrow={1} />,
+        ui.row(els, { height: 30, justifyContent: 'space-between' }, ui.small(els, t.mid, `effortless ${version}`),
+          checking === 'checking' ? ui.small(els, t.mid, '確認中…')
+            : checking === 'newest' ? ui.small(els, t.mid, '最新の版です')
+            : found ? ui.button(els, { key: 'settings-update', label: `${found} に更新`, onPress: install })
+            : ui.button(els, { key: 'settings-check-update', label: checking === 'failed' ? '確認できませんでした · 再試行' : '更新を確認', onPress: lookUp }, { kind: 'quiet', hangs: true })),
+        ui.row(els, { height: 30, justifyContent: 'space-between' }, ui.row(els, { key: 'settings-bug' }, <Link href={REPORT_BUG_URL}><Text size="footnote" color={t.mid} hover={{ color: t.hi }}>不具合を報告</Text></Link>), uninstallButton($, e, true)),
+      ])
+    }
+    return page([
+      setting('判定', oneOf('settings-judge-pick', shown.judge, JUDGES, set('judge'))),
+      shown.judge === 'jev' ? setting('キー', ui.row(els, { width: 240 }, <Input key="settings-key" placeholder={keyHint} value={draft.key ?? ''} onInput={set('key')} onSubmit={set('key')} />)) : null,
+      setting('動作確認', ui.button(els, { key: 'settings-judge-test', label: testLabel, onPress: test })),
+      result ? <Text key="settings-judge-result" size="footnote" color={result.isGood ? t.on : t.fault} maxLines={3}>{result.words}</Text> : null,
+    ], [<Box height={0.4} />, ...[...card.about.split(/(?<=。)/), JEV_SENDS, ...(isRouting ? [HAIKU_JUDGES] : [])].map(words => <Box paddingBottom={0.6}><Text size="footnote" color={t.mid}>{words}</Text></Box>)])
+  }
+
+  return ui.frame(els, 'settings', [
+    ui.row(els, { key: 'settings-head', height: ui.ROW_H },
+      ui.row(els, { key: 'settings-title', gap: 7, paddingLeft: 16 / CELL, paddingRight: 14 / CELL }, ui.text(els, t.hi, 'effortless', { weight: 'semibold' }), ui.text(els, t.mid, '設定', { size: 'footnote' })),
+      ui.tabs(els, CARDS.map(c => ({ key: `settings-card-${c.id}`, name: c.title, onPress: openCard(c.id), help: [c.about] })), CARDS.indexOf(card), ui.ROW_H),
+      <Box flexGrow={1} />,
+      ui.row(els, { key: 'settings-actions', gap: 6, paddingRight: 8 / CELL }, [
+        // Nothing to save: the word keeps its place, and is no button.
+        isDirty ? ui.button(els, { key: 'settings-save', label: '保存', onPress: () => saveDraft($), hotkey: 's' }, { kind: 'main', px: 14 }) : ui.row(els, { px: 15 }, ui.text(els, t.dot, '保存', { size: 'footnote' })),
+        ui.closeButton(els, 'settings-close', close),
+      ])),
+    ui.line(els),
+    await drawn() as never,
+  ], { height: 240 })
+}
+
+/** The settings' chart: the levels down each model's row it can be picked at, the one in use lit and said. */
+function planOf(els: ui.Els, rows: readonly (PlanRow & { name: string; says: string; isOff?: boolean })[], isUltra: boolean) {
+  const { Box, Svg } = els
+  const t = ink()
+  const HEAD = 18
+  const placed = (left: number, top: number, child: unknown, width?: number) => (
+    <Box position="absolute" left={left / CELL} top={top / 20} {...(width ? { width: width / CELL, justifyContent: 'center' } : {})}>{child as never}</Box>
+  )
+  return (
+    <Box key="settings-plan" position="relative" flexShrink={0} width={PLAN_W / CELL} height={(HEAD + planHeight(rows.length) + 18) / 20}>
+      {placed(0, HEAD, <Svg source={planSvg(rows, isUltra)} alt={rows.map(r => `${r.name}: ${r.reach.map(effort => EFFORT_LABELS[effort]).join('・') || 'なし'}${r.now ? `（今は ${EFFORT_LABELS[r.now]}）` : ''}`).join('、')} width={PLAN_W} height={planHeight(rows.length)} />)}
+      {EFFORTS.map((effort, i) => placed(PLAN.left + i * PLAN.step - 35, 0, ui.small(els, t.mid, EFFORT_LABELS[effort]), 70))}
+      {rows.map((r, i) => [
+        placed(0, HEAD + PLAN.top + i * PLAN.row - 9, ui.small(els, r.isOff ? t.low : t.hi, r.name)),
+        placed(PLAN.left - 4, HEAD + PLAN.top + i * PLAN.row + 8, ui.small(els, r.isOff ? t.low : t.mid, [r.now ? effortsIn(els, `今は ${EFFORT_LABELS[r.now]}。`, isUltra) : '', r.says])),
+      ])}
     </Box>
   )
 }
@@ -7139,8 +7365,9 @@ export const register: Register = (on, options) => {
   wordsBegun = false
   wordsComing = Promise.resolve()
   olderIn = undefined
-  // Reads under way from an earlier load hold nothing here; the card starts over with this load.
+  // Reads and saves under way from an earlier load hold nothing here; the card starts over with this load.
   settingsAskingSince = undefined
+  draftSaving = null
   settingsAskTurnedAway = false
   savedCard = 0
   settingsRead = false
@@ -7250,6 +7477,7 @@ export const register: Register = (on, options) => {
       const compacted = async () => {
         compactsHeard++
         chatCut = true
+        await update($, swampHiddenAt, () => null)
         await dropHold($, await $.session.id().catch(() => ''))
       }
       // A subagent's own compaction, the session's model by choice: Claude Code's own. Awaited wherever it is returned,
@@ -7316,33 +7544,39 @@ export const register: Register = (on, options) => {
       await update($, isCompacting, () => false)
       await update($, handoffCard, card => (card?.kind === 'compacting' ? null : card))
     }
+    // Nor does a look for a new version: its button would say it is at it for good.
+    void update($, updateCheck, cur => (cur === 'checking' ? 'idle' : cur)).catch(() => undefined)
     // A start may come for each command before a chat's first message: the request it left is read at the next draw.
     settingsAskPending = true
     // Everything the first draw needs, asked for at once: one after the other they held the start (and with it the
     // band) for a second or more. What the draw does not need runs after, unawaited.
     let isAutoUnread = false
-    // After a reload, what this chat had, whatever another has set since.
-    const heldPicks = (await read($, autoPicks)) ?? picksHere
+    // After a reload, what this chat had, whatever another has set since. Its Auto and its pick too, once it has had an answer.
+    const [picksKept, answered] = await Promise.all([read($, autoPicks), read($, cacheMemo)])
+    const isUnderWay = picksKept !== null && answered !== null
+    const heldPicks = picksKept ?? picksHere
     if (heldPicks) await holdPicks($, heldPicks)
     const [sid, , storedAuto, storedPick, setupDone] = await Promise.all([
       $.session.id().catch(() => '?'),
       syncSettings($),
-      // Asked once more where they cannot be read: Auto switched off would be on again, and the guide open again.
-      $.store.get('isAuto').catch(() => $.store.get('isAuto')).catch(() => {
+      // The app holds the first message till the start is over, so none of these is waited for long.
+      isUnderWay ? null : keptValue($, 'isAuto').catch(() => {
         isAutoUnread = true
         return null
       }),
-      $.store.get('pick').catch(() => $.store.get('pick')).catch(() => null) as Promise<Pick | null>,
-      $.store.get('setupDone').catch(() => $.store.get('setupDone')).catch(() => true),
+      isUnderWay ? null : (keptValue($, 'pick').catch(() => null) as Promise<Pick | null>),
+      keptValue($, 'setupDone').catch(() => true),
     ])
     // Which chat this load serves, and when it started: each chat has its own render log.
     loadedSession = String(sid).slice(0, 8)
     await Promise.all([
       typeof storedAuto === 'boolean' ? update($, isAuto, () => storedAuto) : null,
-      // Auto off means the effort you chose should still be the one in force.
-      storedAuto === false && storedPick && EFFORTS.includes(storedPick.effort) ? update($, pick, () => storedPick).then(() => { pickCarried = true }) : null,
+      // Auto off means the effort you chose should still be the one in force. One Auto chose was for that chat's messages: the
+      // app's own goes out, and Auto switched on again here starts with none.
+      storedAuto === false && storedPick?.by === 'manual' && EFFORTS.includes(storedPick.effort) ? update($, pick, () => storedPick).then(() => { pickCarried = { app: null } }) : null,
+      isUnderWay ? Promise.all([read($, pick), read($, appEffort)]).then(own => { pickCarried = carriedOver(...own) }) : null,
       // The first time the mod runs, the setup guide opens above the prompt.
-      setupDone !== true ? update($, setupStep, () => 'pick').then(() => update($, setupPending, () => true)) : null,
+      setupDone !== true ? goSetup($, 'range').then(() => update($, setupPending, () => true)) : null,
     ])
     if (isAutoUnread) $.ui.toast('effortless: 自動のオン・オフを読み込めませんでした。この会話では自動がオンです。')
     // The command file lists /effortless before the session starts; registering it here makes plain /effortless the
@@ -7381,7 +7615,7 @@ export const register: Register = (on, options) => {
     }
     if (isKept && !handoffOutlived) handoffOutlives($)
     // What the person set goes on past a /clear. A chat opened again has its own.
-    const past = e.reason === 'clear' ? Promise.all([read($, isAuto), read($, pick), read($, saveUntil)]) : undefined
+    const past = e.reason === 'clear' ? Promise.all([read($, isAuto), read($, pick), read($, saveUntil), read($, isUltra).catch(() => null), read($, appEffort).catch(() => null)]) : undefined
     if (e.reason !== 'unload') {
       // No cache holds the next chat yet, and nothing was answered there. Of one opened again its start tells.
       if (e.reason === 'clear') {
@@ -7392,7 +7626,11 @@ export const register: Register = (on, options) => {
         cacheLane = lastLane = undefined
         chatCut = true
       }
+      chatsEnded++
       lastWork = undefined
+      // How full the chat was, and what a reading begun in it still comes back with, are not the next one's.
+      lastContext = null
+      contextTaken = ++usageAsked
       // The end of the chat handed off may be told once the handoff is in the next one: what it brings is that one's.
       if (e.sessionId !== handoffChat) workCarried = undefined
       // What waited for the end of a turn there is not for this one's, and no request has gone out here yet.
@@ -7412,7 +7650,7 @@ export const register: Register = (on, options) => {
         if (e.reason === 'clear' && !handoffClearHeard) handoffOtherCleared = true
       }
     }
-    pastChat = await past?.then(([auto, held, until]) => ({ isAuto: auto, pick: held, saveUntil: until }), () => undefined)
+    pastChat = await past?.then(([auto, held, until, ultra, effort]) => ({ isAuto: auto, pick: !auto && held?.by === 'manual' ? held : null, saveUntil: until, isUltra: ultra, appEffort: effort }), () => undefined)
     if (e.reason !== 'unload' && e.sessionId === handoffChat && handoffPhase !== 'idle' && handoffPhase !== 'clearing' && !handoffOutlived)
       await callOffHandoff($, late ? '取り消しました: 作成中に会話が消去されました' : mayClearLate() ? `取り消しました: 会話を離れました。${CLEAR_PENDING}` : `取り消しました: 会話を離れたため、${handoffPhase === 'ready' ? '' : '何も書かず、'}消去もしていません`).catch(() => undefined)
     // The last message's words may not be written yet, or were refused twice: once more, as no next message comes.
@@ -7472,9 +7710,12 @@ export const register: Register = (on, options) => {
       await Promise.all([
         update($, isAuto, () => past.isAuto),
         update($, saveUntil, () => past.saveUntil),
+        update($, isUltra, () => past.isUltra),
+        update($, appEffort, () => past.appEffort),
         update($, autoPicks, () => picksHere ?? null),
-        past.isAuto ? null : update($, pick, () => past.pick),
+        past.pick && update($, pick, () => past.pick),
       ]).catch(() => undefined)
+      pickCarried = carriedOver(past.pick, past.appEffort)
     }
     // One opened again goes by its own cache, whatever chat this window had open before (that one's end may be told after this).
     const isAgain = r.source === 'resume' || r.source === 'fork'
@@ -7625,6 +7866,35 @@ export const register: Register = (on, options) => {
     return result
   })
 
+  // Whether ultracode is on. The app's switch is a setting, told of here as it is pressed. Only a change of it counts:
+  // /effort ultracode goes over the setting and leaves it as it was. Or a chat not told yet: this module goes on into the
+  // next one, what is kept with a chat does not.
+  on('settings.read', async ($, e, next) => {
+    const result = await next(e)
+    if (e.source === undefined && result.value) {
+      const is = result.value.ultracode === true
+      const isNews = (ultraSetting !== undefined && ultraSetting !== is) || (await read($, isUltra).catch(() => null)) === null
+      // Not written, it is still news at the next read.
+      if (!isNews || (await ultraIs($, is)) !== undefined) ultraSetting = is
+    }
+    return result
+  })
+  on('command.run', { command: 'effort' }, async ($, e, next) => {
+    const result = await next(e)
+    const said = 'text' in result ? /^Ultracode (on|off)\b/.exec(result.text ?? '') : null
+    if (said) await ultraIs($, said[1] === 'on')
+    return result
+  })
+  // However it was switched, Claude is told with the next message, and again after a /clear or a compaction.
+  on('prompt.attachment', { type: 'ultra_effort_enter' }, async ($, e, next) => {
+    if (e.agentId === undefined) await ultraIs($, true)
+    return next(e)
+  })
+  on('prompt.attachment', { type: 'ultra_effort_exit' }, async ($, e, next) => {
+    if (e.agentId === undefined) await ultraIs($, false)
+    return next(e)
+  })
+
   // /effortless is a command file in the plugin (commands/effortless.md), so the app lists it before the session has
   // started; this hook answers it, and the file's text never reaches the model. Both spellings the app may use.
   on('command.run', async ($, e, next) => {
@@ -7656,8 +7926,8 @@ export const register: Register = (on, options) => {
     }
     if (!isOwn) return next(e)
     if (arg === 'update') {
-      // Asking is a decision to look, past a Later pressed earlier (as Check for updates in Settings).
-      await $.store.set('updateHidden', null).catch(() => undefined)
+      // As Check for updates in Settings.
+      await forgetLater($)
       // An Updated or failed card left from earlier would make the look skip itself; so would an updating card no
       // update runs behind (left by a reload mid-update).
       if (updateRunning) {
@@ -7680,8 +7950,8 @@ export const register: Register = (on, options) => {
     // A test aid: marks the cache cold now, so the Compact button can be tried without waiting out the hour.
     if (arg === 'hot') {
       // Shows the running-hot band now, to try it: the next check puts back the real figures.
-      await update($, hotHidden, () => null)
-      await $.store.set('hotClosed', null).catch(() => undefined)
+      hotClosed = null
+      void keep($, 'hotClosed', null)
       await update($, hot, () => ({ kind: 'five_hour', percent: 82, resetsAt: new Date(Date.now() + 2 * 3600_000).toISOString() }))
       $.ui.invalidate('ui.render')
       return { text: '利用上限の帯を試しに表示しました。実際に上限が近くなければ、次の確認で消えます。' }
@@ -7697,7 +7967,7 @@ export const register: Register = (on, options) => {
       await update($, swampHiddenAt, () => null)
       await update($, swamped, () => SWAMP_TOKENS)
       $.ui.invalidate('ui.render')
-      return { text: 'コンテキスト増加の帯を試しに表示しました。実際に増えていなければ、次の確認で消えます。' }
+      return { text: '会話が長くなったときの帯を試しに表示しました。実際に長くなければ、次の確認で消えます。' }
     }
     if (arg === 'save') return { text: await toggleSave($) }
     if (arg === 'handoff off') {
@@ -7718,7 +7988,7 @@ export const register: Register = (on, options) => {
         const percent = await autoShare($)
         if (chat && percent !== undefined) {
           const quietBelow = holdAuto(chat, percent)
-          return { text: `待機中の引き継ぎはありません。この会話では、${quietBelow > 100 ? '次に圧縮する' : `コンテキストが ${quietBelow}% になる`}まで自動の引き継ぎを行いません。` }
+          return { text: `待機中の引き継ぎはありません。この会話では、${quietBelow > 100 ? '次に圧縮する' : `会話の使用率が ${quietBelow}% になる`}まで自動の引き継ぎを行いません。` }
         }
       }
       return { text: '取り消す引き継ぎはありません。' }
@@ -7768,6 +8038,7 @@ export const register: Register = (on, options) => {
             const now = laneDownUntil.size ? await $.clock.now() : 0
             return LANES.filter(lane => isResting(lane, now)).map(lane => `${laneModel(lane).long}（あと ${Math.ceil((laneDownUntil.get(lane)! - now) / 60_000)} 分）`).join('、') || 'なし'
           })()}`,
+          `Ultracode: ${await read($, isUltra) ?? '不明'}`,
           `圧縮のモデル: ${config.compactWith}${lastHaikuCompact ? `、Haiku での最後の圧縮 ${ago(lastHaikuCompact)}` : ''}`,
           // Why an auto handoff would not be written now, and the share this chat is held below.
           `自動の引き継ぎ: ${config.autoHandoff}、止めている理由 ${[await autoHeld($), autoPaused() ? `人の入力が無いまま、自動の引き継ぎを ${autoRuns} 回続けた` : '', settingsRead ? (autoUnreadMoves === chatMoves ? autoUnread : '') : '設定をまだ読み取れていない'].filter(Boolean).join('と、') || 'なし'}、この会話で行わない範囲 ${(await heldBelow($, await $.session.id().catch(() => ''))) ?? '確認できず、100'}% 未満`,
@@ -7784,7 +8055,7 @@ export const register: Register = (on, options) => {
     if (arg === 'setup') {
       // Another chat may have saved since: the guide starts from what is kept.
       await syncSettings($)
-      await update($, setupStep, () => 'pick')
+      await goSetup($, 'range')
       $.ui.invalidate('ui.render')
       return { text: '入力欄の上に初期設定を開きました。' }
     }
@@ -7876,8 +8147,9 @@ ${out}.md と .json に保存しました` }
     // Only the app's reminders, nothing the person wrote: the effort in force stays rather than the judge guessing.
     if (!text && !e.attachments?.length) return next(e)
     if (!wantsEffort) {
-      // Not known as work of Auto's: a later "still broken" is not about what came before it.
+      // Not known as work of Auto's: a later "still broken" is not about what came before it, nor does "go" go on from that.
       lastWork = undefined
+      pickPassed = true
       return next(e)
     }
     // On a model where an effort change rewrites the cache, Auto waits instead of judging.
@@ -7889,7 +8161,10 @@ ${out}.md と .json に保存しました` }
       await leaveRoute($, true)
     }
     const heldTo = await routeNow($, modelId)
-    if (!cacheSafe(modelId) && keyOf(modelId) !== 'haiku') return next(e)
+    if (!cacheSafe(modelId) && keyOf(modelId) !== 'haiku') {
+      pickPassed = true
+      return next(e)
+    }
     // Auto picks the model of this message too, unless the person picked one in the app for this chat.
     const isRouting = picksModel(modelId) && heldTo?.why !== 'pinned'
     const lane = isRouting ? (heldTo?.lane ?? laneOf(modelId)!) : undefined
@@ -7924,7 +8199,7 @@ ${text}` : text
       if (to && !isDown) await goTo($, to)
       if (!isLower) await choose($, applied, to && !isDown && from && to.lane !== from ? { fromLane: from, toLane: to.lane } : undefined)
     }
-    if (before && before.by !== 'manual' && !e.attachments?.length && !slash && isFollowUp(text) && keepsEffort(text, await recentContext($).catch(() => ''))) {
+    if (before && before.by !== 'manual' && !pickPassed && !e.attachments?.length && !slash && isFollowUp(text) && keepsEffort(text, await recentContext($).catch(() => ''))) {
       const stays = staysAt(before, (await read($, saveUntil)) !== null, true)
       if (stays !== before) await putInForce(stays)
       await countPrompt($, stays.effort, undefined, 0, 0)
@@ -7947,11 +8222,6 @@ ${text}` : text
 
     let note: string | undefined
     judgeStartedAt = await $.clock.now().catch(() => Date.now())
-    judgeEndedAt = null
-    renderLog.push(`${new Date().toISOString()} ${loadedSession} glow: start`)
-    drawGlowSteps($, 0, JUDGE_RISE_MS)
-    // The band is drawn again as the judge starts, so the rise is placed by the clock from the first frame.
-    $.ui.invalidate('ui.render')
     await update($, isJudging, () => true)
     try {
       const inUse = await sessionModel($)
@@ -7964,7 +8234,6 @@ ${text}` : text
         why: '',
         by: 'manual',
       }, isRouting ? text : undefined)
-      await endJudgeGlow($, 'verdict')
       const ms = Date.now() - startedAt
       void proof(
         $,
@@ -8041,8 +8310,6 @@ ${text}` : text
         await tellRoute($, verdict, said && said !== 'low' ? work : undefined)
       }
     } finally {
-      // A judge that failed or threw ends the glow here.
-      await endJudgeGlow($, 'end')
       await update($, isJudging, () => false)
     }
     return next(note ? { ...e, context: [...(e.context ?? []), note] } : e)
@@ -8059,6 +8326,12 @@ ${text}` : text
   on('classic.PostModelSwitch', async ($, e, next) => {
     const result = await next(e)
     await modelIs($, e.to_model)
+    // The app keeps an effort for each model: this one's is told by the next request, and is no change the person made. (With
+    // none known to compare with, as in a new window, the app's own still wins: see pickCarried.)
+    if (bareId(e.from_model) !== bareId(e.to_model)) {
+      if (pickCarried?.app) pickCarried = undefined
+      await update($, appEffort, () => null)
+    }
     // The person picked a model for a chat Auto picks for: that one answers it from here on. (So does Opus where fast mode
     // brings the app up to it, a command as well: only Opus is fast.) "sdk" is the desktop app's picker, but also its own
     // set-up of the model before the chat's first request, and nothing tells the two apart there.
@@ -8133,23 +8406,28 @@ ${text}` : text
       const isFirst = engineEffort === undefined
       const isByPerson = !isFirst && seen !== engineEffort
       engineEffort = seen
-      // The first effort seen is the app's setting; a change the mod did not make is the person's.
-      if (isFirst || isByPerson) await update($, appEffort, () => seen)
-      // A new chat with Auto off starts from the pick kept from the last chat; the effort the app is on now is the
-      // person's (they may have set it before this first prompt), so it wins. A pick made in this chat stays.
-      const takesApp = isFirst && pickCarried && !(await read($, isAuto)) && (await read($, pick))?.effort !== seen
+      // The first effort seen is the app's setting; a change the mod did not make is the person's. Shown where Auto is not at
+      // work; another chat of this window, opened again, may not have it yet.
+      if ((await read($, appEffort)) !== seen) await update($, appEffort, () => seen)
+      // A new chat with Auto off starts from the pick kept from the last chat; an effort the person has set in the app since,
+      // before this first prompt, wins. A pick made in this chat stays.
+      const wasAuto = await read($, isAuto)
+      const before = pickCarried
+      pickCarried = undefined
+      const takesApp = isFirst && before && !wasAuto && seen !== before.app && (await read($, pick))?.effort !== seen
       if (isByPerson || takesApp) {
         await update($, isAuto, () => false)
         // This request goes to the app's model already.
         const left = to
         to = undefined
         await leaveRoute($)
-        const isAutoKept = await keep($, 'isAuto', false)
-        const isPickKept = await choose($, { model: await sessionModel($), effort: seen, why: 'アプリの操作で選択', by: 'manual' })
-        if (!isAutoKept || !isPickKept) $.ui.toast(AUTO_NOT_KEPT)
+        const isAutoKept = keep($, 'isAuto', false)
+        const { isKept } = await choose($, { model: await sessionModel($), effort: seen, why: 'アプリの操作で選択', by: 'manual' })
+        if (!(await allKept($, isAutoKept, isKept))) $.ui.toast(AUTO_NOT_KEPT)
         void proof($, `request ${e.index}: you set effort ${seen} yourself, Auto off`)
         // The app has no event for its effort picker: this is the first request after the pick, so say it plainly.
-        $.ui.toast(`effortless: ${EFFORT_LABELS[seen as Effort] ?? seen} を手動で選んだため、自動をオフにしました。${left ? backToApp(e.model) : ''}自動に戻すには、自動をオンにしてください。`)
+        const level = EFFORT_LABELS[seen as Effort] ?? seen
+        $.ui.toast(wasAuto ? `effortless: ${level} を手動で選んだため、自動をオフにしました。${left ? backToApp(e.model) : ''}自動に戻すには、自動をオンにしてください。` : `effortless: エフォートを、アプリで選んでいる ${level} に合わせました。`)
         return yield* send()
       }
     }
@@ -8213,98 +8491,62 @@ ${text}` : text
     return result
   })
 
-  // The only desktop UI: the effort in use, as purple text in the prompt footer, under the chat box, and a small
-  // button that switches Auto off and on. A Button cannot be coloured and the footer draws no outline or tint, so
-  // plain Text is what is purple. While the judge decides it says "判定中…", for a moment after Auto switches the level it says
-  // "Low → High", and while Auto is off it says "Off" in the dim colour. Auto is switched with /effortless auto.
+  // The minimal look: in the prompt footer, under the chat box, a button that switches Auto off and on, the settings and the
+  // handoff, then what the chat runs at. While the judge decides that says "判定中…", and for a moment after a switch
+  // "Sonnet Medium → Opus High", in the accent.
   on('ui.render', { component: 'SessionMode' }, async ($, e, next) => {
     // The dashboard look keeps all of this in the band above the prompt; the app's own footer shows.
     if (e.surface !== 'desktop' || config.layout === 'default') return next(e)
-    const { Box, Text, Button } = themedEls($.ui.resolve(e))
+    const { Box, Text, Button } = $.ui.resolve(e)
+    const t = inkOnApp()
     const v = await snap($)
-    const handoffNow = (await read($, handoffStage)) !== null
-    // Haiku's handoff advice, shown on ⇥ the way the dashboard lights its Handoff: not while a handoff runs.
-    const advised = !handoffNow && (await adviceShown($)) !== null
-    const needsSetup = await read($, setupPending)
-    const effortNow = effortOf(v, v.modelNow ?? 'sonnet')
-    // Save mode paints the level in the running-hot band's ember until the limit resets.
-    const saving = (await read($, saveUntil)) !== null
+    const isHandingOff = (await read($, handoffStage)) !== null
+    // Haiku's handoff advice lights the button the way it does on the dashboard: not while a handoff runs.
+    const isAdvised = !isHandingOff && (await adviceShown($)) !== null
+    const effort = effortNext(v, v.modelNow ?? 'sonnet')
+    const { words } = nameCell(v, effort)
+    const left = !v.judging && v.switchedNow ? `${levelText(v.switchedNow.fromLane, v.switchedNow.from)} →` : ''
     const label = v.judging
       ? '判定中…'
       : v.switchedNow
-        ? `${levelText(v.switchedNow.fromLane, v.switchedNow.from)} → ${levelText(v.switchedNow.toLane, v.switchedNow.to)}`
-        : effortNow
-          ? levelText(v.routed?.lane, effortNow)
-          : '自動'
+        ? levelText(v.switchedNow.toLane, v.switchedNow.to)
+        : `${words.join(' ')}${v.auto && v.pausedNow ? ' · 自動は一時停止中' : !v.auto && !effort && v.modelNow && v.modelNow !== 'haiku' ? ` · ${AS_APP}` : ''}`
+    // While ultracode is on, the effort in force is in every colour; the one it came from is not.
+    const parts = v.isUltra ? [left, ...label.split(EFFORT_WORD).map(part => part.trim())] : [left ? `${left} ${label}` : label]
+    const color = v.switchedNow ? t.on : isHeldDown(v) ? t.warn : undefined
+    const warmth = v.cacheNow === null ? undefined : cacheColor(v.cacheNow, t)
+    // The app makes one line of this: the buttons, then the words. It draws no picture and no box here, and a Text with a
+    // hover loses its colour.
     return (
       <Box flexDirection="row" gap={1} alignItems="center">
         {e.props.modes.length > 0 ? <Text dimColor>{e.props.modes.join(' & ')}</Text> : null}
-        {/* Hovering the level puts a box behind it, like the app's own effort pill. The spaces are its padding:
-            Text has no padding of its own. */}
-        {v.auto && v.pausedNow ? (
-          // Models not listed in cacheSafe (such as Fable 5.1 and older): Auto waits, as an effort change may rewrite the cache.
-          <Text dimColor hover={{ scope: 'effort', backgroundColor: HOVER_BOX }}>
-            {' 一時停止 '}
-          </Text>
-        ) : v.auto ? (
-          <Text color={saving ? EMBER : ACCENT} bold hover={{ scope: 'effort', backgroundColor: HOVER_BOX }}>
-            {` ${label} `}
-          </Text>
-        ) : (
-          <Text dimColor hover={{ scope: 'effort', backgroundColor: HOVER_BOX }}>
-            {' オフ '}
-          </Text>
-        )}
-        {/* The one thing to click: it switches Auto off and on. Text cannot be clicked, so it is a small button. */}
-        <Button key="auto" plain dimColor label=" ⏻ " hover={{ scope: 'power', backgroundColor: HOVER_BOX }} onPress={() => { switchPressed($); return toggleAutoEffort($) }} />
-        {/* Until a judge is picked the footer offers the setup; after that the same place opens the settings panel. */}
-        {needsSetup ? (
+        <Button key="auto" plain dimColor={!v.auto} label={`自動: ${RANGE_NAMES[rangeNow(v)]}`} onPress={() => pressAuto($)} />
+        {/* Until the first setup is done the footer offers it; after that the same place opens the settings. */}
+        {(await read($, setupPending)) ? (
           <Button
             key="setup"
             plain
-            label=" 初期設定 "
-            hover={{ scope: 'setup', backgroundColor: HOVER_BOX }}
+            label="初期設定"
             onPress={async () => {
-              await update($, setupStep, () => 'pick')
+              await goSetup($, 'range')
               $.ui.invalidate('ui.render')
             }}
           />
         ) : (
-          <Button
-            key="settings"
-            plain
-            dimColor
-            label=" ⚙︎ "
-            hover={{ scope: 'settings', backgroundColor: HOVER_BOX }}
-            onPress={async () => {
-              if (await read($, settingsOpen)) await closeSettings($)
-              else await openPluginSettings($)
-            }}
-          />
+          <Button key="settings" plain dimColor label="設定" onPress={async () => ((await read($, settingsOpen)) ? closeSettings($) : openPluginSettings($))} />
         )}
-        {/* Hand off: opens the handoff bar above the prompt (quick or full, then what follows). One symbol, so it takes
-            little room; pressed again it closes the bar. When Haiku advises a fresh chat it is no longer dim and names
-            itself; the bar it opens says why. */}
+        {/* Opens the handoff bar above the prompt; pressed again it closes it. */}
         {config.hide.includes('handoff') ? null : (
-          <Button
-            key="handoff"
-            plain
-            dimColor={!advised}
-            label={handoffNow ? ' … ' : advised ? ' ⇥ 引き継ぎ ' : ' ⇥ '}
-            hover={{ scope: 'handoff', backgroundColor: HOVER_BOX }}
-            onPress={async () => ((await read($, handoffPick)) ? closeHandoffBar($) : openHandoffBar($))}
-          />
+          <Button key="handoff" plain dimColor={!isAdvised} label={isHandingOff ? '引き継ぎ中…' : '引き継ぎ'} onPress={async () => ((await read($, handoffPick)) ? closeHandoffBar($) : openHandoffBar($))} />
         )}
-        {/* How long the prompt cache stays warm: grey, yellow from 20 minutes, red from 5, then "cold" (the next message
-            writes the whole context again). Nothing before the first response. */}
-        {/* Cold: the band above the prompt says it and holds Compact; the footer only shows the state, in ice blue. */}
-        {/* Hovering it reveals a card above the prompt (the cache scope); see the hover cards in AbovePrompt. */}
-        {config.hide.includes('timer') ? null : v.cacheNow === 0 ? (
-          <Text color={ICE} hover={{ scope: 'cache', backgroundColor: HOVER_BOX }}>{cacheLabel(0)}</Text>
-        ) : v.cacheNow === null ? null : cacheColor(v.cacheNow) ? (
-          <Text color={cacheColor(v.cacheNow)} hover={{ scope: 'cache', backgroundColor: HOVER_BOX }}>{cacheLabel(v.cacheNow)}</Text>
-        ) : (
-          <Text dimColor hover={{ scope: 'cache', backgroundColor: HOVER_BOX }}>{cacheLabel(v.cacheNow)}</Text>
+        {/* The app puts a space between the parts of this line, and takes one at the end of a Text away. */}
+        {parts.filter(Boolean).map(part =>
+          v.isUltra && part !== left && EFFORT_WORD.test(part) ? ui.rainbow({ Text }, part, { weight: 'semibold' }, t.isLight)
+            : color ? <Text color={color} bold>{part}</Text> : <Text bold={v.auto} dimColor={!v.auto || v.pausedNow}>{part}</Text>)}
+        {/* How long the prompt cache stays warm; nothing before the first response. Out, the next message writes the whole
+            context again: the band above the prompt says so. */}
+        {config.hide.includes('timer') || v.cacheNow === null ? null : (
+          <Text key="cache" {...(warmth ? { color: warmth } : { dimColor: true })}>{`キャッシュ ${cacheLabel(v.cacheNow)}`}</Text>
         )}
       </Box>
     )
@@ -8357,19 +8599,21 @@ ${text}` : text
     return result
   })
 
-  // The terminal's line under each reply ("Baked 3s") in the brand's colours, with the effort and the cache. The
-  // desktop draws no such line; the bands above the prompt warn there (a card under the reply repeated them, removed).
+  // The terminal's line under each reply ("Baked 3s"), with what it ran at and the cache. The desktop draws no such line;
+  // the bands above the prompt warn there.
   on('ui.render', { component: 'TurnDuration' }, async ($, e, next) => {
-    const { Box, Text } = themedEls($.ui.resolve(e))
+    const { Box, Text } = $.ui.resolve(e)
+    const t = inkOnApp()
     const v = await snap($)
     const effortNow = effortOf(v, v.modelNow ?? 'sonnet')
+    const warmth = v.cacheNow === null ? undefined : cacheColor(v.cacheNow, t)
     const took = Math.max(1, Math.round(e.props.durationMs / 1000))
     return (
       <Box key="turn-line" flexDirection="row" gap={1}>
         <Text dimColor>{`${e.props.word} ${took < 60 ? `${took}秒` : `${Math.floor(took / 60)}分${took % 60}秒`}`}</Text>
-        <Text color={ACCENT}>{`✦ ${effortNow ? levelText(v.routed?.lane, effortNow) : '自動'}`}</Text>
+        {effortNow ? <Text color={t.on}>{effortsIn({ Text }, `· ${levelText(v.routed?.lane, effortNow)}`, v.isUltra, t.isLight)}</Text> : null}
         {v.cacheNow === null || config.hide.includes('timer') ? null : (
-          <Text dimColor={cacheColor(v.cacheNow) === undefined} color={cacheColor(v.cacheNow)}>{`· ${v.cacheNow <= 0 ? 'キャッシュの期限切れ' : `キャッシュ ${cacheLabel(v.cacheNow)}`}`}</Text>
+          <Text dimColor={warmth === undefined} color={warmth}>{`· ${v.cacheNow <= 0 ? 'キャッシュの期限切れ' : `キャッシュ ${cacheLabel(v.cacheNow)}`}`}</Text>
         )}
       </Box>
     )
@@ -8447,369 +8691,9 @@ ${text}` : text
     const panelOpen = await read($, settingsOpen)
     firstMs = performance.now() - firstStartedAt
     lastRenderBranch = panelOpen ? '設定の画面' : '帯、または表示なし'
-    const { Box, Text, Button, Svg, Link } = themedEls($.ui.resolve(e))
-    // The settings panel: a branded header bar, then one compact row per setting, a dim hint at the end of each row.
-    if (panelOpen) {
-      // The app gives this slot maxRows rows and drops a taller tree whole, without a word. With gaps the panel is 12
-      // rows (2 border, 2 header, 4 settings, 4 gaps); without, 7.
-      const roomy = (typeof e.props.maxRows === 'number' ? e.props.maxRows : 12) >= 12
-      const { Input, Select } = themedEls($.ui.resolve(e))
-      const opts = (values: readonly string[]) => values.map(value => ({ value, label: value }))
-      // The skills and commands installed here, to pick the handoff writer from: no typing, no file paths. A plugin
-      // cannot open a file dialog, and a skill is run by its name anyway.
-      const skillNames = await read($, installedSkills)
-      // A plain button with its own handler: a dismiss-role button may be taken by the app before onPress runs.
-      const checking = await read($, updateCheck)
-      const close = () => closeSettings($)
-      // The panel shows the draft over the saved settings; every control writes to the draft only.
-      const draft = await read($, settingsDraft)
-      const tested = await read($, judgeTest)
-      // One an older version left open and this one no longer has is none: the overview shows.
-      const held = await read($, settingsCard)
-      const card = CARDS.find(c => c.id === held)?.id ?? null
-      const openCard = (to: SettingsCard | null) => async () => {
-        await update($, settingsCard, () => to)
-        $.ui.invalidate('ui.render')
-      }
-      const set = (field: keyof SettingsDraft) => async (value: string) => {
-        await update($, settingsDraft, d => ({ ...d, [field]: value }))
-        if (field === 'judge' || field === 'key') await endJudgeTest($)
-        $.ui.invalidate('ui.render')
-      }
-      const shown = {
-        bias: draft.bias !== undefined ? Number(draft.bias) : config.bias,
-        floor: (draft.floor ?? config.floor) as Effort,
-        ceiling: (draft.ceiling ?? config.ceiling) as Effort,
-        fableCeiling: (draft.fableCeiling ?? config.fableCeiling) as JudgeConfig['fableCeiling'],
-        judge: (draft.judge ?? config.judge) as JudgeConfig['judge'],
-        handoffAfter: draft.handoffAfter ?? config.handoffAfter,
-        handoffSkill: draft.handoffSkill ?? config.handoffSkill,
-        swampAt: draft.swampAt ?? String(config.swampAt),
-        layout: draft.layout ?? config.layout,
-        compactWith: draft.compactWith ?? config.compactWith,
-        handoffButton: draft.handoffButton ?? config.handoffButton,
-        autoHandoff: draft.autoHandoff ?? config.autoHandoff,
-        helpers: draft.helpers ?? config.helpers,
-        autoPicks: draft.autoPicks ?? config.autoPicks,
-        mythos: draft.mythos ?? config.mythos,
-        theme: draft.theme ?? config.theme,
-        appearance: draft.appearance ?? config.appearance,
-      }
-      // The Helpers switch slides like Auto's: the time it flipped, seen by the draw after the click.
-      const helpersNow = await $.clock.now()
-      if (helpersSeen !== undefined && helpersSeen !== shown.helpers) helpersFlipAt = helpersNow
-      helpersSeen = shown.helpers
-      // Dirty only while the draft differs from what is saved: a control set back to its saved value is no change.
-      const dirty = Boolean(draft.key?.trim()) || Object.keys(changesIn(draft)).length > 0
-      const hidden = (draft.hide ?? config.hide.join(',')).split(',').filter(Boolean)
-      // The key the judge would use with this choice, so the panel, the Test and the judge name the same one.
-      const hasKey = shown.judge === 'jev' && Boolean(await jevKey($).catch(() => undefined))
-      // While the model is picked too, Jev is asked nothing (see usesJev).
-      const judgeName = hasKey && shown.autoPicks !== 'model' ? 'Haiku + Jev' : 'Haiku'
-      const summaries: Record<SettingsCard, string> = {
-        effort: `${shown.autoPicks === 'model' ? 'モデルも自動 · ' : ''}${BIAS_WORDS[shown.bias + 2]} · ${shown.floor}〜${EFFORTS[Math.max(EFFORTS.indexOf(shown.floor), EFFORTS.indexOf(shown.ceiling))]}${shown.fableCeiling !== 'same' ? ` · Fable/Mythos は ${EFFORTS[Math.max(EFFORTS.indexOf(shown.floor), EFFORTS.indexOf(shown.fableCeiling))]} まで` : ''}${shown.helpers === 'on' ? ' · サブエージェントも判定' : ''}`,
-        judge: tested && tested.ok !== null ? `${judgeName} · ${tested.ok ? '確認済み' : '確認に失敗'}` : judgeName,
-        handoff: `${shown.handoffSkill ? `/${shown.handoffSkill}` : '標準の引き継ぎ'} · ${shown.swampAt}% で通知`,
-        show: `${shown.layout === 'minimal' ? '最小表示' : 'ダッシュボード'} · 項目 ${2 - ['timer', 'reason'].filter(h => hidden.includes(h)).length}/2`,
-      }
-      // The cache timer, the judge's line (who picked and how sure) and the three alerts can be switched off here (an
-      // alert's ✕ only closes it for now); the rest is the mod itself. A ticked box in plain text, dim when off: lighter than a row of white buttons.
-      const box = ([part, label]: readonly [Hideable, string]) => {
-        const off = hidden.includes(part)
-        const after = off ? hidden.filter(h => h !== part) : [...hidden, part]
-        return (
-          <Button key={`show-box-${part}`} plain dimColor={off} label={`${off ? '☐' : '☑'}︎ ${label}`}
-            onPress={() => set('hide')(after.join(','))} />
-        )
-      }
-      const toggles = ([['timer', 'キャッシュの残り時間'], ['reason', '判定の理由']] as const).map(box)
-      // The alerts sit in the Handoff card, next to the share of context the context alert waits for.
-      const alertToggles = ([['swamp', 'コンテキスト増加の通知'], ['hot', '利用上限の通知'], ['cold', 'キャッシュ切れの通知']] as const).map(box)
-      // The slider: five stops, the marker on the one in force. No animation, a click moves it.
-      const track: unknown[] = []
-      for (const n of [-2, -1, 0, 1, 2]) {
-        if (n > -2) track.push(<Text key={`t${n}`} dimColor>─</Text>)
-        track.push(<Button key={`bias${n + 2}`} plain label={n === shown.bias ? '◉' : '○'} onPress={() => set('bias')(String(n))} />)
-      }
-      // The terminal has no art and few rows: no gaps, one row under the title.
-      const term = e.surface === 'terminal'
-      // The terminal's dropdown opens its list inside the wrapping row, which jumps the layout and is hard to click.
-      // There a short list is a row of buttons, the picked one boxed; a long one (the skills) stays a dropdown.
-      // row: a row of buttons in the terminal whatever its length (Fable max has six short choices).
-      type Pick = { key: string; label?: string; value: string; options: { value: string; label: string }[]; onSelect: (v: string) => unknown; row?: boolean }
-      const pick = (p: Pick) => term && (p.options.length <= 5 || p.row) ? (
-        <Box key={p.key} width="100%" flexDirection="row" flexWrap="wrap" columnGap={1} alignItems="center">
-          {p.label ? <Text key={`${p.key}-label`} dimColor>{p.label}</Text> : null}
-          {p.options.map(o => o.value === p.value ? (
-            <Button key={`${p.key}-${o.value}`} variant="secondary" label={o.label} onPress={() => p.onSelect(o.value)} />
-          ) : (
-            <Button key={`${p.key}-${o.value}`} plain dimColor label={o.label} onPress={() => p.onSelect(o.value)} />
-          ))}
-        </Box>
-      ) : (
-        <Select key={p.key} label={p.label} value={p.value} options={p.options} onSelect={p.onSelect} />
-      )
-      const field = (key: string, input: unknown, width: number) => (
-        <Box key={key} width={width} flexShrink={1}>
-          {input}
-        </Box>
-      )
-      // One column, a row per setting, its hint at the end. The header is three absolute layers, drawn in order (bar and
-      // art, then the title, then the buttons): an absolute layer covers whatever is in the flow, so nothing of the
-      // header is in the flow but a spacer that keeps its row free.
-      // Desktop keeps title and buttons as absolute layers straight under the panel; the terminal gets a wrapping row.
-      const headRow = (kids: unknown[]) => term
-        ? <Box key="settings-head" flexDirection="row" flexWrap="wrap" justifyContent="space-between" columnGap={2}>{kids}</Box>
-        : kids
-      return (
-        // The dashboard's look: the neutral band and its quiet edge, purple only on the star, no art behind the rows (it
-        // made them busy). The entrance
-        // sweep plays once, behind everything, as the panel opens.
-        <Box key="settings" position="relative" flexDirection="column" gap={roomy && !term ? 1 : 0} paddingX={term ? 1 : 2} overflow="hidden"
-          backgroundColor={DASH_BG} borderStyle="round" borderColor={DASH_EDGE}>
-          {term ? null : introLayer({ Box, Svg }, 'settings', await introShows($, 'settings'))}
-          {/* The top bar: barely a shade lighter than the band, holding the title, Save and the cross. */}
-          {!term ? (
-            <Box key="settings-bar" position="absolute" top={-1} left={0} right={0} height={3.5} overflow="hidden" backgroundColor={DASH_HEAD}>
-              {/* The mark, big, tilted and cut off by the bar's edges, behind the title and the buttons. */}
-              <Box key="settings-bar-mark" position="absolute" top={-2} right={20} marginTop={1}>
-                <Svg source={SETTINGS_MARK} alt="effortless" width={140} height={140} />
-              </Box>
-              {/* A hairline along the bar's bottom: a one-pixel image stretched across (a Box cannot draw one pixel). */}
-              <Box key="settings-rule" position="absolute" bottom={0} left={0} right={0} height={1} alignItems="flex-end">
-                <Svg source={`<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1" viewBox="0 0 1600 1" preserveAspectRatio="none"><rect width="1600" height="1" fill="${DASH_EDGE}"/></svg>`} alt="区切り" width={1600} height={1} />
-              </Box>
-            </Box>
-          ) : null}
-          {/* Title and buttons are centred in the whole bar (it reaches from the border to the line under it), so the
-              space above them equals the space below. The terminal has no bar: both sit in the flow on one row that
-              wraps, since two absolute layers drew over each other in a narrow window ("SettCheck for updates"). */}
-          {headRow([
-          <Box key="settings-title" {...(term ? { flexShrink: 0 } : { position: 'absolute', top: 0, left: 2, height: 2.5 })} flexDirection="row" alignItems="center" gap={1}>
-            {term ? <Text color={ACCENT} bold>✦</Text> : null}
-            {Svg && !term ? <Svg source={SETTINGS_TITLE} alt="effortless" width={92} height={28} /> : <Text color={DASH_TEXT} bold>effortless</Text>}
-            {/* "fork": this build comes from the AyumuIshihara/effortless fork, not upstream. Shown with an unread version too. */}
-            <Text color="#6b6b73">{ownVersion ? `v${ownVersion} fork` : 'fork'}</Text>
-            {/* Inside a part: Back to the cards, then the part's name. */}
-            {card === null ? (
-              <Text dimColor>設定</Text>
-            ) : (
-              <Box key="settings-trail" flexDirection="row" alignItems="center" gap={1}>
-                {/* A real button: a dim "Settings" in a trail did not read as a way back. */}
-                <Button key="settings-back" variant="secondary" label="← 戻る" onPress={openCard(null)} />
-                <Text color={DASH_TEXT} bold>{CARDS.find(c => c.id === card)?.title}</Text>
-              </Box>
-            )}
-            {dirty ? <Text dimColor> · 未保存の変更あり</Text> : null}
-          </Box>,
-          <Box key="settings-actions" {...(term ? { flexShrink: 1, flexWrap: 'wrap', columnGap: 2 } : { position: 'absolute', top: 0, right: 2, height: 2.5, gap: 2 })} flexDirection="row" alignItems="center">
-            {checking === 'checking' ? (
-              <Text dimColor>確認中…</Text>
-            ) : checking === 'newest' ? (
-              <Text dimColor>✓ 最新の版です</Text>
-            ) : checking === 'failed' ? (
-              <Button key="settings-check-update" plain dimColor label="確認できませんでした · 再試行" onPress={() => void checkUpdateNow($)} />
-            ) : checking.startsWith('found ') && (!ownVersion || isNewer(checking.slice(6), ownVersion)) ? (
-              <Button key="settings-update" variant="primary" label={`${checking.slice(6)} に更新`} onPress={async () => {
-                const card = await read($, updateCard)
-                await update($, updateCheck, () => 'idle')
-                if (card) void runUpdate($, card)
-                await close()
-              }} />
-            ) : (
-              <Button key="settings-check-update" plain dimColor label="更新を確認" onPress={() => void checkUpdateNow($)} />
-            )}
-            {/* A terminal without link support prints the whole address after the label, so there it copies instead. */}
-            {term ? (
-              <Button key="settings-bug" plain dimColor label="不具合を報告" onPress={async () => {
-                const r = await $.ui.copy({ text: REPORT_BUG_URL, surface: e.surface }).catch(() => ({ isCopied: false as const }))
-                $.ui.toast(r.isCopied ? `不具合の報告先をコピーしました: ${REPORT_BUG_URL}` : `effortless: 不具合の報告先: ${REPORT_BUG_URL}`)
-              }} />
-            ) : (
-              <Text color="#9a9aa3"><Link href={REPORT_BUG_URL} label="不具合を報告" /></Text>
-            )}
-            {/* Grey and inert until something changed: there is nothing to save. */}
-            {dirty ? (
-              <Button key="settings-save" variant="primary" hotkey="s" label="保存" onPress={() => saveDraft($)} />
-            ) : (
-              <Button key="settings-save" variant="secondary" dimColor label="保存" onPress={() => {}} />
-            )}
-            <Button key="settings-close" plain label="✕" onPress={close} />
-          </Box>,
-          ])}
-          {term ? null : <Box key="settings-spacer" height={roomy ? 2 : 1} />}
-          {card === null ? (
-            // The overview: a card per part, what it is set to in a few words. A card opens that part alone.
-            <Box key="settings-cards" flexDirection="row" flexWrap="wrap" columnGap={1} rowGap={term ? 0 : 1}>
-              <Box position="absolute" top={0} left={0} />
-              {CARDS.map(c => (
-                <Box key={`card-${c.id}`} position="relative" flexDirection="column" flexGrow={1} width={0} minWidth={18}
-                  paddingX={1} borderStyle="round" borderColor={DASH_EDGE} hover={{ backgroundColor: CARD_HOVER, borderColor: CARD_HOVER_EDGE }}>
-                  <Box flexDirection="row" gap={1} alignItems="center">
-                    {Svg && !term ? <Svg source={rowIconSvg(c.id, DASH_TEXT)} alt={c.title} width={14} height={14} /> : null}
-                    {/* The terminal draws the blank buttons below as real spaces over the card's text, so there the
-                        title itself is the button. (Full-width padded buttons per row looked worse: a big lit block.) */}
-                    {term ? (
-                      <Button key={`settings-card-${c.id}`} plain label={`${c.title} ›`} onPress={openCard(c.id)} />
-                    ) : (
-                      <Text color={DASH_TEXT} bold hover={{ color: '#ffffff' }}>{c.title}</Text>
-                    )}
-                  </Box>
-                  <Text dimColor wrap="truncate" hover={{ dimColor: false, color: DASH_TEXT }}>{summaries[c.id]}</Text>
-                  {/* The click takes the whole card: a button is one line high and centred in its box, whatever the box,
-                      so three blank ones are spread from the top edge to the bottom one and overlap. The card lights as a
-                      whole (its own hover); two, spaced around, left its edges and a stripe between the lines dead. */}
-                  {term ? null : <Box position="absolute" top={0} bottom={0} left={0} right={0} flexDirection="column" justifyContent="space-between">
-                    {/* Each button sits in a clipping box and does not shrink: in a narrow card a shrunk button cut its
-                        blank label to "\u2026", three stacked dots on the card. 800 no-break spaces (about 2,000 px: one is ~2.6 px, measured with
-                        tools/render-band --hit) cover a card alone on its row edge to edge; the box clips the rest. */}
-                    {['', '-2', '-3'].map(n => (
-                      <Box key={`settings-card-box-${c.id}${n}`} flexDirection="row" justifyContent="center" overflow="hidden">
-                        <Box flexShrink={0}>
-                          <Button key={`settings-card-${c.id}${n}`} plain hover={{ backgroundColor: '#00000000' }} label={'\u00a0'.repeat(800)} onPress={openCard(c.id)} />
-                        </Box>
-                      </Box>
-                    ))}
-                  </Box>}
-                </Box>
-              ))}
-            </Box>
-          ) : (
-            // One part: Back, its name and what it does, then its controls.
-            <Box key={`settings-${card}`} flexDirection="column" gap={roomy && !term ? 1 : 0} minHeight={term ? undefined : SETTINGS_BODY_H}>
-              {/* An empty absolute child makes the box positioned, so its rows paint, and take clicks, over the
-                  entrance sweep and the art (absolute layers cover every plain box, and the sweep stays until the next
-                  redraw). */}
-              <Box position="absolute" top={0} left={0} />
-              {/* What the part does; Back and its name are in the top bar's trail. */}
-              <Text dimColor wrap="truncate">{CARDS.find(c => c.id === card)?.about}</Text>
-              <Box flexDirection="row" flexWrap="wrap" gap={1} alignItems="center">
-                {card === 'effort' ? [
-            pick({ key: 'settings-auto-picks', label: '自動で選ぶもの', value: shown.autoPicks, options: [{ value: 'effort', label: 'エフォートだけ' }, { value: 'model', label: 'モデルとエフォート' }], onSelect: set('autoPicks') }),
-            shown.autoPicks === 'model' ? (
-              <Button key="settings-mythos" plain dimColor={shown.mythos !== 'on'} label={`${shown.mythos === 'on' ? '☑' : '☐'}︎ Mythos も使う`} onPress={() => set('mythos')(shown.mythos === 'on' ? 'off' : 'on')} />
-            ) : null,
-            <Text key="cheap" dimColor>節約</Text>,
-            <Box key="track" flexDirection="row" alignItems="center">
-              {track}
-            </Box>,
-            <Text key="smart" dimColor>品質</Text>,
-            <Box key="gap" width={2} />,
-            pick({ key: "settings-floor", label: "下限", value: shown.floor, options: opts(EFFORTS), onSelect: set('floor') }),
-            pick({ key: "settings-ceiling", label: "上限", value: shown.ceiling, options: opts(EFFORTS), onSelect: set('ceiling') }),
-            // Fable's own Max (Mythos is the same model): same follows the Max above; a level caps Auto on Fable and Mythos alone.
-            pick({ key: "settings-fable-ceiling", label: "Fable/Mythos の上限", value: shown.fableCeiling, options: [{ value: 'same', label: '上限と同じ' }, ...opts(EFFORTS)], onSelect: set('fableCeiling'), row: true }),
-            // Effort for helpers on a row of its own: the dashboard's Auto switch exactly (switch, word, slide,
-            // one blank button laid over both), then what it does now.
-            <Box key="settings-helpers-row" width="100%" flexDirection="row" alignItems="center" gap={1}>
-              {Svg && !term ? (
-                <Box key="settings-helpers" position="relative" flexDirection="row" alignItems="center" gap={1} paddingX={1}>
-                  <Svg source={autoSwitchSvg(shown.helpers === 'on', helpersNow - helpersFlipAt)} alt={shown.helpers === 'on' ? 'サブエージェントの判定オン' : 'サブエージェントの判定オフ'} width={26} height={15} />
-                  <Text color={shown.helpers === 'on' ? DASH_TEXT : DASH_DIM}>サブエージェント</Text>
-                  {/* The cards' cover: no-break spaces (plain ones collapse to a dot), wider than the switch and its
-                      word, clipped to them, so the click reaches both edges. */}
-                  <Box position="absolute" top={0} bottom={0} left={0} right={0} flexDirection="row" alignItems="center" justifyContent="center" overflow="hidden">
-                    <Box flexShrink={0}>
-                      <Button key="settings-helpers-switch" plain hover={{ backgroundColor: '#00000000' }} label={'\u00a0'.repeat(70)} onPress={() => set('helpers')(shown.helpers === 'on' ? 'off' : 'on')} />
-                    </Box>
-                  </Box>
-                </Box>
-              ) : (
-                <Button key="settings-helpers-switch" plain label={`${shown.helpers === 'on' ? '◉' : '○'} サブエージェント`} onPress={() => set('helpers')(shown.helpers === 'on' ? 'off' : 'on')} />
-              )}
-              <Text dimColor wrap="truncate">{shown.helpers === 'on' ? 'エフォートを medium 以上で個別に判定します' : '会話と同じエフォートで動かします'}</Text>
-            </Box>,
-] : card === 'judge' ? [
-            pick({ key: "settings-judge-pick", value: shown.judge, options: [{ value: 'haiku', label: 'Haiku のみ' }, { value: 'jev', label: shown.autoPicks === 'model' ? 'Haiku + Jev（エフォートだけのとき）' : shown.judge === 'jev' && !hasKey ? 'Haiku + Jev（キーが必要）' : 'Haiku + Jev' }],
-              onSelect: set('judge') }),
-            ...(shown.judge === 'jev'
-              ? [field('key-field', <Input key="settings-key" placeholder={hasKey ? 'キーは保存済み（貼り付けで変更）' : 'TypeSafe のキーを貼り付け'}
-                  value={draft.key ?? ''} submitLabel="確定" onInput={set('key')} onSubmit={set('key')} />, 38)]
-              : []),
-            <Button key="settings-judge-test" variant="secondary" dimColor={tested?.ok === null} label={tested?.ok === null ? '確認中…' : '応答を確認'}
-              onPress={async () => {
-                if (tested?.ok === null) return
-                const run = ++judgeTestRun
-                await update($, judgeTest, () => ({ ok: null, text: '' }))
-                $.ui.invalidate('ui.render')
-                const result = await testJudge($, shown.judge, draft.key ?? '')
-                if (run !== judgeTestRun) return
-                await update($, judgeTest, () => result)
-                $.ui.invalidate('ui.render')
-              }} />,
-            ...(tested && tested.ok !== null
-              ? [<Text key="settings-judge-result" color={tested.ok ? '#7fd49b' : '#ff8a80'}>{`${tested.ok ? '✓' : '✗'} ${tested.text}`}</Text>]
-              : []),
-] : card === 'handoff' ? [
-            pick({ key: "settings-skill", label: "引き継ぎのスキル", value: shown.handoffSkill || '-', options: [
-                { value: '-', label: '標準（effortless）' },
-                ...[...new Set([...(shown.handoffSkill ? [shown.handoffSkill] : []), ...skillNames])].map(name => ({ value: name, label: `/${name}` })),
-              ], onSelect: v => set('handoffSkill')(v === '-' ? '' : v) }),
-            pick({ key: "settings-swamp", label: "圧縮をすすめる使用率", value: shown.swampAt, options: SWAMP_STEPS.map(n => ({ value: String(n), label: `${n}%` })), onSelect: set('swampAt') }),
-            pick({ key: "settings-compact-with", label: "圧縮のモデル", value: shown.compactWith, options: [{ value: 'haiku', label: 'Haiku 5.5' }, { value: 'session', label: "会話のモデル" }], onSelect: set('compactWith') }),
-            pick({ key: "settings-handoff-button", label: "引き継ぎのボタン", value: shown.handoffButton, options: [{ value: 'advised', label: 'おすすめの時だけ' }, { value: 'always', label: '常に表示' }], onSelect: set('handoffButton') }),
-            pick({ key: "settings-auto-handoff", label: "自動の引き継ぎ", value: shown.autoHandoff, options: AUTO_HANDOFF_STEPS.map(s => ({ value: s, label: s === 'off' ? 'オフ' : `${s}% で消去して続ける` })), onSelect: set('autoHandoff') }),
-            ...alertToggles,
-] : [
-            pick({ key: "settings-layout", label: "レイアウト", value: shown.layout, options: [{ value: 'default', label: 'ダッシュボード' }, { value: 'minimal', label: '最小表示' }], onSelect: set('layout') }),
-            pick({ key: "settings-appearance", label: "明るさ", value: shown.appearance, options: [{ value: 'auto', label: 'Claude Code に合わせる' }, { value: 'dark', label: 'ダーク' }, { value: 'light', label: 'ライト' }], onSelect: set('appearance') }),
-            pick({ key: "settings-theme", label: "テーマ", value: shown.theme, options: [{ value: 'violet', label: '紫' }, { value: 'orange', label: 'Claude のオレンジ' }, { value: 'rose', label: '桜' }], onSelect: set('theme') }),
-            ...toggles,
-            uninstallButton($, themedEls($.ui.resolve(e))),
-]}
-              </Box>
-            </Box>
-          )}
-        </Box>
-      )
-    }
-    // A handoff written by a turn, or by an auto handoff, about to go on by itself or waiting for the person: its start,
-    // and the press that clears (or copies). Before every band but the settings panel.
-    if (handoffPhase === 'ready') {
-      const start = handoffStart(handoffText ?? '')
-      const pressed = handoffGoAsked === handoffGen
-      const copies = handoffCopies()
-      const goLabel = pressed ? '実行中…' : copies ? 'コピー' : handoffThen === 'confirm' ? '消去して待つ' : '消去して続ける'
-      const controls = [
-        <Button key="handoff-ready-go" variant="primary" label={goLabel} onPress={() => { $.ui.toast(`effortless: ${goReadyHandoff($, copies)}`) }} />,
-        <Button key="handoff-ready-off" plain role="dismiss" label="✕" onPress={async () => { if (!(await callOffHandoff($)) && handoffPhase === 'clearing') $.ui.toast(`effortless: ${offSaid()}`) }} />,
-      ]
-      // What comes next first: the line is cut at the band's width. The band's name is in a box that does not shrink, or
-      // the long line would cut it as well.
-      const then = copies ? 'コピーします' : `会話を消去して${handoffThen === 'confirm' ? '指示を待ちます' : '続けます'}`
-      const secs = handoffReadyAt === undefined ? undefined : Math.max(1, Math.ceil((HANDOFF_GRACE_MS - ((await $.clock.now().catch(() => Date.now())) - handoffReadyAt)) / 1000))
-      const says =
-        handoffOwnMoves === undefined
-          ? '冒頭を確認してください'
-          : handoffHeldWhy
-            ? `${handoffHeldWhy}ため待っています。その後、${then}。止めるには ✕`
-            : `${secs === undefined ? 'まもなく' : `${secs} 秒後に`}${then}。止めるには ✕`
-      const note = handoffOwnMoves === undefined && handoffAskWhy ? `理由: ${handoffAskWhy}。` : ''
-      const words = `${says}（${note}${handoffAutoWritten !== undefined ? '離れている間に自動で作成しました' : '作成しました'}）: ${start}`
-      if (e.surface === 'terminal') return terminalPanel($, e, 'handoff-ready', '⇥ 引き継ぎ', words, controls)
-      return (
-        <Box key="handoff-ready" position="relative" flexDirection="row" alignItems="center" paddingX={1} overflow="hidden"
-          backgroundColor={BRAND_BG} borderStyle="round" borderColor={BRAND_EDGE}>
-          <Box key="handoff-ready-words" position="relative" flexDirection="row" gap={1} flexShrink={1} minWidth={0}>
-            <Box flexShrink={0}>
-              <Text color={ACCENT} bold wrap="truncate">
-                ⇥ 引き継ぎ
-              </Text>
-            </Box>
-            <Text key="handoff-ready-what" dimColor wrap="truncate">
-              {words}
-            </Text>
-          </Box>
-          <Box flexGrow={1} minWidth={28} />
-          <Box key="handoff-ready-actions" position="absolute" top={0} right={1} bottom={0} flexDirection="row" gap={1} alignItems="center">
-            {controls}
-          </Box>
-        </Box>
-      )
-    }
-    // The handoff bar: quick or full, then what follows, and a line saying what that does. Opened by ⇥ or the swamp
-    // band's Handoff; Go keeps the choice for next time. Enter presses Go once the bar holds the keyboard.
-    // The compact bar: an optional note for the summary, then Compact (or Enter).
+    if (panelOpen) return await settingsPanel($, e)
+    // Before every band but the settings panel: nothing else shows a handoff that is about to clear the chat.
+    if (handoffPhase === 'ready') return await handoffReadyBand($, e)
     // What the bands and cards below look at, asked for at once: each read is a round trip to the host, and asked one
     // after another they took most of a slow draw. Conditional reads stay where they are. A band shown higher up leaves
     // the rest unawaited, so their failures are caught here; the awaits below still see them.
@@ -8834,559 +8718,55 @@ ${text}` : text
       judgeDownHidden: early('judgeDownHidden', read($, judgeDownHidden)),
       hot: early('hot', read($, hot)),
       updateCard: desk ? early('updateCard', read($, updateCard)) : null,
-      handoffCard: desk ? early('handoffCard', read($, handoffCard)) : null,
+      handoffCard: early('handoffCard', read($, handoffCard)),
       isCompacting: early('isCompacting', read($, isCompacting)),
       cacheLeft: early('cacheLeft', read($, cacheLeft)),
       swamped: early('swamped', read($, swamped)),
       swampHiddenAt: early('swampHiddenAt', read($, swampHiddenAt)),
     }
-    if (at.compactAsk && (await at.compactAsk)) {
-      const { Input } = themedEls($.ui.resolve(e))
-      const go = () => compactCold($, compactNote)
-      const nowCompact = await $.clock.now()
-      // One redraw once the fade is over, to drop its layer.
-      if (nowCompact - compactOpenedAt < COMPACT_FADE_MS) $.clock.after(COMPACT_FADE_MS + 150 - (nowCompact - compactOpenedAt), () => $.ui.invalidate('ui.render'))
-      return (
-        <Box key="compact-bar" position="relative" flexDirection="row" alignItems="center" paddingX={1} overflow="hidden"
-          backgroundColor={BRAND_BG} borderStyle="round" borderColor={BRAND_EDGE}>
-          <Box key="compact-art" position="absolute" top={-1} right={0} bottom={-1}>
-            <Svg source={BRAND_SVG} alt="effortless" width={FROST_WIDTH * 2} height={FROST_HEIGHT * 2} />
-          </Box>
-          {/* Opening from the swamped band: its green fades out over the violet, then the entrance sweep. */}
-          {nowCompact - compactOpenedAt < COMPACT_FADE_MS + 100 ? (
-            <Box key="compact-fade" position="absolute" top={-1} left={0} right={0} bottom={-1}>
-              <Svg source={compactFadeSvg(nowCompact - compactOpenedAt)} alt="" width={1600} height={240} />
-            </Box>
-          ) : null}
-          {introLayer({ Box, Svg }, 'compact', await introShows($, 'compact'))}
-          {/* One line, as tall as the bands: the name, then the field and the buttons on the right. */}
-          <Box key="compact-words" position="relative" flexShrink={0}>
-            {markTitle({ Box, Text, Svg }, 'compact-title', ACCENT, '✦ 圧縮')}
-            <Box key="compact-switch-box" position="relative" flexShrink={0} marginLeft={1}>
-              <Box position="absolute" top={0} left={0} />
-              <Button key="compact-to-handoff" plain dimColor label="引き継ぎに変更" onPress={async () => { await update($, compactAsk, () => false); await openHandoffBar($) }} />
-            </Box>
-          </Box>
-          <Box key="compact-controls" position="relative" flexGrow={1} flexShrink={1} minWidth={0} flexDirection="row" justifyContent="flex-end" alignItems="center" gap={1}>
-            <Box position="absolute" top={0} left={0} />
-            {/* The field shows through a window anchored right: its own Enter hint (a submit button 12 px wide, 6 px
-                after the field) is pushed past the window's right edge and clipped, whatever width the app gives the
-                field. Three cells out, one cell of padding back: the field ends 2 px inside, the hint starts 4 px out. */}
-            {/* The window reaches a row above and below the field (absolutely, so the bar stays one line): one line tall,
-                it cut the field's focus ring off at the top and bottom. */}
-            {/* It gives way before the Compact button does: in a narrow pane the field shrinks, the button stays. */}
-            <Box key="compact-field" position="relative" width={48} minWidth={6} height={1} flexShrink={1}>
-              <Box position="absolute" top={-1} bottom={-1} left={0} right={0} overflow="hidden">
-                <Box position="absolute" top={0} bottom={0} right={-3} width={60} flexDirection="row" alignItems="center" justifyContent="flex-end" paddingRight={1}>
-                  <Input key="compact-note" placeholder="要約への指示（任意）" submitLabel={'​'}
-                      onInput={v => { compactNote = v }} onSubmit={v => { compactNote = v; void go() }} />
-                </Box>
-              </Box>
-            </Box>
-            {/* Compact with the Enter mark in it: a white pill drawn, the word in the app's font, the mark as Claude's prompt
-                box draws its own, and a blank button over all three. A Button's label is text only, and ↵ there was a
-                hairline. */}
-            <Box key="compact-go-box" position="relative" flexShrink={0} flexDirection="row" alignItems="center">
-              <Box width={GO_CELLS} height={1} flexShrink={0} />
-              <Box position="absolute" top={0} bottom={0} left={0} right={0} alignItems="center" justifyContent="center">
-                <Svg source={goPillSvg()} alt="圧縮" width={GO_W} height={20} />
-              </Box>
-              <Box position="absolute" top={0} bottom={0} left={0} right={0} flexDirection="row" alignItems="center" justifyContent="center" gap={1}>
-                <Text color="#141416">圧縮</Text>
-                <Svg source={enterSvg('#141416')} alt="Enter" width={14} height={14} />
-              </Box>
-              <Box position="absolute" top={0} bottom={0} left={0} right={0} alignItems="center" justifyContent="center">
-                <Button key="compact-go" plain hover={{ backgroundColor: '#00000000' }} label={' '.repeat(GO_CELLS)} onPress={go} />
-              </Box>
-            </Box>
-            <Box key="compact-close-box" position="relative" flexShrink={0}>
-              <Box position="absolute" top={0} left={0} />
-              <Button key="compact-close" plain label="✕" hover={{ backgroundColor: CARD_CLOSE_HOVER }} onPress={() => update($, compactAsk, () => false)} />
-            </Box>
-          </Box>
-        </Box>
-      )
-    }
-    const autoButton = (isPaused: boolean) => isPaused ? (
-      <Button key="auto-handoff-close" plain role="dismiss" label="✕" onPress={() => closeAutoPause($)} />
-    ) : (
-      <Button key="auto-handoff-cancel" variant="primary" hotkey="n" label="今はしない" onPress={() => callOffAutoHandoff($)} />
-    )
-    const autoBand = (words: string, isPaused: boolean) => (
-      <Box key="auto-handoff" position="relative" flexDirection="row" gap={1} alignItems="center" paddingX={1} overflow="hidden"
-        backgroundColor={BRAND_BG} borderStyle="round" borderColor={BRAND_EDGE}>
-        <Box flexShrink={0}>
-          <Text color={ACCENT} bold wrap="truncate">⇥ 自動の引き継ぎ</Text>
-        </Box>
-        <Box flexShrink={1} minWidth={0}>
-          <Text key="auto-handoff-what" wrap="truncate">{words}</Text>
-        </Box>
-        {/* Room for Not now, which sits over the band's right end. */}
-        <Box flexGrow={1} minWidth={13} flexShrink={0} />
-        <Box key="auto-handoff-actions" position="absolute" top={0} right={1} bottom={0} flexDirection="row" gap={1} alignItems="center">
-          {autoButton(isPaused)}
-        </Box>
-      </Box>
-    )
-    // An auto handoff about to begin: what it will do, and a button to call it off before the countdown ends. The band that
-    // says they are paused stays up for long, so it comes below the alerts.
+    if (at.compactAsk && (await at.compactAsk)) return await compactBar($, e)
     const autoNow = await at.autoHandoffAsk
-    if (autoNow && autoNow.until !== null) {
-      const secs = Math.max(0, Math.ceil((autoNow.until - (await $.clock.now().catch(() => Date.now()))) / 1000))
-      const words = `${secs ? `${secs} 秒後に` : ''}簡易な引き継ぎを作り、会話を消去して続けます（コンテキストが ${autoNow.percent}% で操作なし）。`
-      return e.surface === 'terminal' ? terminalPanel($, e, 'auto-handoff', '⇥ 自動の引き継ぎ', words, [autoButton(false)]) : autoBand(words, false)
-    }
+    if (autoNow && autoNow.until !== null) return await autoHandoffBand($, e, autoNow)
     const choice = await at.handoffPick
-    if (choice) {
-      const setBar = (change: Partial<HandoffChoice>) => async () => {
-        if (change.kind && change.kind !== choice.kind) kindFlipAt = await $.clock.now()
-        await update($, handoffPick, () => ({ ...choice, ...change }))
-        // The write alone redraws the bar; a full invalidate redraws the art too, which flickers.
-      }
-      const { Select } = themedEls($.ui.resolve(e))
-      const what = handoffWhat(choice, config.handoffSkill)
-      // Go is the one lit button: the picked kind is a quiet box, the other plain text. The app draws a hotkey's
-      // letter faint on a grey button, so only the terminal gets letters there.
-      const term = e.surface === 'terminal'
-      const kindNow = await $.clock.now()
-      const controls = [
-        // Desktop: one switch with both words, the knob under the picked one (like Auto), each half a blank button.
-        !term && Svg ? (
-          <Box key="handoff-kind" position="relative" flexShrink={0} flexDirection="row" alignItems="center">
-            <Box width={KIND_CELLS * 2} height={1} flexShrink={0} />
-            <Box position="absolute" top={0} bottom={0} left={0} right={0} alignItems="center" justifyContent="center">
-              <Svg source={kindSwitchSvg(choice.kind, kindNow - kindFlipAt)} alt={choice.kind === 'full' ? '詳細な引き継ぎ' : '簡易な引き継ぎ'} width={KIND_W} height={KIND_H} />
-            </Box>
-            <Box position="absolute" top={0} bottom={0} left={0} right={0} flexDirection="row" alignItems="center">
-              {(['quick', 'full'] as const).map(k => (
-                <Box key={`handoff-kind-${k}`} flexGrow={1} width={0} flexDirection="row" alignItems="center" justifyContent="center">
-                  <Box flexShrink={0} width={2} alignItems="center"><Svg source={rowIconSvg(k, choice.kind === k ? '#141416' : DASH_DIM)} alt={k === 'quick' ? '簡易' : '詳細'} width={14} height={14} /></Box>
-                  <Text color={choice.kind === k ? '#141416' : DASH_DIM}>{k === 'quick' ? '簡易' : '詳細'}</Text>
-                </Box>
-              ))}
-            </Box>
-            <Box position="absolute" top={0} bottom={0} left={0} right={0} flexDirection="row" alignItems="center">
-              {(['quick', 'full'] as const).map(k => (
-                <Box key={`handoff-kind-hit-${k}`} flexGrow={1} width={0} justifyContent="center">
-                  <Button key={`handoff-${k}`} plain hover={{ backgroundColor: '#00000000' }} label={' '.repeat(KIND_CELLS)} onPress={setBar({ kind: k })} />
-                </Box>
-              ))}
-            </Box>
-          </Box>
-        ) : null,
-        term || !Svg ? (choice.kind === 'quick' ? (
-          <Button key="handoff-quick" hotkey={term ? 'q' : undefined} variant="secondary" label="簡易" onPress={setBar({ kind: 'quick' })} />
-        ) : (
-          <Button key="handoff-quick" hotkey={term ? 'q' : undefined} plain dimColor label="簡易" onPress={setBar({ kind: 'quick' })} />
-        )) : null,
-        term || !Svg ? (choice.kind === 'full' ? (
-          <Button key="handoff-full" hotkey={term ? 'f' : undefined} variant="secondary" label="詳細" onPress={setBar({ kind: 'full' })} />
-        ) : (
-          <Button key="handoff-full" hotkey={term ? 'f' : undefined} plain dimColor label="詳細" onPress={setBar({ kind: 'full' })} />
-        )) : null,
-        <Select key="handoff-after" value={choice.after}
-          options={[
-            { value: 'continue', label: '消去して続ける' },
-            { value: 'confirm', label: '消去して待つ' },
-            { value: 'copy', label: '残してコピー' },
-          ]}
-          onSelect={v => setBar({ after: v as HandoffAfter })()} />,
-        <Button key="handoff-go" variant="primary" autoFocus label="実行" onPress={() => goHandoff($, choice)} />,
-        <Button key="handoff-close" plain role="dismiss" label="✕" onPress={() => closeHandoffBar($)} />,
-      ]
-      // The terminal says all of it; the desktop bar only what the picked kind does: the dropdown beside it already
-      // says what happens after.
-      // Haiku's reason for a fresh chat, when it gave one, goes first: the minimal footer has no room to say it.
-      const advice = await adviceShown($)
-      const said = e.surface === 'terminal' ? `${what.by}。${what.then}` : choice.kind === 'full' ? (config.handoffSkill ? `/${config.handoffSkill}` : 'HANDOFF.md に保存') : '数秒で作成'
-      const line = advice ? `引き継ぎをおすすめ: ${advice.replace(/[.。\s]+$/, '')}。${said}` : said
-      if (e.surface === 'terminal') return terminalPanel($, e, 'handoff-bar', '⇥ 引き継ぎ', line, controls)
-      return (
-        // The art is a still image here: an animated one sits in a frame the app rebuilds on every redraw, and the bar
-        // redraws on every choice. The title over the line on what happens, on the left; the controls on the right in
-        // their own absolute layer, drawn last: the app draws anything in the flow under the absolute art, where it takes
-        // no clicks.
-        <Box key="handoff-bar" position="relative" flexDirection="row" alignItems="center" paddingX={1} overflow="hidden"
-          backgroundColor={BRAND_BG} borderStyle="round" borderColor={BRAND_EDGE}>
-          <Box key="handoff-art" position="absolute" top={-1} right={0} bottom={-1}>
-            <Svg source={BRAND_SVG} alt="effortless" width={FROST_WIDTH * 2} height={FROST_HEIGHT * 2} />
-          </Box>
-          {/* The entrance as the bar opens, only then: a choice redraws the bar. */}
-          {introLayer({ Box, Svg }, 'handoff', await introShows($, 'handoff'))}
-          {/* One line: the name, then what the picked kind does, dim. */}
-          <Box key="handoff-words" position="relative" flexDirection="row" gap={1} flexShrink={1} minWidth={0}>
-            <Box flexShrink={0}>
-              <Text color={ACCENT} bold wrap="truncate">
-                ⇥ 引き継ぎ
-              </Text>
-            </Box>
-            <Text key="handoff-what" dimColor wrap="truncate">
-              {line}
-            </Text>
-          </Box>
-          <Box flexGrow={1} minWidth={48} />
-          <Box key="handoff-actions" position="absolute" top={0} right={1} bottom={0} flexDirection="row" gap={1} alignItems="center">
-            {!term ? <Button key="handoff-to-compact" plain dimColor label="圧縮に変更" onPress={async () => { await closeHandoffBar($); await openCompact($, e) }} /> : null}
-            {controls}
-          </Box>
-        </Box>
-      )
-    }
-    // The setup guide, one step at a time: the judge (and only what that judge needs), the lean, the handoff, the
-    // footer, then a word on what else is there. Each choice is saved, and in force, at its press.
+    if (choice) return await handoffBar($, e, choice)
     const step = await at.setupStep
-    if (step) {
-      const { Input, Select } = themedEls($.ui.resolve(e))
-      const pick = (field: SettingField, value: string) => saveSettings($, { [field]: value })
-      const go = (to: SetupStep | null) => () => goSetup($, to)
-      const back = setupBack(step)
-      const counter = setupCounter(step)
-      // The ✕ closes the guide without picking: until a judge is picked the footer keeps offering "Setup".
-      const nav = (forward: unknown) => [
-        ...(back ? [<Button key="setup-back" plain dimColor label="戻る" onPress={go(back)} />] : []),
-        forward,
-        <Button key="setup-close" plain role="dismiss" label="✕" onPress={go(null)} />,
-      ]
-      const nextButton = <Button key="setup-next" variant="primary" label="次へ" onPress={go(setupNext(step))} />
-      // The title over one line of words on the left, the controls on the right. The controls are their own absolute
-      // layer, drawn last: the app draws anything in the flow under the absolute art, where it takes no clicks
-      // (position="relative" does not lift it). The spacer keeps the words clear of them; room is their width in
-      // columns. The art is still: every click redraws the band.
-      const band = (words: unknown, room: number, controls: unknown[]) => e.surface === 'terminal' ? (
-        terminalPanel($, e, 'setup', counter ? `✦ effortless の初期設定  ${counter}` : '✦ effortless の初期設定', words, controls)
-      ) : (
-        <Box key="setup" position="relative" flexDirection="row" alignItems="center" paddingX={1} overflow="hidden"
-          backgroundColor={BRAND_BG} borderStyle="round" borderColor={BRAND_EDGE}>
-          <Box key="setup-art" position="absolute" top={-1} right={0} bottom={-1}>
-            <Svg source={BRAND_SVG} alt="effortless" width={FROST_WIDTH * 2} height={FROST_HEIGHT * 2} />
-          </Box>
-          <Box key="setup-words" position="relative" flexDirection="column" flexShrink={1} minWidth={0}>
-            <Text color={ACCENT} bold wrap="truncate">
-              {counter ? `✦ effortless の初期設定  ${counter}` : '✦ effortless の初期設定'}
-            </Text>
-            {typeof words === 'string' ? <Text key="setup-what" wrap="truncate">{words}</Text> : words}
-          </Box>
-          <Box flexGrow={1} minWidth={room} />
-          <Box key="setup-actions" position="absolute" top={0} right={1} bottom={0} flexDirection="row" gap={1} alignItems="center">
-            {controls}
-          </Box>
-        </Box>
-      )
-      if (step === 'pick')
-        return band('Haiku が判定します。Jev も追加しますか？', 70, [
-          // Haiku first and filled: it needs no key. Jev is the optional faster one; with a key, it is tried first and
-          // Haiku stands in whenever it does not answer. Each mark sits tight against its own button.
-          <Box key="pick-haiku" flexDirection="row" gap={1} alignItems="center">
-            <Svg source={CLAUDE_MARK} alt="Claude" width={16} height={16} />
-            <Button key="setup-haiku" variant="primary" label="Haiku だけ（キー不要）" onPress={() => pickJudge($, 'haiku')} />
-          </Box>,
-          <Box key="pick-jev" flexDirection="row" gap={1} alignItems="center">
-            <Svg source={TYPESAFE_MARK} alt="TypeSafe" width={12} height={18} />
-            <Button key="setup-jev" variant="secondary" label="Jev を追加（要キー）" onPress={() => pickJudge($, 'jev')} />
-          </Box>,
-          ...nav(
-            <Button key="setup-skip" plain dimColor label="スキップ" onPress={async () => {
-              await markSetupDone($)
-              await goSetup($, 'lean')
-            }} />,
-          ),
-        ])
-      if (step === 'jev')
-        return band('typesafe.ai のキー:', 56, [
-          <Box key="key-field" width={30} flexShrink={1}>
-            <Input key="setup-key" placeholder="TypeSafe のキー" value={await read($, setupKey)} submitLabel="保存"
-              onInput={(v: string) => update($, setupKey, () => v)}
-              onSubmit={async (v: string) => {
-                if (!v.trim()) return
-                if (!(await saveJevKey($, v, { judge: 'jev' }))) return
-                await goSetup($, 'lean')
-              }} />
-          </Box>,
-          ...nav(<Button key="setup-skip" plain label="スキップ" onPress={go('lean')} />),
-        ])
-      if (step === 'lean') {
-        // Five stops, the marker on the one picked. The track is lit in purple from the middle out to the marker, so it
-        // shows which way it leans, and the words name the stop and say what it does.
-        const lean = config.bias
-        const track: unknown[] = []
-        for (const n of [-2, -1, 0, 1, 2]) {
-          if (n > -2) {
-            const lit = lean > 0 ? n > 0 && n <= lean : lean < 0 ? n <= 0 && n > lean : false
-            track.push(lit ? <Text key={`t${n}`} color={ACCENT}>──</Text> : <Text key={`t${n}`} dimColor>──</Text>)
-          }
-          track.push(<Button key={`setup-bias${n + 2}`} plain label={n === lean ? '◉' : '○'} onPress={() => pick('bias', String(n))} />)
-        }
-        const [name, does] = LEAN_STOPS[lean + 2]
-        const side = (label: string, lit: boolean) =>
-          lit ? <Text key={label} color={ACCENT}>{label}</Text> : <Text key={label} dimColor>{label}</Text>
-        return band(
-          <Box key="setup-what" flexDirection="row" flexShrink={1} minWidth={0}>
-            <Box flexShrink={0}>
-              <Text color={ACCENT} bold wrap="truncate">{`${name}: `}</Text>
-            </Box>
-            <Text wrap="truncate">{does}</Text>
-          </Box>,
-          62,
-          [
-            side('節約', lean < 0),
-            <Box key="track" flexDirection="row" alignItems="center">
-              {track}
-            </Box>,
-            side('品質', lean > 0),
-            ...nav(nextButton),
-          ],
-        )
-      }
-      if (step === 'handoff') {
-        const skillNames = await read($, installedSkills)
-        return band('詳細な引き継ぎは何で作りますか？', 48, [
-          <Select key="setup-skill" value={config.handoffSkill || '-'}
-            options={[
-              { value: '-', label: '標準（effortless）' },
-              ...[...new Set([...(config.handoffSkill ? [config.handoffSkill] : []), ...skillNames])].map(name => ({ value: name, label: `/${name}` })),
-            ]}
-            onSelect={(v: string) => pick('handoffSkill', v === '-' ? '' : v)} />,
-          ...nav(nextButton),
-        ])
-      }
-      if (step === 'look') {
-        // Match Claude Code is the default; the other two fix it. The choice shows at once.
-        const mode = config.appearance
-        return band('画面の明るさを選んでください', 64, [
-          ...(['auto', 'dark', 'light'] as const).map(value => (
-            <Button key={`setup-look-${value}`} plain label={`${mode === value ? '◉' : '○'} ${{ auto: 'Claude Code に合わせる', dark: 'ダーク', light: 'ライト' }[value]}`} onPress={() => pick('appearance', value)} />
-          )),
-          ...nav(nextButton),
-        ])
-      }
-      return band('⏻ で自動のオン・オフ、⚙ で設定を開きます。Fable 5.1 では自動を一時停止します。', 24, [
-        ...nav(<Button key="setup-done" variant="primary" autoFocus label="完了" onPress={() => finishSetup($)} />),
-      ])
-    }
-    // The judge the person picked is failing: Haiku stands in until it works again.
+    if (step) return await setupBand($, e, step)
+    // A handoff being written, with the way to stop it, before what only tells something.
+    const card = await at.handoffCard
+    if (card?.kind === 'writing') return await handoffCardBand($, e, card)
     const downReason = await at.judgeDown
     const closedFor = await at.judgeDownHidden
-    if (downReason && (!closedFor || failureKind(downReason) !== failureKind(closedFor))) {
-      if (e.surface === 'terminal')
-        return terminalBand($, e, {
-          key: 'down', kind: 'down', color: SLATE, bg: SLATE_BG, edge: SLATE_EDGE, title: 'Jev で判定できません',
-          detail: `${downReason}。代わりに Haiku が判定しています。`,
-          buttons: [
-            <Button key="down-settings" variant="primary" hotkey="s" label="設定" onPress={() => openPluginSettings($)} />,
-            <Button key="down-close" plain role="dismiss" label="✕" onPress={() => update($, judgeDownHidden, () => downReason)} />,
-          ],
-        })
-      return (
-        <Box key="down" position="relative" flexDirection="row" gap={1} alignItems="center" paddingX={1} overflow="hidden"
-          backgroundColor={SLATE_BG} borderStyle="round" borderColor={SLATE_EDGE}>
-          <Box key="down-art" position="absolute" top={-1} right={0} bottom={-1}>
-            <Svg source={DOWN_SVG} alt="判定の不調" width={FROST_WIDTH} height={FROST_HEIGHT} />
-          </Box>
-          {introLayer({ Box, Svg }, 'down', await introShows($, 'down'), '#7d8aa8', '#e6ecf8')}
-          <Box flexShrink={0}>
-            <Text color={SLATE} bold wrap="truncate">
-              ✦ Jev で判定できません
-            </Text>
-          </Box>
-          <Text wrap="truncate">{`${downReason}。代わりに Haiku が判定しています。`}</Text>
-          <Box flexGrow={1} minWidth={30} />
-          <Box key="down-actions" position="absolute" top={0} right={1} bottom={0} flexDirection="row" gap={1} alignItems="center">
-            <Button key="down-settings" variant="primary" label="設定を開く" onPress={() => openPluginSettings($)} />
-            <Button key="down-close" plain role="dismiss" label="✕" onPress={() => update($, judgeDownHidden, () => downReason)} />
-          </Box>
-        </Box>
-      )
-    }
-    // A usage limit is close: Save mode keeps Auto at medium or below until it resets.
+    if (downReason && (!closedFor || failureKind(downReason) !== failureKind(closedFor))) return await downBand($, e, downReason)
     const heat = await at.hot
-    if (heat && !config.hide.includes('hot') && hotVisible(heat, await hotClosedNow($))) {
-      const saving = (await read($, saveUntil)) !== null
-      const window = heat.kind === 'five_hour' ? '5 時間' : '週'
-      const resets = resetLabel(heat.resetsAt, await $.clock.now())
-      if (e.surface === 'terminal')
-        return terminalBand($, e, {
-          key: 'hot', kind: 'hot', color: EMBER, bg: EMBER_BG, edge: EMBER_EDGE, title: '利用上限が近づいています',
-          detail: `${window}の上限の ${Math.round(heat.percent)}% を使用${resets ? ` · ${resets} にリセット` : ''}`,
-          buttons: [
-            <Button key="hot-save" variant="primary" hotkey="s" label={saving ? '節約モードを終了' : '節約モード'}
-              onPress={async () => { switchPressed($); $.ui.toast(`effortless: ${await toggleSave($)}`) }} />,
-            <Button key="hot-close" plain role="dismiss" label="✕" onPress={() => closeHot($, heat)} />,
-          ],
-        })
-      return (
-        <Box key="hot" position="relative" flexDirection="row" gap={1} alignItems="center" paddingX={1} overflow="hidden"
-          backgroundColor={EMBER_BG} borderStyle="round" borderColor={EMBER_EDGE}>
-          <Box key="ember" position="absolute" top={-1} right={0} bottom={-1}>
-            <Svg source={EMBER_SVG} alt="火の粉" width={FROST_WIDTH} height={FROST_HEIGHT} />
-          </Box>
-          {introLayer({ Box, Svg }, 'hot', await introShows($, 'hot'), EMBER, '#ffd2a8')}
-          <Box flexShrink={0}>
-            <Text color={EMBER} bold wrap="truncate">
-              ✦ 利用上限が近づいています
-            </Text>
-          </Box>
-          <Text wrap="truncate">{`${window}の上限の ${Math.round(heat.percent)}% を使用${resets ? ` · ${resets} にリセット` : ''}`}</Text>
-          <Box flexGrow={1} minWidth={30} />
-          <Box key="hot-actions" position="absolute" top={0} right={1} bottom={0} flexDirection="row" gap={1} alignItems="center">
-            <Button
-              key="hot-save"
-              variant="primary"
-              label={saving ? '節約モードを終了' : '節約モード'}
-              onPress={async () => {
-                switchPressed($)
-                $.ui.toast(`effortless: ${await toggleSave($)}`)
-              }}
-            />
-            <Button key="hot-close" plain role="dismiss" label="✕" onPress={() => closeHot($, heat)} />
-          </Box>
-        </Box>
-      )
-    }
-    // A handoff or compact running or just done: said above the prompt, where it is seen at once.
-    // A new version: offered, updating, or just updated (gone after UPDATED_CARD_MS or ✕). Desktop only; the terminal
-    // has /effortless update.
-    if (savedCard !== 0) return savedCardTree($, e)
+    if (heat && !config.hide.includes('hot') && hotClosed !== undefined && hotVisible(heat, hotClosed)) return await hotBand($, e, heat)
+    if (savedCard !== 0) return await savedBand($, e)
+    // A new version: offered, updating, or just updated (gone after UPDATED_CARD_MS or ✕). Not on the terminal, which has
+    // /effortless update.
     const upd = at.updateCard ? await at.updateCard : null
-    if (upd && !(upd.stage === 'done' && (await $.clock.now()) - upd.at >= UPDATED_CARD_MS)) return updateCardTree($, e, upd)
-    const compactNow = at.handoffCard ? await compactCard($, !!e.props.isWorking, at.handoffCard) : null
+    if (upd && !(upd.stage === 'done' && (await $.clock.now()) - upd.at >= UPDATED_CARD_MS)) return await updateBand($, e, upd)
+    // A compaction running, or it or a handoff just done: said above the prompt, where it is seen at once.
+    const compactNow = desk ? await compactCard($, !!e.props.isWorking, at.handoffCard) : null
     if (compactNow)
-      return handoffCardTree($, e, compactNow, undefined,
-        !cardRunning(compactNow.kind) ? () => update($, handoffCard, card => (card && !cardRunning(card.kind) ? null : card)) : undefined)
-    // The cache went cold: the next message rereads the whole chat at full price. Only worth a band on a big chat.
+      return await handoffCardBand($, e, compactNow, !cardRunning(compactNow.kind) ? () => update($, handoffCard, card => (card && !cardRunning(card.kind) ? null : card)) : undefined)
+    // Only worth a band on a big chat.
     const compacting = await at.isCompacting
     const coldTokens = compacting ? null : await coldWorth($, at.cacheLeft)
-    if (coldTokens !== null) {
-      // The slot the app gives the band is narrower than it was (it has a frame of its own now): the long line ended in
-      // an ellipsis in front of the buttons, so a narrow band says the same in fewer words.
-      const narrow = typeof e.props.bodyColumns === 'number' && e.props.bodyColumns < 115
-      const line = narrow ? `${kTokens(coldTokens)} トークンを通常の料金で再読します。` : `次のメッセージで ${kTokens(coldTokens)} トークンを通常の料金で読み直します。`
-      if (e.surface === 'terminal')
-        return terminalBand($, e, {
-          key: 'cold', kind: 'cold', color: ICE, bg: ICE_BG, edge: ICE_EDGE, title: 'キャッシュが切れました',
-          detail: `${line}先に引き継ぎか圧縮をすると節約できます。`,
-          buttons: [
-            <Button key="cold-hide" plain hotkey="n" label="今はしない" onPress={() => update($, isColdHidden, () => true)} />,
-            <Button key="cold-compact" hotkey="c" label="圧縮" onPress={() => openCompact($, e)} />,
-            <Button key="cold-handoff" variant="primary" hotkey="h" label="引き継ぎ" onPress={() => openHandoffBar($)} />,
-          ],
-        })
-      // The art is a backdrop: an absolutely placed layer behind the right side, so the words and buttons sit on it.
-      return (
-        <Box
-          key="cold"
-          position="relative"
-          flexDirection="row"
-          gap={1}
-          alignItems="center"
-          paddingX={1}
-          overflow="hidden"
-          backgroundColor={ICE_BG}
-          borderStyle="round"
-          borderColor={ICE_EDGE}
-        >
-          {/* Taller than the band and clipped by it, so the frost reaches every edge on the right. */}
-          <Box key="frost" position="absolute" top={-1} right={0} bottom={-1}>
-            <Svg source={FROST_SVG} alt="霜" width={FROST_WIDTH} height={FROST_HEIGHT} />
-          </Box>
-          <Box key="cold-glow" position="absolute" top={0} left={0} right={0} bottom={0}>
-            <Svg source={inPhase(coldGlowSvg(), (await $.clock.now()) % COLD_GLOW_MS)} alt="キャッシュ切れ" width={AUTO_GLOW_W} height={AUTO_GLOW_H} />
-          </Box>
-          {introLayer({ Box, Svg }, 'cold', await introShows($, 'cold'), ICE, '#cfeeff')}
-          <Box flexShrink={0}>
-            <Text color={ICE} bold wrap="truncate">
-              ✦ キャッシュが切れました
-            </Text>
-          </Box>
-          <Text wrap="truncate">{line}</Text>
-          {/* Room for the buttons, which sit in their own layer after the frost so they are drawn on top of it. */}
-          <Box flexGrow={1} minWidth={34} />
-          <Box key="cold-actions" position="absolute" top={0} right={1} bottom={0} flexDirection="row" gap={1} alignItems="center">
-            <Button key="cold-hide" plain label="今はしない" onPress={() => update($, isColdHidden, () => true)} />
-            <Button key="cold-compact" variant="secondary" label="圧縮" onPress={() => openCompact($, e)} />
-            <Button key="cold-handoff" variant="primary" label="引き継ぎ" onPress={() => openHandoffBar($)} />
-          </Box>
-        </Box>
-      )
-    }
-    if (autoNow) {
-      const words = `停止中です。メッセージを送ると再開します（人の入力が無いまま ${AUTO_RUNS_MAX} 回続けたため）`
-      return e.surface === 'terminal'
-        ? terminalBand($, e, { key: 'auto-handoff', kind: 'brand', color: ACCENT, bg: BRAND_BG, edge: BRAND_EDGE, title: '自動の引き継ぎ', detail: words, buttons: [autoButton(true)] })
-        : autoBand(words, true)
-    }
-    // The context is swamped: every message re-reads all of it. Compact or hand off, right here.
+    if (coldTokens !== null) return await coldBand($, e, coldTokens)
+    // That the auto handoffs are paused stays up for long, so it comes below the alerts.
+    if (autoNow) return await autoHandoffBand($, e, autoNow)
     const swampTokens = await at.swamped
     const hiddenAt = await at.swampHiddenAt
-    if (swampTokens !== null && !config.hide.includes('swamp') && !chatBusy() && !compacting && (hiddenAt === null || swampTokens >= hiddenAt + SWAMP_REGROW)) {
-      const handing = (await read($, handoffStage)) !== null
-      if (e.surface === 'terminal')
-        return terminalBand($, e, {
-          key: 'swamp', kind: 'swamp', color: BOG, bg: BOG_BG, edge: BOG_EDGE, title: 'コンテキストが増えています',
-          detail: `メッセージごとに ${Math.round(swampTokens / 1000)}k トークン${lastContext && lastContext.window ? `（コンテキストの ${Math.round(lastContext.percent)}%）` : ''}を読み直しています。`,
-          buttons: [
-            <Button key="swamp-compact" variant="primary" label="圧縮" onPress={() => openCompact($, e)} />,
-            <Button key="swamp-handoff" label={handing ? '引き継ぎ中…' : '引き継ぎ'} onPress={() => openHandoffBar($)} />,
-            <Button key="swamp-close" plain role="dismiss" label="✕" onPress={() => update($, swampHiddenAt, () => swampTokens)} />,
-          ],
-        })
-      return (
-        <Box
-          key="swamp"
-          position="relative"
-          flexDirection="row"
-          gap={1}
-          alignItems="center"
-          paddingX={1}
-          overflow="hidden"
-          backgroundColor={BOG_BG}
-          borderStyle="round"
-          borderColor={BOG_EDGE}
-        >
-          <Box key="bog" position="absolute" top={-1} right={0} bottom={-1}>
-            <Svg source={SWAMP_SVG} alt="沼" width={FROST_WIDTH} height={FROST_HEIGHT} />
-          </Box>
-          {introLayer({ Box, Svg }, 'swamp', await introShows($, 'swamp'), '#6f9a4f', '#d6ecc2')}
-          <Box flexShrink={0}>
-            <Text color={BOG} bold wrap="truncate">
-              ✦ コンテキストが増えています
-            </Text>
-          </Box>
-          {/* How full the context is, as a ring and a figure: the tokens alone do not say how close the limit is. */}
-          {lastContext && lastContext.window ? (
-            <Box key="swamp-ring" flexShrink={0} flexDirection="row" gap={1} alignItems="center">
-              <Svg source={ringSvg(lastContext.percent, BOG)} alt={`コンテキスト ${Math.round(lastContext.percent)}%`} width={16} height={16} />
-              <Text color={BOG}>{`${Math.round(lastContext.percent)}%`}</Text>
-            </Box>
-          ) : null}
-          <Text wrap="truncate">
-            {`メッセージごとに ${Math.round(swampTokens / 1000)}k トークンを読み直しています。`}
-          </Text>
-          <Box flexGrow={1} minWidth={34} />
-          <Box key="swamp-actions" position="absolute" top={0} right={1} bottom={0} flexDirection="row" gap={1} alignItems="center">
-            <Button key="swamp-compact" variant="primary" label="圧縮" onPress={() => openCompact($, e)} />
-            <Button key="swamp-handoff" label={handing ? '引き継ぎ中…' : '引き継ぎ'} onPress={() => openHandoffBar($)} />
-            <Button key="swamp-close" plain role="dismiss" label="✕" onPress={() => update($, swampHiddenAt, () => swampTokens)} />
-          </Box>
-        </Box>
-      )
-    }
+    if (swampTokens !== null && !config.hide.includes('swamp') && !chatBusy() && !compacting && (hiddenAt === null || swampTokens >= hiddenAt + SWAMP_REGROW)) return await swampBand($, e, swampTokens)
     // At rest: the dashboard, unless the person picked the minimal look (the footer's buttons, no band).
     restAt = performance.now()
     if (config.layout === 'default') {
       return await dashboardBand($, e)
     }
-    // The minimal look draws no dashboard: mark the rest here, so the next band plays its entrance.
-    introKind = 'rest'
     return await (e.surface === 'terminal' ? effortRows($, e) : (handed = next(e)))
     } catch (error) {
       drawFailed = true
       lastRenderError = (error instanceof Error ? error.message : String(error)).slice(0, 300)
       return (handed = next(e))
-    } finally {
-      if (glowReadAt !== null) {
-        drawLead = drawLead * 0.7 + Math.min(150, Date.now() - glowReadAt + 16) * 0.3
-        glowReadAt = null
-      }
     }
     } catch (error) {
       // Anything thrown before the inner try (or by it, past its catch) goes out as it did; it only marks the draw failed.
@@ -9437,7 +8817,9 @@ ${text}` : text
       if (below === null || below === undefined) return own
       const { Box } = $.ui.resolve(e)
       return (
-        <Box key="effortless-stack" flexDirection="column">
+        // A gap of next to nothing: without one the app leaves 12 px under a band that holds a field, and mostly nothing
+        // follows it.
+        <Box key="effortless-stack" flexDirection="column" rowGap={0.01}>
           {own}
           {below}
         </Box>

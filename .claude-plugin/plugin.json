@@ -1,10 +1,10 @@
 {
   "name": "effortless",
-  "version": "1.77.0",
+  "version": "1.78.0",
   "description": "メッセージごとにエフォートを自動で選び、入力欄の近くに表示する。設定で、Opus と Sonnet の切り替えも自動にできる。プロンプトキャッシュの残り時間の表示、会話の引き継ぎと圧縮も行う。",
   "types": "./types/index.d.ts",
   "engines": {
-    "claude-code": ">=2.1.333"
+    "claude-code": ">=2.1.354"
   },
   "userConfig": {
     "judge": {
@@ -55,7 +55,7 @@
     "mythos": {
       "type": "string",
       "title": "Mythos も使う",
-      "description": "モデルも自動で選ぶとき、Mythos 5.2 も使うか。on: メッセージで Mythos を指定したときと、Opus が max で行った作業がうまくいかなかったと伝えたとき（会話が 20 万トークンまでで、Mythos のエフォートの上限が max の場合）に使う。Mythos を使えるアカウントに限る。費用は、同じ水準の Opus の 2〜4 倍（公開計測の平均）。off（初期値）: 使わない。",
+      "description": "モデルも自動で選ぶとき、Mythos 5.2 も使うか。on: メッセージで Mythos を指定したときと、Opus が max で行った作業がうまくいかなかったと伝えたとき（会話が 20 万トークンまでで、Mythos のエフォートの上限が max の場合）に使う。Mythos を使えるアカウントに限る。費用は、同じエフォートの Opus の 2〜4 倍（公開計測の平均）。off（初期値）: 使わない。",
       "default": "off",
       "options": [
         "off",
@@ -78,7 +78,7 @@
     "effortFloor": {
       "type": "string",
       "title": "エフォートの下限",
-      "description": "自動では、これより低い水準を選ばない。上限より高い水準にしたときは、会話では下限を、個別に判定するサブエージェントでは上限を優先する。モデルも自動で選ぶときに xhigh 以上にすると、Sonnet を選ぶのは、節約モードの間、メッセージで Sonnet か xhigh より低い水準を指定したとき、Opus が答えないときだけになる。",
+      "description": "自動では、これより低いエフォートを選ばない。上限より高くしたときは、会話では下限を、個別に判定するサブエージェントでは上限を優先する。モデルも自動で選ぶときに xhigh 以上にすると、Sonnet を選ぶのは、節約モードの間、メッセージで Sonnet か xhigh より低いエフォートを指定したとき、Opus が答えないときだけになる。",
       "default": "low",
       "options": [
         "low",
@@ -91,7 +91,7 @@
     "effortCeiling": {
       "type": "string",
       "title": "エフォートの上限",
-      "description": "自動では、これより高い水準を選ばない。",
+      "description": "自動では、これより高いエフォートを選ばない。",
       "default": "max",
       "options": [
         "low",
@@ -104,7 +104,7 @@
     "fableEffortCeiling": {
       "type": "string",
       "title": "Fable/Mythos のエフォートの上限",
-      "description": "Fable と Mythos では、自動でこれより高い水準を選ばない。same は「エフォートの上限」と同じ。",
+      "description": "Fable と Mythos では、自動でこれより高いエフォートを選ばない。same は「エフォートの上限」と同じ。",
       "default": "same",
       "options": [
         "same",
@@ -118,7 +118,7 @@
     "hide": {
       "type": "string",
       "title": "表示しない項目",
-      "description": "カンマ区切り。handoff（引き継ぎのボタン）、timer（キャッシュの残り時間）、reason（判定の理由）、swamp（コンテキスト増加の通知）、hot（利用上限の通知）、cold（キャッシュ切れの通知）。空ならすべて表示する。判定の理由は、初期値では表示しない。",
+      "description": "カンマ区切り。handoff（圧縮と引き継ぎのボタン）、timer（キャッシュの残り時間）、reason（判定の理由）、swamp（会話が長くなったときの通知）、hot（利用上限の通知）、cold（キャッシュ切れの通知）。空ならすべて表示する。判定の理由は、初期値では表示しない。",
       "default": "reason"
     },
     "helpers": {
@@ -134,7 +134,7 @@
     "handoffButton": {
       "type": "string",
       "title": "引き継ぎのボタン",
-      "description": "ダッシュボードのボタン。advised: ふだんは「圧縮」で、新しい会話に移るほうがよいと Haiku が判定すると「引き継ぎ」に変わる。always: 常に「引き継ぎ」。最小表示の ⇥ は、どちらでも Haiku の判定に合わせて強調される。",
+      "description": "ダッシュボードのボタン。advised: ふだんは「圧縮」だけで、新しい会話に移るほうがよいと Haiku が判定すると「引き継ぎ」を加える。always: 「引き継ぎ」も常に出す。最小表示の「引き継ぎ」は常にあり、Haiku の判定に合わせて目立つ。",
       "default": "advised",
       "options": [
         "advised",
@@ -167,8 +167,8 @@
     },
     "swampAt": {
       "type": "string",
-      "title": "圧縮をすすめる使用率",
-      "description": "コンテキストの使用率がこの % に達すると、通知の帯を出す。",
+      "title": "通知する会話の使用率",
+      "description": "会話の使用率がこの % に達すると、通知の帯を出す。",
       "default": "70",
       "options": [
         "10",
@@ -194,8 +194,8 @@
     },
     "theme": {
       "type": "string",
-      "title": "テーマ",
-      "description": "強調色。violet: 紫。orange: Claude Code のオレンジ。rose: 桜色で、花びらが落ちる。",
+      "title": "強調色",
+      "description": "選ばれている物の印と、設定や引き継ぎの帯の色。violet: 紫。orange: オレンジ。rose: 桜。",
       "default": "violet",
       "options": [
         "violet",
@@ -206,7 +206,7 @@
     "layout": {
       "type": "string",
       "title": "レイアウト",
-      "description": "default: 入力欄の上に帯を出す（エフォート、自動、キャッシュ、コンテキスト、引き継ぎ）。minimal: 帯を出さず、入力欄の下に小さなボタンを並べる。",
+      "description": "default: 入力欄の上に帯を出す（モデルとエフォート、会話の長さ、キャッシュの残り時間、自動で選ぶもの、圧縮と引き継ぎ）。minimal: 帯は、通知があるときだけ出す。デスクトップアプリでは、入力欄の下に小さなボタンと文字を並べる。ターミナルでは、エフォートの行を出す。VS Code とモバイルでは、通知の帯のほかは何も出さない。",
       "default": "default",
       "options": [
         "default",

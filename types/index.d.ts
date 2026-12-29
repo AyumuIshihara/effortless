@@ -77,7 +77,7 @@ export type SettingsDraft = {
   autoPicks?: string
   /** on: Auto may send a prompt to Mythos. */
   mythos?: string
-  /** violet (the brand), orange (Claude's) or rose (cherry blossom). */
+  /** The accent: violet, orange or rose. */
   theme?: string
   appearance?: string
 }
@@ -121,8 +121,6 @@ declare module 'claude-code' {
       installedSkills: string[]
       /** The fullest usage window once past 80%, or null. */
       hot: { kind: string; percent: number; resetsAt: string | null } | null
-      /** In which window and at how many percent the running-hot band was closed. */
-      hotHidden: { window: string; percent: number } | null
       /** Save mode until this time (ms), or null. */
       saveUntil: number | null
       /** Context tokens read per request once the chat is swamped, else null. */
@@ -149,7 +147,7 @@ declare module 'claude-code' {
       /** The chat's project root when it started, before any /cd: the install it runs was picked for this one. */
       startRoot: string | null
       /** The setup guide's step, or null when it is closed. */
-      setupStep: 'pick' | 'jev' | 'lean' | 'handoff' | 'look' | 'done' | null
+      setupStep: 'range' | 'pick' | 'jev' | 'lean' | 'handoff' | 'look' | 'done' | null
       /** The TypeSafe key being typed in the setup guide. */
       setupKey: string
       pick: Pick | null
@@ -157,6 +155,8 @@ declare module 'claude-code' {
        * the app is set to. */
       route: Route | null
       isJudging: boolean
+      /** Claude Code's ultracode is on. It is no effort of its own: it colours the one in use. Null until something tells. */
+      isUltra: boolean | null
       /** The effort the person last set outside the mod (the app's control, their /effort): what the app shows. */
       appEffort: string | null
       /** The model the session runs now, as the engine last reported it (start, a switch, a request). */
