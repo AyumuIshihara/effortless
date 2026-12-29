@@ -257,12 +257,13 @@ By default only the effort changes, and every prompt runs on the model you picke
 | a new chat, and right after a `/clear`, a handoff, a compaction you asked for or a cold cache | Opus for work that is hard to get right and for anything at xhigh or above, Sonnet for the rest |
 | a chat running on Sonnet | up to Opus at once for that same work; past 200k tokens only at xhigh or above |
 | a chat running on Opus | stays on Opus |
-| you say the last work failed | one effort level up, to your **Max** at most, and Opus where it is hard to get right or that level is High or above, past 200k tokens too. A small correction, one Haiku puts at Low, is taken as any other message, and so is the first one in a chat opened again |
+| you say the last work failed | one effort level up, to your **Max** at most, and Opus where it is hard to get right or that level is High or above, past 200k tokens too |
 | you name a model ("do this one with Opus", 「Sonnet でやって」) | that one, in Save mode too, but not in a chat held to the model you picked in the app |
 | a bare "go on" (「続けて」) | the same as the message before, also once the cache is cold |
 | Save mode | does not go up to Opus or Mythos; a chat on Opus stays there |
 
-With **Min** at XHigh or above, Auto picks Sonnet only in Save mode, where you name it, or while Opus gives no answer.
+With **Min** at XHigh or above, Auto picks Sonnet only in Save mode, where you name it or a level below XHigh, or while Opus
+gives no answer.
 
 Unless you name Sonnet, Auto does not move a warm chat from Opus down to it, since each model keeps its own prompt cache:
 a prompt moved mid-chat has to write the whole chat into the other model's cache first. Thinking goes one way as well:
@@ -280,13 +281,18 @@ prices of that day), so it was taken out in 1.73.1.
   next message looks the same as the app setting itself up, and does not hold the chat: name the model in the message
   instead.
 - **With Auto off** the app's model answers, from the next request on. Setting the effort yourself switches Auto off too.
-- **A handoff** goes on with the work: at its effort, on the model a new chat would get for it, by the settings at that
-  moment.
+- **The last work** is the last message put above Low in this chat, by Haiku or by a level you named, while this mode was on,
+  also in a chat held to the model you picked. It is what Auto takes as failed when you say so, and what a handoff goes on
+  with. Once the chat is opened again or the mod is reloaded, Auto does not know it any more and takes the message as any
+  other. It does the same with a small correction, one Haiku puts at Low, and with every message in a chat held to your model.
+- **A handoff** goes on with that work: at its effort, on the model a new chat would get for it, by the settings at that
+  moment. Where Auto knows of none, the new chat starts on the app's model and effort.
 - **Mythos** (Use Mythos too, off by default) answers only when you name it, or when work Opus did at max failed in a chat
-  of up to 200k tokens; with **Max** below that, only when you name it. In the published benchmarks Opus at max came out
-  ahead of Mythos at xhigh, for less. At the same level Mythos cost 2 to 4 times what Opus did, and was ahead of it in one
-  of the seven at best. For the message after it, Auto picks as if the chat had stayed on the model before; a background
-  task that reports before that message is still answered by Mythos. It needs an account that has Mythos 5.2.
+  of up to 200k tokens. If Settings keep Mythos under the max effort (**Fable/Mythos max**, or **Max** where the two are the
+  same), it answers only when you name it. In the published benchmarks Opus at max came out ahead of Mythos at xhigh, for
+  less. At the same level Mythos cost 2 to 4 times what Opus did, and was ahead of it in one of the seven at best. For the
+  message after it, Auto picks as if the chat had stayed on the model before; a background task that reports before that
+  message is still answered by Mythos. It needs an account that has Mythos 5.2.
 - **A model that gives no answer**, because your plan does not have it or its limit is reached, is left out for an hour
   unless a message names it, and a notice says so. Opus answers in place of Mythos, and the app's model where that gives no
   answer either.

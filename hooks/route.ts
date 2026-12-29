@@ -5,8 +5,8 @@
 import type { Effort, Lane, RouteWhy } from '../types'
 
 export const EFFORTS: readonly Effort[] = ['low', 'medium', 'high', 'xhigh', 'max']
-const atLeast = (effort: Effort, floor: Effort) => EFFORTS.indexOf(effort) >= EFFORTS.indexOf(floor)
-const higher = (a: Effort, b: Effort) => (atLeast(a, b) ? a : b)
+export const atLeast = (effort: Effort, floor: Effort) => EFFORTS.indexOf(effort) >= EFFORTS.indexOf(floor)
+export const higher = (a: Effort, b: Effort) => (atLeast(a, b) ? a : b)
 const above = (effort: Effort) => EFFORTS[EFFORTS.indexOf(effort) + 1] ?? effort
 
 /** The models a prompt can be sent to. Haiku and Fable never are. */
@@ -22,8 +22,8 @@ export const OPUS_FROM: Effort = 'high'
 /** In a chat of more tokens than this, work for Opus alone does not move it off Sonnet: Opus would read all of it afresh,
  * and past here that costs more for each failure it saves than Opus does where the chat is read afresh in any case. */
 export const LONG_CHAT = 200_000
-/** Opus failed at this level, its last: only then is Mythos tried. Below it the next level up on Opus comes out higher in the
- * benchmarks, and for less, than Mythos at the level that failed. */
+/** Opus failed at this level, its last: only then is Mythos tried, and at this level itself. Below it the next level up on Opus
+ * comes out higher in the benchmarks, and for less, than Mythos at the level that failed. */
 export const MYTHOS_AFTER: Effort = 'max'
 
 /** Work that was done: the model and the level it ran at. */
