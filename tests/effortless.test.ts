@@ -8,10 +8,15 @@ import { answersOf, besideHandoff, carriedIn, changed, foundElsewhere, HANDOFF_F
 // The dashboard's own tests pass { layout: 'default' }.
 type Opts = Parameters<typeof baseTest>[1]
 const minimal = (o?: Record<string, unknown>) => ({ ...(o ?? {}), options: { layout: 'minimal', ...((o?.options as object) ?? {}) } })
+// `claude plugin test` stops a file after ten minutes, and all of these take longer: effortless-2.test.ts to -4 run the rest.
+const PART = (globalThis as { effortlessPart?: number }).effortlessPart ?? 1
+let tests = 0
 const test = ((name: string, a: unknown, b?: unknown) =>
-  b === undefined
-    ? baseTest(name, minimal() as Opts, a as never)
-    : baseTest(name, minimal(a as Record<string, unknown>) as Opts, b as never)) as typeof baseTest
+  (tests++ % 4) + 1 !== PART
+    ? undefined
+    : b === undefined
+      ? baseTest(name, minimal() as Opts, a as never)
+      : baseTest(name, minimal(a as Record<string, unknown>) as Opts, b as never)) as typeof baseTest
 
 const BAND = {
   component: 'AbovePrompt',
@@ -87,6 +92,39 @@ function versionsOf(stored: Record<string, unknown>) {
   }
   return { of, set }
 }
+
+/** What the copy of the mod before a reload left in the state, by key: read so until this one writes it. */
+function leftIn(on: On, left: Record<string, unknown>) {
+  on('state.set', ((_$: unknown, e: { key: string }, next: (e: unknown) => unknown) => {
+    delete left[e.key]
+    return next(e)
+  }) as never)
+  on('state.get', (async (_$: unknown, e: { key: string }, next: (e: unknown) => Promise<{ value: object }>) => {
+    const held = await next(e)
+    return e.key in left ? { value: { ...held.value, value: left[e.key] } } : held
+  }) as never)
+}
+
+/** The mod's own hook for `event`, to ask straight with a `$` of the test's own: where the kit answers in the app's place, or
+ * refuses what an app may answer. */
+function hookOf(event: string) {
+  const registered: unknown = new Proxy(() => registered, { get: () => registered })
+  let hook: ((...args: unknown[]) => Promise<unknown>) | undefined
+  register(((name: string, a: unknown) => {
+    // One for a single tool or command comes with which it is.
+    if (name === event && typeof a === 'function') hook = a as never
+    return registered
+  }) as never, {} as never)
+  return hook!
+}
+/** The mod's state for such a `$`, held in `state` by key. */
+const stateIn = (state: Record<string, unknown>) => ({
+  get: async ({ key }: { key: string }) => ({ value: state[key], version: 0 }),
+  set: async ({ key }: { key: string }, value: unknown) => {
+    state[key] = value
+    return { isSet: true, version: 0 }
+  },
+})
 
 /** What sits beneath the plugins in a session: the prompt goes through, the status line takes text. */
 /** With `live`, the store is `stored` itself, so the test reads what was written. A function
@@ -199,8 +237,8 @@ const spotAt = (bodyColumns: number, surface: 'desktop' | 'vscode' | 'mobile' | 
 const TOLD_WHOLE = [['desktop', 40, true], ['desktop', 59, true], ['desktop', 60, false], ['desktop', 89, false], ['vscode', 120, true], ['mobile', 44, true]] as const
 /** What the button under `key` is called. */
 const labelAt = async (ui: Drawing, key: string) => (await ui.find({ key }))?.props.label
-/** The footer's words after its buttons: what the chat runs at, and its cache. Their colour is undefined in the app's own. */
-const levelIn = async (footer: Drawing) => (await footer.findAll({ type: 'Text' })).map(({ text, props }) => ({ text, color: props.color }))[0]
+/** The footer's words: what the chat runs at, after whether Auto is on, and its cache. Their colour is undefined in the app's own. */
+const levelIn = async (footer: Drawing) => (await footer.findAll({ type: 'Text' })).map(({ text, props }) => ({ text, color: props.color })).filter(({ text }) => !/^(自動(オフ)?|[•●○]) ?$/.test(text))[0]
 const cacheIn = async (footer: Drawing) => (await footer.findAll({ type: 'Text' })).map(({ text, props }) => ({ text, color: props.color })).find(({ text }) => text.startsWith('キャッシュ'))
 
 /** Through the setup guide a first session opens, on the judge it marks (Haiku alone): it does not open again. */
@@ -210,6 +248,10 @@ async function endGuide(ui: Drawing) {
   await ui.press({ key: 'setup-haiku' })
   await ui.press({ key: 'setup-close' })
 }
+
+/** What /effortless setup says: with nothing up that comes before it, and with something. */
+const SETUP_OPEN = '入力欄の上に初期設定を開きました。'
+const SETUP_WAITS = '初期設定を用意しました。今出ている帯を閉じると、入力欄の上に出ます。'
 
 /** What a mounted tree draws, as text: its elements, props and strings. */
 
@@ -441,6 +483,8 @@ describe('a skill that sets an effort for its turn', () => {
       isNameFirst: false,
       /** The person stops the turn that runs: it ends with no answer. */
       isStopped: false,
+      /** Haiku answers the judge's question with an error. */
+      isJudgeDown: false,
       /** What happens beneath as a turn ends. */
       ends: undefined as (() => Promise<unknown>) | undefined,
     }
@@ -468,6 +512,7 @@ describe('a skill that sets an effort for its turn', () => {
     const clock = mock.clock(on)
     on('model.complete', (_$, e) => {
       w.asked.push(e.prompt)
+      if (w.isJudgeDown) return { value: { isAnswered: false, reason: 'error' } } as never
       return { value: { isAnswered: true as const, text: '{"model":"opus","effort":"low","why":"small"}', usage: USAGE } }
     })
     on('http.fetch', (_$, e) => {
@@ -965,6 +1010,34 @@ describe('a skill that sets an effort for its turn', () => {
     expect(await turn('/code-review high', 'high', picks, 'high')).toEqual(['high', 'medium'])
   })
 
+  for (const [how, text, levels, ...steps] of [
+    ['typed', '/session-handoff', ['high', 'high', 'high'], 'high'],
+    ['used by Claude, before the next request', 'rename that one variable too', ['low', 'high', 'high'], 'xhigh', { skill: 'checks' }],
+  ] as [string, string, Level[], ...Step[]][])
+    test(`a message typed while its turn runs (${how}) that the judge does not answer: the turn goes on at the level it sets`, async ($, on) => {
+      const w = chat($, on)
+      await w.turn('rename this variable to userId', 'xhigh')
+      const unjudged = (turnId: string) => {
+        w.isJudgeDown = true
+        return w.types('and check the callers')(turnId)
+      }
+      const asks = w.asked.length
+      expect(await w.turn(text, ...steps, unjudged, 'high', 'high')).toEqual(levels)
+      // The one that began it, and the one typed: that by both names of Haiku.
+      expect(w.asked).toHaveLength(asks + 3)
+      expect(w.isOff()).toBe(false)
+    })
+
+  test('a level named for the message, a skill Claude uses in its turn, and a message typed before the next request that gets no verdict: the skill’s level goes on', async ($, on) => {
+    const w = chat($, on)
+    await w.turn('rename this variable to userId', 'xhigh')
+    const unjudged = (turnId: string) => {
+      w.isJudgeDown = true
+      return w.types('and check the callers')(turnId)
+    }
+    expect(await w.turn('max effort: rename that one variable too', 'xhigh', { skill: 'checks' }, unjudged, 'high', 'high')).toEqual(['max', 'high', 'high'])
+  })
+
   test('with Auto off, the level picked by hand comes back after it', async ($, on) => {
     const { turn } = chat($, on)
     await turn('rename this variable to userId', 'xhigh')
@@ -1245,7 +1318,7 @@ describe('footer text', () => {
     await footer.unmount()
   })
 
-  test('a switch is shown as Low → High for a moment, in the accent, then only what is in use', async ($, on) => {
+  test('a switch is shown as Low → High for a moment, in the accent, then only what is in use, in the colour of its effort', async ($, on) => {
     engine(on)
     const mocked = mock.clock(on)
     let verdict = '{"model":"sonnet","effort":"low","why":"simple"}'
@@ -1263,7 +1336,8 @@ describe('footer text', () => {
 
     await mocked.advance(2600)
     expect(await level(footer)).toBe('Opus High')
-    expect((await levelIn(footer))?.color).toBeUndefined()
+    // Settled, it is in the colour of its effort.
+    expect((await levelIn(footer))?.color).toBe('#b79dff')
     await footer.unmount()
   })
 
@@ -1781,6 +1855,8 @@ describe('a command that returns without having run', () => {
     }, () => tokens)
     expect(toasts).not.toContain('圧縮できませんでした')
     expect(says).toContain('圧縮完了')
+    // Nothing of the cache is left: the summary goes out with the next message.
+    expect(String((await $.command.run({ command: 'effortless', args: 'debug' })).text)).toContain('キャッシュ: 未開始')
   })
 
   for (const [what, breaks, why] of [
@@ -2499,6 +2575,8 @@ describe('a Haiku that does not answer', () => {
     const p = (effort: string, by: string) => ({ model: 'opus', effort, why: 'x', by }) as never
     expect(staysAt(p('high', 'jev'), false, true, cfg)).toMatchObject({ effort: 'high', by: 'jev', why: 'x' })
     expect(staysAt(p('high', 'jev'), true, true, cfg)).toMatchObject({ effort: 'medium', by: 'kept', why: '節約モード' })
+    // Said of the work before, the judge's words are not said of a new message no verdict came for.
+    expect(staysAt(p('high', 'jev'), false, false, cfg)).toMatchObject({ effort: 'high', by: 'kept', why: '判定できなかったため前のエフォートのまま' })
     expect(staysAt(p('max', 'manual'), true, false, cfg)).toMatchObject({ effort: 'max', by: 'manual' })
     expect(staysAt(p('max', 'named'), true, true, cfg)).toMatchObject({ effort: 'max', by: 'named' })
     expect(staysAt(p('max', 'named'), false, false, cfg)).toMatchObject({ effort: 'high', by: 'kept', why: '判定できなかったため設定の範囲に調整' })
@@ -2799,29 +2877,31 @@ describe('settings kept in the store', () => {
     expect(asked.length).toBe(0)
   })
 
-  test('a store that knows no versions (an older Claude Code) is not written over', async ($, on) => {
+  test('a store that knows no versions (an older Claude Code) is not written over', async () => {
+    // Asked of the mod's own hook: the kit itself refuses a versioned read answered without a version, and the mod never
+    // gets to see one. An older Claude Code hands back the bare value, and writes whatever it is given.
     const held = { judge: 'haiku', autoHandoff: '80' }
-    const stored: Record<string, unknown> = { setupDone: true, savedSettings: held }
+    const stored: Record<string, unknown> = { savedSettings: held }
     const written: string[] = []
-    on('store.get', ((_$: unknown, e: { key: string }) => ({ value: e.key in stored ? stored[e.key] : null })) as never)
-    on('store.set', ((_$: unknown, e: StoreSet) => {
-      written.push(e.key)
-      stored[e.key] = e.value
-      return { value: undefined }
-    }) as never)
-    asTheApp(on)
-    // Without a key Jev would not be saved for that alone.
-    mock.env(on, { TYPESAFE_API_KEY: 'k' })
-    on('session.messages', () => ({ value: [] }) as never)
-    on('session.model', () => ({ value: 'claude-opus-5-5' }))
-    on('command.list', () => ({ value: [] as never }))
-    mock.clock(on)
-    const said = toastsOf(on)
-    await start($, on)
-    await pickJudge($, 'jev')
+    const said: string[] = []
+    const own = {
+      plugin: { name: 'effortless' },
+      session: { model: async () => 'claude-opus-5-5' },
+      state: stateIn({}),
+      store: {
+        get: async (key: string) => stored[key],
+        set: async (key: string, value: unknown) => {
+          written.push(key)
+          stored[key] = value
+        },
+      },
+      clock: { now: async () => 0, sleep: () => new Promise(() => undefined) },
+      ui: { toast: (text: string) => void said.push(text), invalidate: () => undefined },
+    }
+    await hookOf('command.run')(own, { command: 'effortless', args: 'auto effort' }, async () => undefined)
     expect(written).not.toContain('savedSettings')
-    expect(stored.savedSettings).toBe(held)
-    expect(said.join(' ')).toContain('設定を保存できませんでした')
+    expect(stored.savedSettings).toEqual({ judge: 'haiku', autoHandoff: '80' })
+    expect(said).toEqual(['effortless: 自動で選ぶものを保存できませんでした。この会話だけに効きます: この版の Claude Code では保存できません。Claude Code を更新してください'])
   })
 
   test('Auto switched where the store refuses it: it holds in this chat, and is said to be for this chat only', async ($, on) => {
@@ -6091,6 +6171,21 @@ describe('handoff', () => {
       }
     })
 
+    test('/effortless setup typed during the countdown: it is said to wait for that to be called off, and is up once it is', AUTO, async ($, on) => {
+      const { forked } = handoffEngine(on)
+      autoWorld(on)
+      const mocked = await autoStart($, on)
+      expect(await untilAsked($, mocked, 200_000)).toBe(true)
+      expect((await $.command.run({ command: 'effortless', args: 'setup' })).text).toBe(SETUP_WAITS)
+      const band = await $.ui.mount(DESK_BAND)
+      const up = async () => [Boolean(await band.find({ key: 'auto-handoff' })), Boolean(await band.find({ key: 'setup' }))]
+      expect(await up()).toEqual([true, false])
+      await band.press({ key: 'auto-handoff-cancel' })
+      expect(await up()).toEqual([false, true])
+      expect(forked).toEqual([])
+      await band.unmount()
+    })
+
     test('⇥ pressed during the countdown opens the handoff bar instead, and nothing is written', AUTO, async ($, on) => {
       const { forked } = handoffEngine(on)
       autoWorld(on)
@@ -8310,6 +8405,20 @@ describe('handoff', () => {
       await band.unmount()
     }
     expect(called).toEqual({ desktop: '引き継ぎをやめる', terminal: '✕', vscode: '✕', mobile: '✕' })
+  })
+
+  test('/effortless setup typed with a written handoff up: it is said to wait for that to be closed, and is up once it is', async ($, on) => {
+    const { submitted, mocked } = await fullBegun($, on, undefined, { setupDone: true })
+    await startTurn($, 't1', submitted.at(-1))
+    await answer($, 't1', 'Goal: the handoff.')
+    await mocked.advance(1_000)
+    expect((await $.command.run({ command: 'effortless', args: 'setup' })).text).toBe(SETUP_WAITS)
+    const band = await $.ui.mount(DESK_BAND)
+    const up = async () => [Boolean(await band.find({ key: 'handoff-ready' })), Boolean(await band.find({ key: 'setup' }))]
+    expect(await up()).toEqual([true, false])
+    await band.press({ key: 'handoff-ready-off' })
+    expect(await up()).toEqual([false, true])
+    await band.unmount()
   })
 
   test('the app hands the mod its own prompt too: it is not taken for a message sent meanwhile', async ($, on) => {
@@ -13329,6 +13438,165 @@ describe('settings panel', () => {
     await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
   }
 
+  /** The settings, open on the judge's page. */
+  const judgePage = async ($: Engine) => {
+    await $.command.run({ command: 'effortless', args: 'settings' } as never)
+    const panel = await $.ui.mount(DESK_BAND)
+    await panel.press({ key: 'settings-card-judge' })
+    return panel
+  }
+  /** What the Test came to, as the judge's page says it. */
+  const testedIn = async (panel: Drawing) => (await panel.findAll({ type: 'Text' })).map(t => t.text).find(t => /^[✓✗]/.test(t))
+
+  test('a Test cut off by a reload: its button does not go on saying that it asks, and a press asks the judge', { options: { layout: 'default' } } as never, async ($, on) => {
+    engine(on, {}, 'claude-opus-5-5', [], { setupDone: true })
+    mock.clock(on)
+    const asked = judgeSays(on, '{"effort":"low","why":"x"}')
+    leftIn(on, { judgeTest: { ok: null, text: '' } })
+    await start($, on)
+    const panel = await judgePage($)
+    expect(await labelAt(panel, 'settings-judge-test')).toBe('判定を試す')
+    await panel.press({ key: 'settings-judge-test' })
+    expect([asked.length, await testedIn(panel)]).toEqual([1, expect.stringContaining('✓ Haiku が応答しました: Low')])
+    await panel.unmount()
+  })
+
+  for (const [what, ok, text, said] of [
+    ['it answered', true, 'Haiku が応答しました: Low（0.4 秒）', '✓ Haiku が応答しました: Low（0.4 秒）'],
+    ['it did not answer', false, 'Haiku が応答しませんでした', '✗ Haiku が応答しませんでした'],
+  ] as const)
+    test(`what a Test came to is still said after a reload (${what})`, { options: { layout: 'default' } } as never, async ($, on) => {
+      engine(on, {}, 'claude-opus-5-5', [], { setupDone: true })
+      const mocked = mock.clock(on)
+      leftIn(on, { judgeTest: { ok, text } })
+      await start($, on)
+      await mocked.settle()
+      const panel = await judgePage($)
+      expect(await testedIn(panel)).toBe(said)
+      await panel.unmount()
+    })
+
+  test('a session start that comes again while a Test asks, with no reload: it goes on, and what it came to is said', { options: { layout: 'default' } } as never, async ($, on) => {
+    engine(on, {}, 'claude-opus-5-5', [], { setupDone: true })
+    const mocked = mock.clock(on)
+    let answer = () => undefined as void
+    on('model.complete', () => new Promise(resolve => (answer = () => resolve({ value: { isAnswered: true, text: '{"effort":"low","why":"x"}', usage: USAGE } }))) as never)
+    await start($, on)
+    const panel = await judgePage($)
+    const pressed = panel.press({ key: 'settings-judge-test' })
+    await mocked.settle()
+    const seen = [await labelAt(panel, 'settings-judge-test')]
+    await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
+    await mocked.settle()
+    seen.push(await labelAt(panel, 'settings-judge-test'))
+    answer()
+    await pressed
+    expect(seen).toEqual(['確認中…', '確認中…'])
+    expect(await testedIn(panel)).toContain('✓ Haiku が応答しました: Low')
+    await panel.unmount()
+  })
+
+  /** The file the jev-* skills read the key from, holding `held.text`; unanswered while `held.isSilent`. */
+  const keyFile = (on: On, held: { text: string; isSilent?: boolean }) => {
+    const isIt = (path: string) => path.split('\\').join('/').endsWith('/.config/jev/.env')
+    on('fs.exists', (_$, e) => ({ value: isIt(e.path) && held.text !== '' }) as never)
+    on('fs.read', (_$, e) => (isIt(e.path) && held.isSilent ? new Promise(() => undefined) : { value: isIt(e.path) ? held.text : '' }) as never)
+    on('fs.write', (_$, e) => {
+      held.text = e.text
+      return { value: undefined } as never
+    })
+  }
+  const keyHint = async (panel: Drawing) => (await panel.find({ key: 'settings-key' }))?.props.placeholder
+
+  test('the settings with Jev picked, its key file not answering: drawn at once', { options: { judge: 'jev', layout: 'default' }, timeoutMs: 20_000 } as never, async ($, on) => {
+    engine(on, { USERPROFILE: 'C:/Users/x' }, 'claude-opus-5-5', [], { setupDone: true })
+    const mocked = mock.clock(on)
+    keyFile(on, { text: 'TYPESAFE_API_KEY=k\n', isSilent: true })
+    await start($, on)
+    await $.command.run({ command: 'effortless', args: 'settings' } as never)
+    let isDrawn = false
+    const opening = $.ui.mount(DESK_BAND).then(panel => ((isDrawn = true), panel))
+    // Held by the file, the panel came only once the wait for it was given up on: at 5 s of the clock, which stands still here.
+    for (let i = 0; i < 200 && !isDrawn; i++) await new Promise(resolve => setTimeout(resolve, 30))
+    const wasDrawn = isDrawn
+    await mocked.advance(6_000)
+    const panel = await opening
+    expect(wasDrawn).toBe(true)
+    expect(await panel.find({ key: 'settings-card-judge' })).toBeDefined()
+    await panel.unmount()
+  })
+
+  for (const [what, text, hint] of [['is kept', 'TYPESAFE_API_KEY=k\n', 'キーは保存済み（貼り付けで変更）'], ['is not kept', '', 'TypeSafe のキーを貼り付け']] as const)
+    test(`the field for the key says whether one ${what} already`, { options: { judge: 'jev', layout: 'default' } } as never, async ($, on) => {
+      engine(on, { USERPROFILE: 'C:/Users/x' }, 'claude-opus-5-5', [], { setupDone: true })
+      const mocked = mock.clock(on)
+      keyFile(on, { text })
+      await start($, on)
+      const panel = await judgePage($)
+      await mocked.settle()
+      expect(await keyHint(panel)).toBe(hint)
+      await panel.unmount()
+    })
+
+  test('the settings with Haiku alone picked for the judge: the file with the key is not opened', { options: { judge: 'haiku', layout: 'default' } } as never, async ($, on) => {
+    engine(on, { USERPROFILE: 'C:/Users/x' }, 'claude-opus-5-5', [], { setupDone: true })
+    const mocked = mock.clock(on)
+    const read: string[] = []
+    on('fs.read', (_$, e) => {
+      read.push(e.path)
+      return { value: '' } as never
+    })
+    await start($, on)
+    const panel = await judgePage($)
+    await mocked.settle()
+    await panel.unmount()
+    expect(read.filter(path => path.includes('.env'))).toEqual([])
+  })
+
+  test('the field for the key once one was put in the file from elsewhere: the settings opened again say so', { options: { judge: 'jev', layout: 'default' } } as never, async ($, on) => {
+    engine(on, { USERPROFILE: 'C:/Users/x' }, 'claude-opus-5-5', [], { setupDone: true })
+    const mocked = mock.clock(on)
+    const held = { text: '' }
+    keyFile(on, held)
+    await start($, on)
+    const panel = await judgePage($)
+    await mocked.settle()
+    expect(await keyHint(panel)).toBe('TypeSafe のキーを貼り付け')
+    await panel.press({ key: 'settings-close' })
+    await panel.unmount()
+    held.text = 'TYPESAFE_API_KEY=k\n'
+    const again = await judgePage($)
+    await mocked.settle()
+    expect(await keyHint(again)).toBe('キーは保存済み（貼り付けで変更）')
+    await again.unmount()
+  })
+
+  test('the field for the key once one is saved: it says so, also where the file does not answer from then on', { options: { judge: 'jev', layout: 'default' } } as never, async ($, on) => {
+    engine(on, { USERPROFILE: 'C:/Users/x' }, 'claude-opus-5-5', [], { setupDone: true }, true)
+    const mocked = mock.clock(on)
+    toastsOf(on)
+    const held = { text: '', isSilent: false }
+    keyFile(on, held)
+    await start($, on)
+    const panel = await judgePage($)
+    await mocked.settle()
+    expect(await keyHint(panel)).toBe('TypeSafe のキーを貼り付け')
+    await panel.input({ key: 'settings-key', text: 'tk-new' })
+    await panel.press({ key: 'settings-save' })
+    await panel.unmount()
+    expect(held.text).toBe('TYPESAFE_API_KEY=tk-new\n')
+    // Past the card that says the settings were saved.
+    await mocked.advance(3_000)
+    held.isSilent = true
+    await $.command.run({ command: 'effortless', args: 'settings' } as never)
+    const opening = $.ui.mount(DESK_BAND)
+    // The wait for the file is over then: that it was not read is not that there is none.
+    await mocked.advance(6_000)
+    const again = await opening
+    expect(await keyHint(again)).toBe('キーは保存済み（貼り付けで変更）')
+    await again.unmount()
+  })
+
   // Whether the settings panel is what the band above the prompt draws now. Nothing drawn reads as not shown.
   const panelShown = async ($: Engine) => {
     let ui
@@ -13423,6 +13691,8 @@ describe('settings panel', () => {
     judgeSays(on, '{"effort":"low","why":"simple"}')
     const asks = () => w.reads.openSettingsAt ?? 0
     await start($, on)
+    // What the start itself reads is not counted.
+    await clock.settle()
     // Before the first message a request may come from another load of the plugin: each draw looks.
     let from = asks()
     for (let i = 0; i < 3; i += 1) expect(await panelShown($)).toBe(false)
@@ -13778,7 +14048,7 @@ describe('dashboard', () => {
     await band.unmount()
     await mocked.advance(100)
     band = await $.ui.mount(DESK_BAND)
-    expect(await drawn(band)).toContain('"backgroundColor":"#fcfbfe"')
+    expect(await drawn(band)).toContain('"color":"#19171f"')
     await band.unmount()
     // Claude Code goes dark: within a few seconds the panels follow.
     claudeTheme = 'dark'
@@ -13787,13 +14057,41 @@ describe('dashboard', () => {
     await band.unmount()
     await mocked.advance(100)
     band = await $.ui.mount(DESK_BAND)
-    expect(await drawn(band)).toContain('"backgroundColor":"#17161b"')
+    expect(await drawn(band)).toContain('"color":"#f3f2f7"')
     await band.unmount()
+  })
+
+  test('on the desktop a band has no border and is of the colour of the card the app lays it on', { options: { layout: 'default' } } as never, async ($, on) => {
+    engine(on)
+    mock.clock(on)
+    await start($, on)
+    await closeSetup($, DESK_BAND)
+    const frame = async (key: string) => {
+      const band = await $.ui.mount(DESK_BAND)
+      const props = (await band.find({ key }))?.props as Record<string, unknown>
+      await band.unmount()
+      return [props.backgroundColor, props.borderStyle]
+    }
+    const run = (args: string) => $.command.run({ command: 'effortless', args } as never)
+    expect(await frame('dash')).toEqual(['#252525', undefined])
+    await run('settings')
+    expect(await frame('settings')).toEqual(['#252525', undefined])
   })
 
   test('a new chat: Low picked by hand in another chat does not beat the effort the app is on when the first prompt goes', async ($, on) => {
     engine(on)
     mock.clock(on)
+    // A chat has a state of its own: the other one's is not in the new one's.
+    let isNew = false
+    const written = new Set<string>()
+    on('state.set', ((_$: unknown, e: { key: string }, next: (e: unknown) => unknown) => {
+      if (isNew) written.add(e.key)
+      return next(e)
+    }) as never)
+    on('state.get', (async (_$: unknown, e: { key: string }, next: (e: unknown) => Promise<{ value: object }>) => {
+      const held = await next(e)
+      return isNew && !written.has(e.key) ? { value: { ...held.value, value: undefined } } : held
+    }) as never)
     on('prompt.read', () => ({ value: { text: '', cursor: 0 } }) as never)
     on('prompt.fill', () => ({ isFilled: true }) as never)
     const sent = recordSteps(on)
@@ -13804,6 +14102,7 @@ describe('dashboard', () => {
     await rows.press({ key: 'e-low' })
     await rows.unmount()
     // A new chat starts from that; the person sets the app to Extra before the first prompt goes.
+    isNew = true
     await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
     await $.prompt.submit({ text: 'plan the architecture of the trainer', wait: false, origin: { kind: 'composer' } })
     await step($, 'xhigh')
@@ -13926,7 +14225,7 @@ describe('dashboard', () => {
     await step($, 'high')
     await step($, 'low')
     expect(sent.at(-1)!.effort).toBe('low')
-    expect(said.join(' ')).toContain('Low を手動で選んだため、自動をオフにしました')
+    expect(said.join(' ')).toContain('Low を手で選んだため、自動をオフにしました')
     expect(String((await $.command.run({ command: 'effortless', args: 'auto' })).text)).toContain('自動をオンにしました')
   })
 
@@ -13952,7 +14251,7 @@ describe('dashboard', () => {
       expect(said.join(' ')).not.toContain('自動をオフにしました')
       await run(to, 'low')
       expect(sent.at(-1)!.effort).toBe('low')
-      expect(said.join(' ')).toContain('Low を手動で選んだため、自動をオフにしました')
+      expect(said.join(' ')).toContain('Low を手で選んだため、自動をオフにしました')
     })
   }
 
@@ -14241,6 +14540,27 @@ describe('dashboard', () => {
     expect(await footer.find({ key: 'auto' })).toBeDefined()
     await footer.unmount()
   })
+
+  test('the minimal look: what the chat runs at is in the first button, which the app draws ahead of all else and cuts last', { options: { layout: 'minimal' } } as never, async ($, on) => {
+    engine(on)
+    mock.clock(on)
+    judgeSays(on, '{"model":"sonnet","effort":"high","why":"hard"}')
+    await start($, on)
+    await closeSetup($, DESK_BAND)
+    await $.prompt.submit({ text: 'fix the bug', wait: false, origin: { kind: 'composer' } })
+    const footer = await $.ui.mount(FOOTER)
+    const first = async () => (await footer.findAll({ type: 'Button' })).map(({ key, text }) => [key, text])[0]
+    // The five efforts are dots, lit up to the one in force, each in its own colour; the rest are dim.
+    const dots = async () => (await footer.findAll({ type: 'Text' })).filter(({ text }) => /^[•●○] ?$/.test(text)).map(({ text, props }) => [text.trim(), props.color ?? 'dim'])
+    expect(await first()).toEqual(['auto', '自動 ••●•• Opus High'])
+    expect(await dots()).toEqual([['•', '#5c98ac'], ['•', '#418cf0'], ['●', '#b79dff'], ['•', 'dim'], ['•', 'dim']])
+    // One named in the message is a ring, as on the chart.
+    await $.prompt.submit({ text: 'low effort: list the files', wait: false, origin: { kind: 'composer' } })
+    expect((await dots())[0]).toEqual(['○', '#5c98ac'])
+    await footer.press({ key: 'auto' })
+    expect((await first())?.[1]).toMatch(/^自動オフ /)
+    await footer.unmount()
+  })
 })
 
 describe('what the bands say and do', () => {
@@ -14332,12 +14652,120 @@ describe('what the bands say and do', () => {
     await band.unmount()
   })
 
-  test('a band that tells something is whole in the colour of it, with room for its mark or without', DASH, async ($, on) => {
+  /** Where Haiku's advice to hand off is told: the look, how full the chat is, the spot, and whether it is told there. */
+  const ADVISES = [
+    ['the band of a long chat', 'default', 70, WIDE, async (ui: Drawing) => String(await textAt(ui, 'swamp')).includes('引き継ぎがおすすめです')],
+    ["the line under the chat's name", 'default', 40, WIDE, async (ui: Drawing) => (await linesAt(ui, 'dash-name')).some(({ text }) => text === 'Task done, new topic')],
+    ["the terminal's second line", 'default', 40, at(100, 'terminal'), async (ui: Drawing) => (await wordsIn(ui, 'dash')).some(({ words }) => words.startsWith('引き継ぎがおすすめです'))],
+    ['the minimal footer', 'minimal', 40, FOOTER, async (ui: Drawing) => (await ui.find({ key: 'handoff' }))?.props.dimColor === false],
+  ] as const
+  for (const [hide, isTold] of [['', true], ['handoff', false]] as const)
+    // The minimal footer has no button to light once the handoff is hidden, which has a test of its own.
+    for (const [where, layout, percent, spot, tells] of ADVISES.filter(([, look]) => isTold || look !== 'minimal'))
+      test(`Haiku's advice to hand off, ${isTold ? 'told' : 'not told with the handoff hidden'}: ${where}`, { options: { layout, hide } } as never, async ($, on) => {
+        engine(on, {}, 'claude-opus-5-5', [], { setupDone: true })
+        const mocked = mock.clock(on)
+        toastsOf(on)
+        leftIn(on, { handoffAdvice: 'Task done, new topic' })
+        on('session.usage', () => ({ value: { context: { tokens: percent * 10_000, window: 1_000_000, percent } } }) as never)
+        await start($, on)
+        await mocked.advance(16_000)
+        const ui = await $.ui.mount(spot)
+        expect(await tells(ui)).toBe(isTold)
+        await ui.unmount()
+      })
+
+  /** A long chat with the handoff hidden, and what Haiku advised before that left in it. `sends` sends messages, each answered
+   * before the next; `checks` counts how often Haiku was asked whether to hand off, and `hold` keeps its answer. */
+  const hiddenChat = async ($: Engine, on: On) => {
+    const w = { stored: { setupDone: true } as Record<string, unknown>, checks: 0, hold: undefined as Promise<void> | undefined }
+    engine(on, {}, 'claude-opus-5-5', [], w.stored, true)
+    const mocked = mock.clock(on)
+    toastsOf(on)
+    recordSteps(on)
+    leftIn(on, { handoffAdvice: 'Task done, new topic' })
+    on('turn.start', (_$, e) => ({ turnId: e.turnId }))
+    on('turn.complete', (_$, e) => ({ text: e.answer }))
+    on('session.usage', () => ({ value: { context: { tokens: 700_000, window: 1_000_000, percent: 70 } } }) as never)
+    on('model.complete', async (_$, e) => {
+      const isCheck = String((e as { system?: string }).system ?? '').includes('decide whether the person should hand off')
+      if (isCheck) w.checks++
+      if (isCheck) await w.hold
+      return { value: { isAnswered: true as const, text: isCheck ? '{"handoff":"Another subject now"}' : '{"effort":"high","why":"x"}', usage: USAGE } }
+    })
+    await start($, on)
+    await mocked.advance(16_000)
+    const sends = async (...texts: string[]) => {
+      for (const text of texts) {
+        await $.prompt.submit({ text, wait: false, origin: { kind: 'composer' } })
+        await $.turn.start({ text, turnId: 't1' } as never)
+        await step($)
+        await $.turn.complete({ turnId: 't1', answer: 'Done.', durationMs: 1, isAborted: false, reason: 'answer' } as never)
+        await mocked.settle()
+      }
+    }
+    return Object.assign(w, { sends })
+  }
+  const HIDDEN = { options: { layout: 'default', hide: 'handoff' } } as never
+
+  test('with the handoff hidden Haiku is not asked whether to hand off; shown again, it is', HIDDEN, async ($, on) => {
+    const w = await hiddenChat($, on)
+    await w.sends('help me plan a trip to Lisbon', 'which neighbourhood should I stay in', 'make the plan a three day one', 'add the cost of the tram tickets')
+    expect(w.checks).toBe(0)
+    w.stored.savedSettings = { hide: '' }
+    // The first of them brings the setting in; Haiku is asked at every second after that.
+    await w.sends('and a budget for the food', 'now list the museums', 'and the parks')
+    expect(w.checks).toBe(1)
+    const band = await $.ui.mount(WIDE)
+    expect(await textAt(band, 'swamp')).toContain('Another subject now')
+    await band.unmount()
+  })
+
+  test('what Haiku advised before the handoff was hidden is over: it is not told once that is shown again', HIDDEN, async ($, on) => {
+    const w = await hiddenChat($, on)
+    await w.sends('help me plan a trip to Lisbon')
+    // The settings opened bring in what is kept.
+    w.stored.savedSettings = { hide: '' }
+    await run($, 'settings')
+    const band = await $.ui.mount(WIDE)
+    await band.press({ key: 'settings-close' })
+    expect(await textAt(band, 'swamp')).toContain('会話が長くなっています')
+    await w.sends('which neighbourhood should I stay in', 'make the plan a three day one')
+    expect(await textAt(band, 'swamp')).toContain('Another subject now')
+    await band.unmount()
+  })
+
+  for (const isAsking of [false, true])
+    test(`nor is it told once it is hidden and shown again with no message between${isAsking ? ', as Haiku was still at it when it was hidden' : ''}`, DASH, async ($, on) => {
+      const w = await hiddenChat($, on)
+      const band = await $.ui.mount(WIDE)
+      let goes = () => {}
+      if (isAsking) {
+        w.hold = new Promise<void>(go => { goes = go })
+        await w.sends('help me plan a trip to Lisbon', 'which neighbourhood should I stay in')
+        expect(w.checks).toBe(1)
+      }
+      expect(await textAt(band, 'swamp')).toContain('Task done, new topic')
+      // The settings opened bring in what is kept.
+      const takes = async (hide: string) => {
+        w.stored.savedSettings = { hide }
+        await run($, 'settings')
+        await band.press({ key: 'settings-close' })
+        return String(await textAt(band, 'swamp'))
+      }
+      await takes('handoff')
+      goes()
+      for (let i = 0; i < 20; i++) await null
+      expect(await takes('')).toContain('会話が長くなっています')
+      await band.unmount()
+    })
+
+  test('a band that tells something, set to be light in a dark app, is whole in the colour of it, with room for its mark or without', { options: { layout: 'default', appearance: 'light' } } as never, async ($, on) => {
     engine(on, {}, 'claude-opus-5-5', [], { setupDone: true })
     mock.clock(on)
     toastsOf(on)
     await start($, on)
-    for (const [kind, backgroundColor, borderColor] of [['cold', '#0d1e29', '#29566e'], ['down', '#281412', '#743a32']] as const) {
+    for (const [kind, backgroundColor, borderColor] of [['cold', '#eaf5fb', '#b2d7ea'], ['down', '#fcedea', '#eebdb5']] as const) {
       await run($, kind)
       for (const columns of [89, 48]) {
         const band = await $.ui.mount(at(columns))
@@ -14405,19 +14833,105 @@ describe('what the bands say and do', () => {
 
   /** What is drawn under `key`, as text; '' where nothing is. */
   const drawnAt = async (ui: Drawing, key: string) => JSON.stringify((await ui.find({ key })) ?? '')
-  type Bar = 'compact-bar' | 'handoff-bar' | 'setup'
+  type Bar = 'compact-bar' | 'handoff-bar' | 'setup' | 'settings'
   /** A chat with this bar open: the setup guide at its first step. */
   async function opened($: Engine, on: On, bar: Bar, stored: Record<string, unknown> = {}) {
     engine(on, {}, 'claude-opus-5-5', [], { setupDone: true, ...stored })
     mock.clock(on)
     toastsOf(on)
     await start($, on)
-    if (bar === 'setup') return void (await run($, 'setup'))
+    if (bar === 'setup' || bar === 'settings') return void (await run($, bar))
     await run($, 'swamp')
     const band = await $.ui.mount(WIDE)
     await band.press({ key: bar === 'compact-bar' ? 'swamp-compact' : 'swamp-handoff' })
     await band.unmount()
   }
+
+  for (const [what, bar, close] of [['the settings', 'settings', 'settings-close'], ['the compact bar', 'compact-bar', 'compact-close'], ['the handoff bar', 'handoff-bar', 'handoff-close']] as const)
+    test(`/effortless setup typed with ${what} open: it is said to wait for that to be closed, and is up once it is`, DASH, async ($, on) => {
+      await opened($, on, bar)
+      expect((await run($, 'setup')).text).toBe(SETUP_WAITS)
+      const ui = await $.ui.mount(WIDE)
+      const up = async () => [Boolean(await ui.find({ key: bar })), Boolean(await ui.find({ key: 'setup' }))]
+      expect(await up()).toEqual([true, false])
+      await ui.press({ key: close })
+      expect(await up()).toEqual([false, true])
+      await ui.unmount()
+    })
+
+  test("/effortless setup typed while the app's own survey is up: it is said to wait for that, and is up once it is gone", DASH, async ($, on) => {
+    engine(on, {}, 'claude-opus-5-5', [], { setupDone: true })
+    mock.clock(on)
+    toastsOf(on)
+    await start($, on)
+    const survey = await $.ui.mount({ ...(WIDE as object), props: { ...BAND.props, hasSurvey: true } } as never)
+    expect((await run($, 'setup')).text).toBe(SETUP_WAITS)
+    expect(await survey.find({ key: 'setup' })).toBeUndefined()
+    await survey.unmount()
+    const ui = await $.ui.mount(WIDE)
+    expect(await ui.find({ key: 'setup' })).toBeDefined()
+    await ui.unmount()
+  })
+
+  test('/effortless setup typed with the band up that says auto handoffs are paused: the guide comes ahead of that one, and is said to be open', DASH, async ($, on) => {
+    engine(on, {}, 'claude-opus-5-5', [], { setupDone: true })
+    mock.clock(on)
+    toastsOf(on)
+    const left: Record<string, unknown> = {}
+    leftIn(on, left)
+    await start($, on)
+    left.autoHandoffAsk = { percent: 70, until: null }
+    const paused = await $.ui.mount(WIDE)
+    expect(await paused.find({ key: 'auto-handoff' })).toBeDefined()
+    await paused.unmount()
+    expect((await run($, 'setup')).text).toBe(SETUP_OPEN)
+    const ui = await $.ui.mount(WIDE)
+    expect(await ui.find({ key: 'setup' })).toBeDefined()
+    await ui.unmount()
+  })
+
+  for (const [args, what, props, says] of [
+    ['settings', 'with nothing in its way: it is said to be open', {}, '入力欄の上に設定の画面を開きました。'],
+    ['settings', "while the app's own survey is up: it is said to wait for that", { hasSurvey: true }, '設定の画面を用意しました。今出ているアンケートを閉じると、入力欄の上に出ます。'],
+    ['settings', 'with the band collapsed: it is said to be there once that is opened', { isCollapsed: true }, '設定の画面を用意しました。畳んでいる帯を広げると、入力欄の上に出ます。'],
+    ['setup', 'with the band collapsed: it is said to be there once that is opened', { isCollapsed: true }, '初期設定を用意しました。畳んでいる帯を広げると、入力欄の上に出ます。'],
+  ] as const)
+    test(`/effortless ${args} typed ${what}`, DASH, async ($, on) => {
+      engine(on, {}, 'claude-opus-5-5', [], { setupDone: true })
+      mock.clock(on)
+      toastsOf(on)
+      await start($, on)
+      const band = await $.ui.mount({ ...(WIDE as object), props: { ...BAND.props, ...props } } as never)
+      expect((await run($, args)).text).toBe(says)
+      await band.unmount()
+    })
+
+  test('/effortless setup typed with nothing else open: it is said to be open, and is', DASH, async ($, on) => {
+    engine(on, {}, 'claude-opus-5-5', [], { setupDone: true })
+    mock.clock(on)
+    toastsOf(on)
+    await start($, on)
+    expect((await run($, 'setup')).text).toBe(SETUP_OPEN)
+    const ui = await $.ui.mount(WIDE)
+    expect(await ui.find({ key: 'setup' })).toBeDefined()
+    await ui.unmount()
+  })
+
+  test('/effortless setup typed in the terminal with the compact bar open on a phone: the terminal has no such bar, so it is said to be open, and is', DASH, async ($, on) => {
+    engine(on, {}, 'claude-opus-5-5', [], { setupDone: true })
+    mock.clock(on)
+    toastsOf(on)
+    await start($, on, 'terminal')
+    await run($, 'swamp')
+    const phone = await $.ui.mount(at(44, 'mobile'))
+    await phone.press({ key: 'swamp-compact' })
+    expect(await phone.find({ key: 'compact-bar' })).toBeDefined()
+    await phone.unmount()
+    expect((await run($, 'setup')).text).toBe(SETUP_OPEN)
+    const ui = await $.ui.mount(at(100, 'terminal'))
+    expect(await ui.find({ key: 'setup' })).toBeDefined()
+    await ui.unmount()
+  })
 
   for (const [what, bar, least] of [['the compact bar', 'compact-bar', 48], ['the handoff bar', 'handoff-bar', 72], ['the setup guide', 'setup', 70]] as const)
     test(`${what}: its controls wrap on a row of their own under ${least} columns, and in VS Code and on a phone however wide`, DASH, async ($, on) => {
@@ -14583,6 +15097,8 @@ describe('what the bands say and do', () => {
     toastsOf(on)
     on('model.fork', () => new Promise(() => undefined) as never)
     await start($, on, 'terminal')
+    // Which model the app is on is read past the start.
+    await mocked.settle()
     const holds = async (band: string, title: string, button: string) => {
       const ui = await $.ui.mount(at(50, 'terminal'))
       const top = await topOf(ui, band, title, button)
@@ -14592,7 +15108,7 @@ describe('what the bands say and do', () => {
       expect([band, top.buttons?.props]).toEqual([band, expect.objectContaining({ flexShrink: 0 })])
       return ui
     }
-    await (await holds('dash', '自動', 'dash-auto')).unmount()
+    await (await holds('dash', 'Opus', 'dash-auto')).unmount()
     for (const [opens, band, title, close] of [
       ['down', 'down', 'Jev で判定できません', 'down-close'], ['hot', 'hot', '利用上限が近づいています', 'hot-close'], ['cold', 'cold', 'キャッシュが切れました', 'cold-hide'],
       ['swamp', 'swamp', '会話が長くなっています', 'swamp-close'], ['handoff', 'reply-handoff', '引き継ぎ中…', 'card-stop'],
@@ -14712,6 +15228,25 @@ describe('what the bands say and do', () => {
     }
     const name = '通知する会話の使用率'
     expect(called).toEqual({ desktop: name, vscode: name, mobile: name, terminal: name })
+  })
+
+  test('the settings ask when to show the Handoff button on every surface but the terminal, whose row always has it', DASH, async ($, on) => {
+    engine(on, {}, 'claude-opus-5-5', [], { setupDone: true })
+    mock.clock(on)
+    toastsOf(on)
+    await start($, on)
+    await run($, 'settings')
+    const asked: unknown[] = []
+    for (const [surface, columns] of [['desktop', 89], ['desktop', 60], ['vscode', 100], ['mobile', 44], ['terminal', 100], ['terminal', 60]] as const) {
+      const ui = await $.ui.mount(at(columns, surface))
+      await ui.press({ key: 'settings-card-handoff' })
+      // Beside another of the page's, on every one.
+      asked.push([surface, columns, Boolean(await ui.find({ key: 'settings-handoff-button' })), Boolean(await ui.find({ key: 'settings-swamp' }))])
+      await ui.unmount()
+    }
+    expect(asked).toEqual([
+      ['desktop', 89, true, true], ['desktop', 60, true, true], ['vscode', 100, true, true], ['mobile', 44, true, true], ['terminal', 100, false, true], ['terminal', 60, false, true],
+    ])
   })
 
   test('the handoff bar, wide: the press that hands off says what becomes of this chat, for each of the three ways', DASH, async ($, on) => {
@@ -14861,7 +15396,7 @@ describe('what the bands say and do', () => {
   test('Auto off with an effort picked by hand: the band says that it is, before the first request as well', DASH, async ($, on) => {
     await offChat($, on, { pick: BY_HAND })
     const band = await $.ui.mount(WIDE)
-    expect((await linesAt(band, 'dash-name')).map(line => line.text)).toEqual(['Opus', 'Low', '手で選択', 'エフォートは手動で選びます。'])
+    expect((await linesAt(band, 'dash-name')).map(line => line.text)).toEqual(['Opus', 'Low', '手で選択', '手で選んだエフォートで動かします。'])
     await band.unmount()
   })
 
@@ -14895,6 +15430,81 @@ describe('what the bands say and do', () => {
     expect((await wordsIn(ui, 'efforts')).at(-1)?.words).toBe('自動の対象外')
     await ui.unmount()
   })
+
+  for (const [what, options, asks, says] of [
+    ['the reasons shown', { hide: '' }, 'high', '/effort は High · Haiku の判定: small'],
+    ['the reasons hidden', { hide: 'reason' }, 'high', '/effort は High'],
+    ['under the dashboard, which has the reason', { layout: 'default', hide: '' }, 'high', '/effort は High'],
+    ['the reasons shown, and /effort at that level too', { hide: '' }, 'low', 'Haiku の判定: small'],
+  ] as const)
+    test(`the terminal's effort row at a level of Auto's: what is said of it (${what})`, { options } as never, async ($, on) => {
+      engine(on, {}, 'claude-opus-5-5', [], { setupDone: true })
+      mock.clock(on)
+      toastsOf(on)
+      recordSteps(on)
+      judgeSays(on, '{"effort":"low","why":"small"}')
+      await start($, on, 'terminal')
+      await $.prompt.submit({ text: 'rename this variable to userId', wait: false, origin: { kind: 'composer' } })
+      await step($, asks)
+      const ui = await $.ui.mount(at(120, 'terminal'))
+      expect((await wordsIn(ui, 'efforts')).at(-1)?.words).toBe(says)
+      await ui.unmount()
+    })
+
+  // On Haiku the verdict is for the subagents on other models alone.
+  for (const [model, app, isSaid] of [['Opus', 'claude-opus-5-5', true], ['Haiku', 'claude-haiku-5-5', false]] as const)
+    for (const [layout, spots] of [['minimal', [FOOTER, at(100, 'terminal')]], ['default', [WIDE, at(100, 'terminal'), at(100, 'vscode'), at(44, 'mobile')]]] as const)
+      test(`while the judge reads a message on ${model}, ${isSaid ? 'every' : 'no'} place says that it decides (${layout} look)`, { options: { layout } } as never, async ($, on) => {
+        engine(on, {}, app, [], { setupDone: true })
+        const mocked = mock.clock(on)
+        toastsOf(on)
+        let asked = 0
+        let answer = () => {}
+        const gate = new Promise<void>(go => (answer = go))
+        on('model.complete', async () => {
+          asked++
+          await gate
+          return { value: { isAnswered: true as const, text: '{"effort":"high","why":"x"}', usage: USAGE } } as never
+        })
+        await start($, on)
+        await mocked.settle()
+        const sending = $.prompt.submit({ text: 'find why the parser hangs', wait: false, origin: { kind: 'composer' } })
+        await mocked.settle()
+        const said: boolean[] = []
+        for (const spot of spots) {
+          const ui = await $.ui.mount(spot)
+          said.push((await drawn(ui)).includes('判定中'))
+          await ui.unmount()
+        }
+        answer()
+        await sending
+        expect([asked, said]).toEqual([1, spots.map(() => isSaid)])
+      })
+
+  for (const [text, which, says] of [
+    ['now add a test for the parser', 'new work: it says that none was judged, not why the work before got its level', '自動: 判定できなかったため前のエフォートのまま'],
+    ['続けて', 'that goes on with the work before: it says why that got its level', 'Haiku の判定: small'],
+  ] as const)
+    test(`the reason of the level once the judge answers no more, at a message of ${which}`, { options: { layout: 'default', judge: 'haiku', hide: '' } } as never, async ($, on) => {
+      engine(on, {}, 'claude-opus-5-5', [], { setupDone: true })
+      mock.clock(on)
+      toastsOf(on)
+      const sent = recordSteps(on)
+      let isDown = false
+      on('model.complete', () => ({ value: isDown ? { isAnswered: false, reason: 'error' } : { isAnswered: true, text: '{"effort":"low","why":"small"}', usage: USAGE } }) as never)
+      await start($, on)
+      const band = await $.ui.mount(WIDE)
+      const reason = async () => (await linesAt(band, 'dash-name')).at(-1)?.text
+      await $.prompt.submit({ text: 'rename this variable to userId', wait: false, origin: { kind: 'composer' } })
+      await step($)
+      expect(await reason()).toBe('Haiku の判定: small')
+      isDown = true
+      await $.prompt.submit({ text, wait: false, origin: { kind: 'composer' } })
+      await step($)
+      expect(await reason()).toBe(says)
+      expect(sent.map(({ effort }) => effort)).toEqual(['low', 'low'])
+      await band.unmount()
+    })
 
   test("the minimal look's footer with Auto off: the app's own effort is named once it is known, and said to be the app's till then", async ($, on) => {
     await offChat($, on)
@@ -15646,6 +16256,138 @@ describe('a message typed while a turn runs', () => {
     expect(sent.map(s => s.effort)).toEqual(['high', 'high', 'low'])
   })
 
+  test('a lower verdict that waits for the turn to end still comes where the next message typed gets none, and its reason says so', { options: { layout: 'default', judge: 'haiku', hide: '' } } as never, async ($, on) => {
+    engine(on)
+    let says: string | null = 'high'
+    on('model.complete', () => ({ value: says ? { isAnswered: true, text: `{"effort":"${says}","why":"x"}`, usage: USAGE } : { isAnswered: false, reason: 'error' } }) as never)
+    on('ui.toast', () => ({ value: undefined }) as never)
+    const sent = recordSteps(on)
+    mock.clock(on)
+    on('turn.complete', () => ({ text: '' }) as never)
+    await $.prompt.submit({ text: 'refactor the whole auth module across the app', wait: false, origin: { kind: 'composer' } })
+    await stepOf($, 't1', 0)
+    says = 'low'
+    await $.prompt.submit({ text: 'also rename the helper you made', wait: false, turnId: 't1', origin: { kind: 'composer' } } as never)
+    says = null
+    await $.prompt.submit({ text: 'and add a test for the parser', wait: false, turnId: 't1', origin: { kind: 'composer' } } as never)
+    await stepOf($, 't1', 1)
+    const band = await $.ui.mount(DESK_BAND)
+    const reason = async () => (await linesAt(band, 'dash-name')).at(-1)?.text
+    expect(await reason()).toBe('Haiku の判定: x')
+    await done($, 't1')
+    await stepOf($, 't2', 0)
+    expect(sent.map(s => s.effort)).toEqual(['high', 'high', 'low'])
+    expect(await reason()).toBe('自動: 判定できなかったため前のエフォートのまま')
+    await band.unmount()
+  })
+
+  // While the level in force is read for a message the judge gave none for, the verdict for the one typed before it comes in, or
+  // the person picks a level: at the first read, or at the second, which writes.
+  for (const [what, nth, next, says] of [
+    ['a verdict that waits for the turn to end', 1, 'low', 'Haiku の判定: x'],
+    ['a verdict in force at once', 2, 'xhigh', 'Haiku の判定: x'],
+    ['a level picked by hand', 2, 'max', '手で選択'],
+    ['the same level picked by hand', 2, 'high', '手で選択'],
+  ] as const)
+    test(`the judge gives no answer for a message, and meanwhile comes ${what}: that holds for the next turn`, { options: { layout: 'default', judge: 'haiku', hide: '' } } as never, async ($, on) => {
+      engine(on, {}, 'claude-opus-5-5', [], { setupDone: true })
+      let judged = () => {}
+      let letGo = () => {}
+      let isHeld = false
+      let reads = -1
+      const byHand = says === '手で選択'
+      on('model.complete', async (_$, e) => {
+        const asked = String(e.prompt)
+        if (asked.includes('add a test')) {
+          reads = 0
+          return { value: { isAnswered: false, reason: 'error' } } as never
+        }
+        const isLater = asked.includes('rename the helper')
+        if (isLater) await new Promise<void>(go => (judged = go))
+        return { value: { isAnswered: true, text: `{"effort":"${!isLater ? 'high' : byHand ? 'low' : next}","why":"x"}`, usage: USAGE } } as never
+      })
+      on('state.get', (async (_$: unknown, e: { key: string }, next: (e: unknown) => Promise<unknown>) => {
+        const held = await next(e)
+        if (reads >= 0 && e.key === 'pick' && ++reads === nth) {
+          reads = -1
+          isHeld = true
+          await new Promise<void>(go => (letGo = go))
+        }
+        return held
+      }) as never)
+      on('ui.toast', () => ({ value: undefined }) as never)
+      const sent = recordSteps(on)
+      const clock = mock.clock(on)
+      on('turn.complete', () => ({ text: '' }) as never)
+      const types = (text: string, turnId?: string) => $.prompt.submit({ text, wait: false, turnId, origin: { kind: 'composer' } } as never)
+      await types('refactor the whole auth module across the app')
+      await stepOf($, 't1', 0)
+      const earlier = types('also rename the helper you made', 't1')
+      await clock.settle()
+      const later = types('and add a test for the parser', 't1')
+      await clock.settle()
+      expect(isHeld).toBe(true)
+      if (byHand) {
+        const rows = await $.ui.mount({ plugin: 'effortless', surface: 'terminal', ...BAND })
+        await rows.press({ key: `e-${next}` })
+        await rows.unmount()
+      } else {
+        judged()
+        await earlier
+      }
+      letGo()
+      await later
+      judged()
+      await earlier
+      await done($, 't1')
+      await stepOf($, 't2', 0)
+      expect(sent.map(s => s.effort)).toEqual(['high', next])
+      const band = await $.ui.mount(DESK_BAND)
+      expect((await linesAt(band, 'dash-name')).map(line => line.text)).toContain(says)
+      await band.unmount()
+    })
+
+  test('save mode begun while a turn runs, and the message typed next gets no verdict: the turn keeps its level, and the one after it is held', { options: { judge: 'haiku' } } as never, async ($, on) => {
+    engine(on)
+    let isDown = false
+    on('model.complete', () => ({ value: isDown ? { isAnswered: false, reason: 'error' } : { isAnswered: true, text: '{"effort":"high","why":"x"}', usage: USAGE } }) as never)
+    on('ui.toast', () => ({ value: undefined }) as never)
+    const sent = recordSteps(on)
+    mock.clock(on)
+    on('turn.complete', () => ({ text: '' }) as never)
+    await $.prompt.submit({ text: 'refactor the whole auth module across the app', wait: false, origin: { kind: 'composer' } })
+    await stepOf($, 't1', 0)
+    await $.command.run({ command: 'effortless', args: 'save' } as never)
+    await stepOf($, 't1', 1)
+    isDown = true
+    await $.prompt.submit({ text: 'and add a test for the parser', wait: false, turnId: 't1', origin: { kind: 'composer' } } as never)
+    await stepOf($, 't1', 2)
+    await done($, 't1')
+    await stepOf($, 't2', 0)
+    expect(sent.map(s => s.effort)).toEqual(['high', 'high', 'high', 'medium'])
+  })
+
+  test('a level named above the Max of the model it runs on, and a message typed in that turn gets no verdict: the turn keeps it, and the next is within Max', { options: { judge: 'haiku', fableEffortCeiling: 'high' } } as never, async ($, on) => {
+    engine(on, {}, 'claude-fable-5-2')
+    on('model.complete', () => ({ value: { isAnswered: false, reason: 'error' } }) as never)
+    on('ui.toast', () => ({ value: undefined }) as never)
+    const sent = recordSteps(on)
+    mock.clock(on)
+    on('turn.complete', () => ({ text: '' }) as never)
+    const goes = async (turnId: string, index: number) => {
+      for await (const _ of $.turn.step({ turnId, index, model: 'claude-fable-5-2', effort: 'medium', messageCount: 1 })) {
+        // drain
+      }
+    }
+    await $.prompt.submit({ text: 'max effort: refactor the auth module', wait: false, origin: { kind: 'composer' } })
+    await goes('t1', 0)
+    await $.prompt.submit({ text: 'also rename the helper you made', wait: false, turnId: 't1', origin: { kind: 'composer' } } as never)
+    await goes('t1', 1)
+    await done($, 't1')
+    await goes('t2', 0)
+    expect(sent.map(s => s.effort)).toEqual(['max', 'max', 'high'])
+  })
+
   test('a lower verdict that comes once the turn has ended holds for the message it was judged for', { options: { judge: 'haiku' } } as never, async ($, on) => {
     engine(on)
     let answer = () => {}
@@ -15748,7 +16490,7 @@ describe('updates', () => {
   const DESK = { options: { layout: 'default' } } as never
   /** A session with `installed` on disk and `latest` on main; records what the mod runs. */
   type OtherInstall = { scope: string; projectPath?: string; installPath: string; version: string }
-  function world(on: On, v: { installed: string; latest: string; fails?: string; git?: string; noRepo?: boolean; installPath?: string; noCli?: (bin: string) => boolean; env?: Record<string, string>; webDown?: boolean; noMarketplaceCopy?: boolean; installsTo?: string; installedList?: string; marketplaceFails?: boolean; others?: OtherInstall[]; othersFirst?: boolean; mineAt?: string; root?: string; showMissing?: boolean; brokenAfterUpdate?: boolean; fetchFails?: string; stored?: Record<string, unknown>; live?: Parameters<typeof engine>[5]; listHeld?: Promise<void>; updateHeld?: Promise<void>; webHeld?: Promise<void>; looksEvery?: number; noReload?: boolean }) {
+  function world(on: On, v: { installed: string; latest: string; fails?: string; git?: string; noRepo?: boolean; installPath?: string; noCli?: (bin: string) => boolean; env?: Record<string, string>; webDown?: boolean; noMarketplaceCopy?: boolean; installsTo?: string; installedList?: string; marketplaceFails?: boolean; others?: OtherInstall[]; othersFirst?: boolean; mineAt?: string; root?: string; showMissing?: boolean; brokenAfterUpdate?: boolean; fetchFails?: string; stored?: Record<string, unknown>; live?: Parameters<typeof engine>[5]; listHeld?: Promise<void>; updateHeld?: Promise<void>; webHeld?: Promise<void>; looksEvery?: number; noReload?: boolean; isSilent?: (path: string) => boolean }) {
     engine(on, v.env, undefined, [], v.stored, v.live ?? true)
     // The six hours between two looks by itself, as short as the test asks.
     const looks = ((event: string, answer: (...given: unknown[]) => unknown) =>
@@ -15767,6 +16509,8 @@ describe('updates', () => {
     const others = (v.others ?? []).map(o => ({ ...o }))
     on('fs.read', (_$, e) => {
       const p = String(e.path).replaceAll('\\', '/')
+      // A file on a drive that does not answer.
+      if (v.isSilent?.(p)) return new Promise(() => undefined) as never
       const manifest = '/.claude-plugin/plugin.json'
       // The engine may hand the path on with a drive in front, so a folder is matched anywhere in it.
       if (p.endsWith(manifest)) {
@@ -16088,6 +16832,116 @@ describe('updates', () => {
     await ui.unmount()
   })
 
+  // What a load reads and writes before it looks for a newer version. Unanswered, each left the load there: it never looked.
+  const OLD_WORD = { version: '1.0.0', note: '', at: -3_600_000 }
+  for (const [what, silent] of [['its own version is not read', 'version'], ['the word of an update is not read', 'read'], ['the word of an old update is not taken away', 'write']] as const)
+    test(`a load where ${what} in time: a newer version is offered all the same`, DESK, async ($, on) => {
+      const v: Parameters<typeof world>[1] = {
+        installed: '1.0.0', latest: '1.0.1', stored: { setupDone: true, ...(silent === 'write' ? { updatedTo: OLD_WORD } : {}) },
+        live: (e, set) => (silent === 'write' && e.key === 'updatedTo' ? new Promise(() => undefined) : set(e)),
+      }
+      if (silent === 'read') on('store.get', { key: 'updatedTo' } as never, () => new Promise(() => undefined) as never)
+      if (silent === 'version') v.isSilent = path => path.endsWith('/.claude-plugin/plugin.json')
+      const { clock } = world(on, v)
+      await start($)
+      await settle()
+      const ui = await $.ui.mount({ plugin: 'effortless', surface: 'desktop', ...BAND })
+      expect(await ui.find({ key: 'update' })).toBeUndefined()
+      // The next read of it is answered.
+      v.isSilent = undefined
+      await clock.advance(6_000)
+      await settle()
+      expect(await textAt(ui, 'update')).toContain('effortless 1.0.1 に更新できます')
+      await ui.unmount()
+    })
+
+  for (const isStarted of [true, false])
+    test(`a load of the version just put in, its band drawn ${isStarted ? 'ahead of its start' : 'with no start, as an older Claude Code reloads'}: that it went in is said`, DESK, async ($, on) => {
+      answers(on, 'session.id', () => ({ value: 'chat-a' }))
+      const stored: Record<string, unknown> = { setupDone: true, updatedTo: { version: '1.0.1', note: '', at: 0, session: 'chat-a' } }
+      const { clock } = world(on, { installed: '1.0.1', latest: '1.0.1', stored })
+      const ui = await $.ui.mount({ plugin: 'effortless', surface: 'desktop', ...BAND })
+      if (isStarted) await start($)
+      // What a draw leaves for right after it.
+      await clock.advance(1)
+      await settle()
+      expect(await textAt(ui, 'update')).toContain('1.0.1 に更新しました')
+      expect(await textAt(ui, 'update')).toContain('この会話に読み込みました。')
+      expect(stored.updatedTo).toBeNull()
+      await ui.unmount()
+    })
+
+  test('the band drawn ahead of its start: each of the timers a load has works once a tick', DESK, async ($, on) => {
+    let reads = 0
+    on('session.usage', ((_$: unknown, e: { breakdown?: unknown } | undefined) => {
+      if (!e?.breakdown) reads++
+      return { value: { context: { tokens: 10_000, window: 200_000, percent: 5, ...(e?.breakdown ? { breakdown: { rawMaxTokens: 200_000, maxTokens: 200_000, totalTokens: 10_000, percentage: 5, categories: [], gridRows: [] } } : {}) } } }
+    }) as never)
+    const { clock, ran } = world(on, { installed: '1.0.1', latest: '1.0.1', git: JSON.stringify([{ version: '1.0.1', note: 'x' }]), stored: { setupDone: true }, looksEvery: 20_000 })
+    const ui = await $.ui.mount({ plugin: 'effortless', surface: 'desktop', ...BAND })
+    // What a draw leaves for right after it.
+    await clock.advance(1)
+    await settle()
+    await start($)
+    await settle()
+    ran.length = reads = 0
+    await clock.advance(15_100)
+    await settle()
+    expect(reads).toBe(1)
+    await clock.advance(5_000)
+    await settle()
+    expect(ran.filter(line => line.startsWith('git ') && line.includes(' fetch '))).toHaveLength(1)
+    await ui.unmount()
+  })
+
+  test('a load where the app does not name the chat in time: it starts, and a newer version is offered all the same', DESK, async ($, on) => {
+    answers(on, 'session.id', () => new Promise(() => undefined))
+    const { clock } = world(on, { installed: '1.0.0', latest: '1.0.1', stored: { setupDone: true, updatedTo: { version: '1.0.0', note: '', at: 0, session: 'chat-b' } } })
+    let hasStarted = false
+    const starting = start($).then(() => (hasStarted = true))
+    for (let i = 0; i < 3; i++) {
+      await clock.advance(6_000)
+      await settle()
+    }
+    expect(hasStarted).toBe(true)
+    await starting
+    const ui = await $.ui.mount({ plugin: 'effortless', surface: 'desktop', ...BAND })
+    expect(await textAt(ui, 'update')).toContain('effortless 1.0.1 に更新できます')
+    await ui.unmount()
+  })
+
+  test('a load of the version just put in, whose version is read once and no more: it says that this chat has it', DESK, async ($, on) => {
+    let reads = 0
+    const { clock } = world(on, {
+      installed: '1.0.1', latest: '1.0.1', stored: { setupDone: true, updatedTo: { version: '1.0.1', note: '', at: 0 } },
+      isSilent: path => path.endsWith('/.claude-plugin/plugin.json') && ++reads > 1,
+    })
+    await start($)
+    const ui = await $.ui.mount({ plugin: 'effortless', surface: 'desktop', ...BAND })
+    // Each read that is not answered is given up on after five seconds.
+    for (let i = 0; i < 3; i++) {
+      await clock.advance(6_000)
+      await settle()
+    }
+    expect(await textAt(ui, 'update')).toContain('この会話に読み込みました。')
+    await ui.unmount()
+  })
+
+  test('a load of the version just put in, where the store does not take its word away: that it went in is said in time', DESK, async ($, on) => {
+    const { clock } = world(on, {
+      installed: '1.0.1', latest: '1.0.1', stored: { setupDone: true, updatedTo: { version: '1.0.1', note: '', at: 0 } },
+      live: (e, set) => (e.key === 'updatedTo' ? new Promise(() => undefined) : set(e)),
+    })
+    await start($)
+    await settle()
+    const ui = await $.ui.mount({ plugin: 'effortless', surface: 'desktop', ...BAND })
+    await clock.advance(6_000)
+    await settle()
+    expect(await textAt(ui, 'update')).toContain('1.0.1 に更新しました')
+    expect(await textAt(ui, 'update')).toContain('この会話に読み込みました。')
+    await ui.unmount()
+  })
+
   test('the update check says web when git fails and the web answers', DESK, async ($, on) => {
     const w = world(on, { installed: '1.0.1', latest: '1.0.2', fails: 'no git', env: { USERPROFILE: 'C:/Users/x' } })
     const read = await renderLogAfter(w, on)
@@ -16223,6 +17077,62 @@ describe('updates', () => {
     expect(await drawn(panel)).not.toContain('確認中…')
     await panel.unmount()
   })
+
+  for (const isStarted of [true, false])
+    test(`an update cut off by a reload${isStarted ? '' : ' with no start, as an older Claude Code reloads'}: its card goes, and what came of it is looked up afresh`, DESK, async ($, on) => {
+      const { clock } = world(on, { installed: '1.0.0', latest: '1.0.1', stored: { setupDone: true } })
+      leftIn(on, { updateCard: { stage: 'updating', version: '1.0.1', note: '', at: 0 } })
+      if (isStarted) await start($)
+      const ui = await $.ui.mount({ plugin: 'effortless', surface: 'desktop', ...BAND })
+      await clock.advance(1)
+      await settle()
+      expect(await textAt(ui, 'update')).toContain('effortless 1.0.1 に更新できます')
+      await ui.unmount()
+    })
+
+  test('what a look for updates came to, its words cut off by a reload: the button is back', DESK, async ($, on) => {
+    world(on, { installed: '1.0.1', latest: '1.0.1', stored: { setupDone: true } })
+    leftIn(on, { updateCheck: 'newest' })
+    await start($)
+    await settle()
+    await $.command.run({ command: 'effortless', args: 'settings' } as never)
+    const panel = await $.ui.mount({ plugin: 'effortless', surface: 'desktop', ...BAND })
+    await panel.press({ key: 'settings-card-show' })
+    expect(await labelAt(panel, 'settings-check-update')).toBe('更新を確認')
+    await panel.unmount()
+  })
+
+  test('a version one of them found is still there after a reload', DESK, async ($, on) => {
+    world(on, { installed: '1.0.1', latest: '1.0.2', stored: { setupDone: true } })
+    leftIn(on, { updateCheck: 'found 1.0.2' })
+    await start($)
+    await $.command.run({ command: 'effortless', args: 'settings' } as never)
+    const panel = await $.ui.mount({ plugin: 'effortless', surface: 'desktop', ...BAND })
+    await panel.press({ key: 'settings-card-show' })
+    expect(await textAt(panel, 'settings-actions')).toContain('1.0.2')
+    await panel.unmount()
+  })
+
+  for (const [what, over, says] of [
+    ['the web tells the newest version, so it says Up to date', {}, '最新の版です'],
+    ['the web does not answer either, so it says it could not check', { webDown: true }, '確認できませんでした'],
+  ] as const)
+    test(`Check for updates where the marketplace's copy is not read in time: ${what}`, DESK, async ($, on) => {
+      const v: Parameters<typeof world>[1] = { installed: '1.0.1', latest: '1.0.1', stored: { setupDone: true }, ...over }
+      const { clock } = world(on, v)
+      await start($)
+      await settle()
+      await $.command.run({ command: 'effortless', args: 'settings' } as never)
+      const panel = await $.ui.mount({ plugin: 'effortless', surface: 'desktop', ...BAND })
+      v.isSilent = path => path.endsWith('marketplaces/effortless-ayumu/public.json')
+      void panel.press({ key: 'settings-check-update' })
+      await settle()
+      expect(await textAt(panel, 'settings-actions')).toContain('確認中…')
+      await clock.advance(6_000)
+      await settle()
+      expect(await textAt(panel, 'settings-actions')).toContain(says)
+      await panel.unmount()
+    })
 
   test('Later pressed where the store does not answer: the offer goes at once, and from the settings too', DESK, async ($, on) => {
     world(on, { installed: '1.0.0', latest: '1.0.1', stored: { setupDone: true }, live: (e, set) => (e.key === 'updateHidden' && e.value ? new Promise(() => undefined) : set(e)) })
@@ -16605,6 +17515,101 @@ describe('updates', () => {
     expect(updates()).toBe(1)
     await ui.unmount()
   })
+
+  // Read once the commands have run. Unanswered, each left the card at 更新中… for good.
+  for (const [what, silent, why] of [
+    ['the list of installs', 'installed_plugins.json', 'claude plugin update は終わりましたが、どこに入れた物が更新されたか読み取れませんでした。'],
+    ['the version that went in', '/effortless/installed/.claude-plugin/plugin.json', 'claude plugin update は終わりましたが、入った版を読み取れませんでした。'],
+  ] as const)
+    test(`Update where ${what} is not read in time after the commands: the card says that it failed, and why`, DESK, async ($, on) => {
+      const v: Parameters<typeof world>[1] = { installed: '1.0.0', latest: '1.0.1', stored: { setupDone: true } }
+      const w = world(on, v)
+      await start($)
+      await settle()
+      const ui = await $.ui.mount({ plugin: 'effortless', surface: 'desktop', ...BAND })
+      v.isSilent = path => path.endsWith(silent) && w.ran.some(command => command.includes('plugin update '))
+      const going = ui.press({ key: 'update-go' })
+      await settle()
+      expect(await textAt(ui, 'update')).toContain('更新中…')
+      await w.clock.advance(6_000)
+      await settle()
+      expect(await textAt(ui, 'update')).toContain('更新に失敗しました')
+      expect(await textAt(ui, 'update')).toContain(why)
+      await going
+      await ui.unmount()
+    })
+
+  // Kept for the next load, with the chat it is for, once the new version is in.
+  for (const [what, isNamed] of [['the app does not name the chat', false], ['the store does not take the word kept for the next load', true]] as const)
+    test(`Update where ${what}: the card says in time that the new version is in`, DESK, async ($, on) => {
+      answers(on, 'session.id', () => ({ value: 'chat-a' }))
+      const stored: Record<string, unknown> = { setupDone: true }
+      const w = world(on, { installed: '1.0.0', latest: '1.0.1', stored, live: (e, set) => (isNamed && e.key === 'updatedTo' ? new Promise(() => undefined) : set(e)) })
+      await start($)
+      await settle()
+      const ui = await $.ui.mount({ plugin: 'effortless', surface: 'desktop', ...BAND })
+      if (!isNamed) answers(on, 'session.id', () => new Promise(() => undefined))
+      const going = ui.press({ key: 'update-go' })
+      await settle()
+      expect(await textAt(ui, 'update')).toContain('更新中…')
+      await w.clock.advance(6_000)
+      await settle()
+      expect(await textAt(ui, 'update')).toContain('1.0.1 に更新しました')
+      // With no name for it, the word is there all the same for the load that was asked for.
+      expect([w.commands.includes('/reload-plugins'), Boolean(stored.updatedTo)]).toEqual([true, !isNamed])
+      await going
+      await ui.unmount()
+    })
+
+  for (const [what, isListed, line] of [
+    ['is listed: its files are copied', true, 'ok'],
+    ['is not listed in time: nothing is copied', false, 'failed: フォルダの一覧が揃っていません'],
+  ] as const)
+    test(`Update in a chat run from the plugin cache, where the new version's folder ${what}, that is kept for the timing log, and the card says that it is in`, async () => {
+      // The kit runs the mod from outside the cache, where there is nothing to copy: the mod's own hook is asked instead.
+      const cache = '/h/.claude/plugins/cache/effortless-ayumu/effortless'
+      const state: Record<string, { stage?: string } | undefined> = {}
+      const stored: Record<string, unknown> = {}
+      const versions = versionsOf(stored)
+      const copies: string[] = []
+      const waits: (() => void)[] = []
+      let isIn = false
+      const own = {
+        plugin: { name: 'effortless', root: `${cache}/1.0.0` },
+        session: { id: async () => 'chat-a', root: async () => '/work/a' },
+        state: stateIn(state),
+        store: {
+          get: async (key: string, how?: unknown) => (how ? { value: stored[key], version: versions.of(key) } : stored[key]),
+          set: async (key: string, value: unknown, how?: object) => (versions.set({ key, value, ...how }) as { value: unknown }).value,
+        },
+        env: { get: async () => undefined },
+        clock: { now: async () => 0, sleep: () => new Promise<void>(over => void waits.push(over)) },
+        ui: { invalidate: () => undefined },
+        fs: {
+          read: async (path: string) => JSON.stringify(path.endsWith('installed_plugins.json')
+            ? { plugins: { 'effortless@effortless-ayumu': [{ scope: 'user', installPath: `${cache}/${isIn ? '1.0.1' : '1.0.0'}` }] } }
+            : { version: path.includes('/1.0.1/') ? '1.0.1' : '1.0.0' }),
+          list: async () => (isListed ? ['.claude-plugin', 'hooks', 'tests'].map(name => ({ name })) : new Promise(() => undefined)),
+        },
+        process: {
+          run: async (argv: string[]) => {
+            if (argv[0] === 'cp') copies.push(argv.join(' '))
+            if (argv.join(' ').startsWith('claude plugin update ')) isIn = true
+            return { exitCode: 0, stdout: argv.includes('show') ? '[{"version":"1.0.1"}]' : '', stderr: '' }
+          },
+        },
+        command: { run: async () => ({ text: 'ok' }) },
+      }
+      await hookOf('command.run')(own, { command: 'effortless', args: 'update' }, async () => undefined)
+      await settle()
+      expect(state.updateCard?.stage).toBe(isListed ? 'done' : 'updating')
+      // The time each wait gives is up.
+      for (const over of waits.splice(0)) over()
+      await settle()
+      expect(state.updateCard).toMatchObject({ stage: 'done', version: '1.0.1' })
+      expect(copies).toEqual(isListed ? [`cp -R ${cache}/1.0.1/.claude-plugin ${cache}/1.0.1/hooks ${cache}/1.0.0`] : [])
+      expect((stored.updatedTo as { copy?: string }).copy?.endsWith(` ms ${line}`)).toBe(true)
+    })
 
   test('the card of an update at work closed: the update goes on, and its end is told on a card', DESK, async ($, on) => {
     let letGo: () => void = () => undefined
@@ -17473,32 +18478,27 @@ describe('timing log', () => {
     expect(lines.length).toBeGreaterThanOrEqual(10)
   })
 
-  /** The settings panel opened with Jev picked. After `slow(ms)`, the panel opened again, the first draw waits that long
-   * for the key's file, which each opening reads afresh; so do draws asked for beside it. */
+  /** The settings panel, open. After `slow(ms)`, a draw waits that long for a state the panel reads as it is built; so do
+   * draws asked for beside it. */
   const slowPanel = async ($: Engine, on: On) => {
     const wait = { ms: 0 }
-    on('fs.read', (async () => {
+    on('fs.read', () => ({ value: '' }) as never)
+    on('state.get', { plugin: 'effortless', key: 'settingsCard' } as never, (async (_$: unknown, e: unknown, next: (e: unknown) => unknown) => {
       if (wait.ms) await new Promise(resolve => setTimeout(resolve, wait.ms))
-      return { value: '' }
+      return next(e)
     }) as never)
     await start($, on)
-    const open = () => $.command.run({ command: 'effortless', args: 'settings' } as never)
-    await open()
-    return {
-      slow: async (ms: number) => {
-        wait.ms = ms
-        await open()
-      },
-    }
+    await $.command.run({ command: 'effortless', args: 'settings' } as never)
+    return { slow: (ms: number) => { wait.ms = ms } }
   }
 
-  test('a slow draw (200 ms) ends with its steps and a ping, and a quick one has none', { options: { judge: 'jev' } } as never, async ($, on) => {
+  test('a slow draw (200 ms) ends with its steps and a ping, and a quick one has none', async ($, on) => {
     engine(on, { USERPROFILE: 'C:/Users/x' })
     const mocked = mock.clock(on)
     const f = files(on)
-    const slowKey = await slowPanel($, on)
+    const panel = await slowPanel($, on)
     await drawOn($, 'desktop', 1)
-    await slowKey.slow(260)
+    panel.slow(260)
     await drawOn($, 'desktop', 1)
     await seconds(mocked, 1)
     const lines = timed(allLines(f.written))
@@ -17507,7 +18507,7 @@ describe('timing log', () => {
     // The panel is drawn before the rows at rest, so the line has no bands= part.
     const steps = /steps restore=(\d+) ask=(\d+) build=(\d+) app=(\d+) ping=(\d+) first=(\d+) overlap=(\d+)$/.exec(slow[0]!)
     expect(steps).not.toBeNull()
-    // The late key file is in the build step; the cache was restored by the first draw, and the store is not waited for.
+    // The panel's late read is in the build step; the cache was restored by the first draw, and the store is not waited for.
     expect(Number(steps![3])).toBeGreaterThanOrEqual(250)
     expect(Number(steps![1])).toBeLessThan(200)
     expect(Number(steps![2])).toBeLessThan(200)
@@ -17539,13 +18539,13 @@ describe('timing log', () => {
     expect(Number(said[2])).toBeLessThan(200)
   })
 
-  test('two slow draws that run at once each say one other draw ran beside it', { options: { judge: 'jev' } } as never, async ($, on) => {
+  test('two slow draws that run at once each say one other draw ran beside it', async ($, on) => {
     engine(on, { USERPROFILE: 'C:/Users/x' })
     const mocked = mock.clock(on)
     const f = files(on)
-    const slowKey = await slowPanel($, on)
+    const panel = await slowPanel($, on)
     await drawOn($, 'desktop', 1)
-    await slowKey.slow(260)
+    panel.slow(260)
     await Promise.all([drawOn($, 'desktop', 1), drawOn($, 'desktop', 1)])
     await seconds(mocked, 1)
     const slow = timed(allLines(f.written)).filter(l => Number(DRAW.exec(l)![2]) >= 200)

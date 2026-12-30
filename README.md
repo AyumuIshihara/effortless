@@ -10,7 +10,7 @@
 
 A Claude Code mod that picks the reasoning effort for every prompt. Quick questions get **Low**, hard jobs get **High**,
 and you never touch the Effort control. If you want, it [picks the model too](#picking-the-model-too): Sonnet for work
-whose steps are clear, Opus for work that is hard to get right. On real coding tasks it cut the cost of Opus by **21%** against Anthropic's
+whose steps are clear, Opus for work that is hard to get right. On real coding tasks, picking the effort alone cut the cost of Opus by **21%** against Anthropic's
 recommended medium, **29%** against high and **42%** against xhigh, with every answer still right
 ([the benchmark](#what-it-saves-measured)). One bar above the prompt also shows how full the chat is, how long the
 prompt cache stays warm, and hands off or compacts in one click when a chat gets heavy.
@@ -121,9 +121,9 @@ The effort levels (Low to Max) and the model names stay in English.
 | **the dots** | where the chat runs: a column for each effort, deeper to the right and each in a colour of its own (teal, blue, violet, pink, deep pink), and with the model picked too a row for each model, the stronger on top. The large dot is what Auto picked. A ring is an effort it did not: one you pressed or named in the message, or the app's own while Auto is off or paused. While ultracode is on, the dot is in every colour of the rainbow, its effort's word too. The dots sweep while the judge thinks |
 | **Sonnet Medium** | the model that answers and its effort, for a moment after a change in the colour of that effort's dot. The line under it says who picked it or, once you switch that on in Settings → Display, why. In a narrow window the effort takes that line |
 | **Chat 18%** | how full the chat's context is |
-| **Cache 41:00** | time until the prompt cache goes cold, after which the next message pays full price to re-read the chat. Amber for about its last third, red for its last tenth |
+| **Cache 41:00** | time until the prompt cache goes cold, after which the next message pays full price to re-read the chat. Amber for about its last third, red for its last tenth. Each model has a cache of its own: once you switch models in the app, no time is shown until the new one has answered (only a switch in the desktop app, before your first message in a chat you opened again, leaves it shown). Nor is any after a compaction, until the next answer |
 | **Auto** | what the judge picks: nothing (**Off**), the **Effort** alone (the default) or [**The model too**](#picking-the-model-too). In a narrow window it is one button, which switches Auto off and on. Changing effort in the app yourself also turns Auto off at your next message, and says so: you always win. Before a chat's first message, though, what the app is on is taken for its setting |
-| **Compact**, **Handoff** | Handoff lights up beside Compact, with the reason, when Haiku says a fresh chat would pay off; where there is room for one of the two, in its place. Settings → Handoff & alerts → Handoff button → **Always** keeps it on the bar |
+| **Compact**, **Handoff** | Handoff lights up beside Compact, with the reason, when Haiku says a fresh chat would pay off; where there is room for one of the two, in its place. Settings → Handoff & alerts → Handoff button → **Always** keeps it on the bar. In a terminal the bar [has it there always](#in-the-terminal) |
 | **the gear** | settings |
 
 Settings → Auto sets the range Auto picks within: **Min** and **Max** for every model, and **Fable/Mythos max**, a Max for
@@ -146,7 +146,7 @@ all of them run as Claude Code sends them.
 With ultracode on, Auto goes on picking for each message as before. The subagents of the workflows Claude then starts run on the
 model set in the app and at the effort set there, or at the one Helpers picks for each, unless the workflow gives them others.
 
-Prefer it quiet? Settings → Display has a **Minimal** look with no bar: in the desktop app, what Auto picks (a press switches it off and on), the settings, Handoff, the model and effort, and the cache countdown are one line of words in the footer under the prompt. When Haiku says a fresh chat would pay off, Handoff is no longer dim there, and the handoff bar it opens says why. A terminal keeps its row of efforts, and VS Code and a phone show nothing until there is something to say. The same page sets the **Brightness** (match Claude Code, dark or light) and the **Accent** (violet, Claude orange or cherry blossom).
+Prefer it quiet? Settings → Display has a **Minimal** look with no bar: in the desktop app, the model and effort (a press switches Auto off and on), the settings, Handoff and the cache countdown are one line in the footer under the prompt. Five dots in the colours of the efforts light up to the one in use, and five ticks show what is left of the cache. Where the footer is short of room, the model and effort are the last to go. When Haiku says a fresh chat would pay off, Handoff is no longer dim there, and the handoff bar it opens says why. A terminal keeps its row of efforts, and VS Code and a phone show nothing until there is something to say. The same page sets the **Brightness** (match Claude Code, dark or light) and the **Accent** (violet, Claude orange or cherry blossom).
 
 ### When a chat gets heavy
 
@@ -192,7 +192,8 @@ Japanese or broken up by brackets or quotes is not, nor is any where Claude Code
 share you set (40% to 80% of the compaction window) and it has sat idle for 3 minutes: no answer running, no subagent
 at work, nothing typed in the prompt box and no bar open (a collapsed band holds it too). A band counts down 10 seconds with **Not now** (Handoff in the footer opens
 the handoff bar instead); then a Quick handoff is written (by Haiku if the cache has gone cold), the chat is cleared and the
-work carries on in the fresh one, without you. Text in the prompt box holds it (in the desktop app a draft cannot be
+work carries on in the fresh one, without you. After you switch models in the app, the model that gave the last answer writes it,
+as its cache holds the chat; when that one cannot, none is written and the chat stays. Text in the prompt box holds it (in the desktop app a draft cannot be
 seen). The chat before it can be opened again with `/resume`. It also waits while something Claude started
 runs in the background (a long test, a dev server) or a `/loop` is set, and after an answer you stopped, that was refused or that failed,
 until the next one is done; a handoff you ask for does not. A chat you only opened again is left alone until Claude answers in
@@ -286,9 +287,9 @@ bar, in Settings → Auto or with `/effortless auto model`, and it picks between
 | a chat running on Sonnet | up to Opus at once for that same work; past 200k tokens only at xhigh or above |
 | a chat running on Opus | stays on Opus |
 | you say the last work failed | one effort level up, to your **Max** at most, and Opus where it is hard to get right or that level is High or above, past 200k tokens too |
-| you name a model ("do this one with Opus", 「Sonnet でやって」) | that one, in Save mode too, but not in a chat held to the model you picked in the app |
+| you name a model ("do this one with Opus", 「Sonnet でやって」) | that one, in Save mode too, but not in a chat held to the model you picked in the app. Sent while Claude is still answering, a move up takes effect at once, for the rest of that answer too, and a move down once it ends |
 | a bare "go on" (「続けて」) | the same as the message before, also once the cache is cold |
-| Save mode | does not go up to Opus or Mythos; a chat on Opus stays there |
+| Save mode | does not go up to Opus or Mythos; a chat on Opus stays there while its cache is warm |
 
 With **Min** at XHigh or above, Auto picks Sonnet only in Save mode, where you name it or a level below XHigh, or while Opus
 gives no answer.
@@ -392,7 +393,7 @@ has changed.
 ## In the terminal
 
 effortless draws in the terminal CLI too: the same words and buttons in rows of text, with the efforts to pick from under
-them and, while Auto is on, a switch for the model. Claude Code may not load a plugin's code there yet: if `/effortless` says the mod is not loaded after a restart, add this to `~/.claude/settings.json` and
+them and, while Auto is on, a switch for the model. Handoff is always there, and lights up when Haiku advises it; Compact comes with the warnings. The Minimal look has the efforts and the switches alone: type `/effortless handoff` there. Claude Code may not load a plugin's code there yet: if `/effortless` says the mod is not loaded after a restart, add this to `~/.claude/settings.json` and
 restart:
 
 ```json
@@ -431,6 +432,8 @@ claude plugin validate .
 claude plugin test .
 claude --plugin-dir .
 ```
+
+`claude plugin test` stops a test file after ten minutes. `tests/effortless.test.ts` would take longer, so it runs a quarter of its tests, and `effortless-2.test.ts` to `effortless-4.test.ts` run the rest of them.
 
 `tools/render-band` draws the bar the way the desktop app does, without opening it; the images in this README come from it.
 

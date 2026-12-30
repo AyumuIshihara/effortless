@@ -7,7 +7,8 @@
 // the one accent, for what is picked and for the way on.
 // What opens over it (the settings, the guide, the bars) stands in a deep shade of the accent,
 // and a band that tells something is whole in the colour of what it tells: its face, its border, its mark and its main
-// button. No face is filled with a bright colour: a button has a thin wash of it, and the word on that carries the colour
+// button. In the desktop app, which lays each band on a card of its own, they all go without a face and a border: two cards,
+// one in the other, read as one thick edge. No face is filled with a bright colour: a button has a thin wash of it, and the word on that carries the colour
 // itself.
 import type { Effort } from '../types'
 import { EFFORTS } from './route'
@@ -18,6 +19,7 @@ export type ThemeName = (typeof THEMES)[number]
 
 const DARK = {
   face: '#17161b', // the band
+  card: '#252525', // the desktop app's own card, as it draws it (20.10767)
   edge: '#36343e', // its border
   line: '#3e3c47', // the short rules inside it
   lift: '#ffffff12', // the face of a button that is not the main one
@@ -34,6 +36,7 @@ const DARK = {
 }
 const LIGHT: typeof DARK = {
   face: '#fcfbfe',
+  card: '#f3f3f3',
   edge: '#d8d5e2',
   line: '#dedbe8',
   lift: '#ffffffb8',
@@ -72,9 +75,9 @@ export const accentOf = (theme: ThemeName, isLight: boolean): string => ACCENTS[
 /** How deep each effort goes, as a colour, for a dark band and for a light one: the same in every accent, so that it can be
  * learnt. Beside each other they are told apart with either of the common kinds of colour blindness too. */
 const LEVELS: Record<Effort, readonly [dark: string, light: string]> = {
-  low: ['#548fa3', '#3a788b'],
-  medium: ['#3a82e6', '#375fb2'],
-  high: ['#a98bfb', '#5f3fd8'],
+  low: ['#5c98ac', '#387588'],
+  medium: ['#418cf0', '#375fb2'],
+  high: ['#b79dff', '#5f3fd8'],
   xhigh: ['#e681d4', '#8a209f'],
   max: ['#ff5496', '#ab0a5f'],
 }
@@ -99,7 +102,8 @@ export function inkOf(theme: ThemeName, isLight: boolean): Ink {
 let current = inkOf(THEMES[0], false)
 /** The colours everything is drawn in now. */
 export const ink = (): Ink => current
-export const levelColor = (effort: Effort): string => LEVELS[effort][current.isLight ? 1 : 0]
+export const levelOn = (effort: Effort, isLight: boolean): string => LEVELS[effort][isLight ? 1 : 0]
+export const levelColor = (effort: Effort): string => levelOn(effort, current.isLight)
 /** The colour of a word's letter: the word goes through all of them, whatever its length. */
 export const rainbowAt = (letter: number, letters: number, isLight = current.isLight): string => RAINBOW[isLight ? 'light' : 'dark'][Math.round((letter * 6) / Math.max(1, letters - 1))]!
 export function setInk(theme: ThemeName, isLight: boolean): void {

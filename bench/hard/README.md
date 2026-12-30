@@ -13,9 +13,10 @@ Setups (`run.sh`, 5th argument):
 | `x` | the app at xhigh effort, effortless not loaded (not in the default set) |
 | `on` | the app at medium, effortless loaded from this repo with its defaults (Auto on) |
 
-Tasks: 3 easy (an inverted comparison), 4 medium (a swapped constant, an off-by-one, a regex), 3 hard (clamps in the
-wrong order, a cost formula that only goes wrong when two caches differ, a bug whose symptom shows in another function).
-`fails` in each task lists the tests that catch it, for you only; the model never sees `tasks.json`.
+Tasks: 3 easy (an inverted comparison), 4 medium (a swapped constant, an off-by-one, a missing case fold, a regex),
+3 hard (clamps in the wrong order, a cache check that only goes wrong after Mythos answered one message, a bug whose
+symptom shows in another function). `fails` in each task lists the tests that catch it, for you only; the model never
+sees `tasks.json`.
 
 ## Run
 
@@ -25,6 +26,10 @@ DRY=1 bash bench/hard/run.sh                   # copies + planted bugs + the com
 bash bench/hard/run.sh opus 2 4                # [model] [reps] [jobs] [tasks] [setups], defaults opus 1 4 all "m h on"
 node bench/hard/score.cjs                      # runs the suite in every copy, prints the tables, writes hard-scored.json
 ```
+
+`claude plugin test` stops a test file after ten minutes. If one does not finish on your PC, run fewer at once:
+`node bench/hard/verify.cjs --jobs 2`, `node bench/hard/score.cjs 2`. A copy whose tests did not finish is listed as not
+graded, and is not in the tables.
 
 Runs land in `$TEMP/effbench-hard` (`$TEMP/effbench-hard-dry` for a dry run); `EFFBENCH_HARD_DIR` moves both
 `run.sh` and `score.cjs`. Per run: `r/<tag>.json` (the `claude -p` result), `r/<tag>.err`, `r/<tag>.proof.log`

@@ -34,6 +34,8 @@ type Params = {
   // --trace MS: press on the drawn band itself and log the tree after every act and every 20 ms of the clock for MS,
   // so the page can replay each redraw in time (the patched copy logs RIG-RENDER on each ui.render of the band).
   trace: number
+  // The line under the chat box (the minimal look) in place of the band.
+  footer: boolean
 }
 const P: Params = __PARAMS__
 
@@ -164,7 +166,7 @@ describe('render rig', () => {
       await b.unmount()
     }
     posedAt = clock.now()
-    const band = await $.ui.mount(DESK_BAND)
+    const band = await $.ui.mount(P.footer ? ({ plugin: 'effortless', surface: 'desktop', component: 'SessionMode', props: { modes: [] } } as never) : DESK_BAND)
     console.log('DUMP-TREE ' + JSON.stringify(await band.drawn()))
   })
 })

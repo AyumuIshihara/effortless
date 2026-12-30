@@ -11,7 +11,7 @@ const above = (effort: Effort) => EFFORTS[EFFORTS.indexOf(effort) + 1] ?? effort
 
 /** The models a prompt can be sent to. Haiku and Fable never are. */
 export const LANES: readonly Lane[] = ['sonnet', 'opus', 'mythos']
-export const WHYS: readonly RouteWhy[] = ['hard', 'easy', 'named', 'failed', 'stays', 'long', 'saving', 'goesOn', 'down', 'pinned']
+export const WHYS: readonly RouteWhy[] = ['hard', 'easy', 'named', 'failed', 'stays', 'long', 'unread', 'saving', 'goesOn', 'down', 'pinned']
 
 /** Where the judge does not say which model the work is for, a level from here up goes to Opus; where it says Sonnet, from
  * Extra high up. For what comes out, not for the price: the level stays the judged one, and at one and the same level Opus
@@ -67,7 +67,7 @@ export function routeTo({ need, tier, warm, tokens, use, failed, saving, mythos 
   if (warm === undefined) return { lane: isHard ? 'opus' : 'sonnet', effort, why }
   if (warm === 'opus') return { lane: 'opus', effort, why: isHard ? why : 'stays' }
   if (!isHard) return { lane: 'sonnet', effort, why }
-  return failed || tokens <= LONG_CHAT || atLeast(effort, 'xhigh') ? { lane: 'opus', effort, why } : { lane: 'sonnet', effort, why: 'long' }
+  return failed || tokens <= LONG_CHAT || atLeast(effort, 'xhigh') ? { lane: 'opus', effort, why } : { lane: 'sonnet', effort, why: tokens === Infinity ? 'unread' : 'long' }
 }
 
 /** $ per million tokens at the public API prices: input, written to the 5-minute and to the 1-hour cache, read from the

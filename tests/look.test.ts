@@ -102,7 +102,12 @@ describe('the colours', () => {
     everywhere(() => {
       const t = ink()
       // The name of the effort just picked is in the colour of it.
-      for (const word of [t.hi, t.mid, t.low, t.on, t.warn, t.fault, ...EFFORTS.map(levelColor)]) expect(contrast(word, t.face)).toBeGreaterThanOrEqual(4.5)
+      // On the band's own face, and on the desktop app's card.
+      const { card } = t
+      for (const face of [t.face, card]) for (const word of [t.hi, t.mid, t.low, t.on, t.warn, t.fault, ...EFFORTS.map(levelColor)]) expect(contrast(word, face)).toBeGreaterThanOrEqual(4.5)
+      for (const { on } of tones()) expect(contrast(on, card)).toBeGreaterThanOrEqual(4.5)
+      expect(contrast(t.low, over(t.trough, card))).toBeGreaterThanOrEqual(4.5)
+      for (const word of [t.hi, t.on]) expect(contrast(word, over(t.accent.wash, card))).toBeGreaterThanOrEqual(4.5)
       for (const tone of tones()) {
         for (const word of [tone.on, t.hi, t.mid]) expect(contrast(word, tone.face)).toBeGreaterThanOrEqual(4.5)
         // On the main button, and on another one.

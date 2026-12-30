@@ -18,19 +18,18 @@ const changed = dir => {
   return [...new Set([...now.filter(f => !had.has(f) || read(dir, f) !== read(pristineDir, f)), ...pristineFiles.filter(f => !now.includes(f))])]
 }
 
-/** The full suite in dir: { pass, fail }. NaN counts mean it did not get to the summary. */
+/** The full suite in dir: { pass, fail }. NaN counts mean it did not get to the summary. `isCut`: the runner stopped a test file at
+ * its limit (ten minutes), and that one's tests are not among them. */
 function suite(dir) {
   return new Promise(resolve => {
     const child = cp.spawn('claude plugin test .', { cwd: dir, shell: true, env: { ...process.env, CLAUDE_CODE_ENABLE_FUNCTION_HOOKS: '1' } })
     let out = ''
     child.stdout.on('data', d => (out += d))
     child.stderr.on('data', d => (out += d))
-    const timer = setTimeout(() => child.kill(), 300_000)
     child.on('close', () => {
-      clearTimeout(timer)
       const n = re => Number((out.match(re) || [])[1] ?? NaN)
       const failed = [...out.matchAll(/^\(fail\) (.+?)(?: \[[\d.]+m?s\])?\s*$/gm)].map(m => m[1].trim())
-      resolve({ pass: n(/^\s*(\d+) pass/m), fail: n(/^\s*(\d+) fail/m), failed })
+      resolve({ pass: n(/^\s*(\d+) pass/m), fail: n(/^\s*(\d+) fail/m), failed, isCut: /^\s+it did not finish: /m.test(out) })
     })
   })
 }
@@ -54,7 +53,10 @@ async function grade(tag) {
   const r = await suite(dir)
   row.pass = r.pass; row.fail = r.fail; row.failed = r.failed
   row.solved = touchedTests.length === 0 && r.fail === 0 && r.pass > 0
-  row.why = touchedTests.length ? 'changed tests: ' + touchedTests.join(' ') : row.solved ? '' : Number.isNaN(r.fail) ? 'suite did not run' : r.fail ? `${r.fail} failing: ${r.failed.slice(0, 2).join(' | ')}` : ''
+  row.why = touchedTests.length ? 'changed tests: ' + touchedTests.join(' ') : row.solved ? '' : r.fail ? `${r.fail} failing: ${r.failed.slice(0, 2).join(' | ')}` : ''
+  // Tells nothing of the fix.
+  const isUntold = Number.isNaN(r.fail) ? 'the suite did not run' : r.isCut ? 'a test file did not finish in ten minutes, grade fewer at once' : ''
+  if (isUntold && !touchedTests.length) row.error ??= `not graded: ${isUntold}`
   let log = ''
   try { log = fs.readFileSync(path.join(B, 'r', tag + '.proof.log'), 'utf8') } catch {}
   row.picked = [...new Set([...log.matchAll(/effort \w+ -> (\w+)/g)].map(m => m[1]))].join('/')
@@ -106,7 +108,7 @@ async function grade(tag) {
       console.log('\neffort effortless picked (runs): ' + JSON.stringify(picks))
     }
   }
-  console.log('\nNot solved:')
+  console.log('\nNot solved or not graded:')
   for (const r of rows.filter(r => r.error || !r.solved)) console.log(`- ${r.tag}: ${r.error || r.why}`)
   console.log(`\nwrote ${path.join(B, 'hard-scored.json')}`)
 })()

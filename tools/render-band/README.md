@@ -53,6 +53,7 @@ in `render.mjs`). After an app update it either keeps working or exits and says 
 | `--hover KEY` | | rests the pointer on that button or box: its colours under the pointer, and the card that opens above it |
 | `--handoff "..."` | | the Haiku judge's reason that a fresh chat would suit now; Handoff lights up with it |
 | `--auto off`, `--fresh`, `--judging`, `--working` | | other states |
+| `--footer` | | the line under the chat box (`--options layout=minimal`) in place of the band; `--width` is what the row leaves it |
 | `--columns N` | from `--width` | cells across the band body (props.bodyColumns), 8.4 px each |
 | `--density compact\|comfortable` | compact | the Code tab's CDS density (the reference screenshots match compact) |
 | `--mode dark\|light` | dark | the app's theme, which the band follows |
@@ -62,6 +63,16 @@ in `render.mjs`). After an app update it either keeps working or exits and says 
 | `--out file.html` | `out/band-<percent>-<width>.html` | |
 | `--app <ion-dist>` / `--chrome <exe>` | auto | Where the app keeps `ion-dist` packed (`app/resources/ion-dist.asar`, seen in 4.23118 and 19.54601), unpack it to a folder outside the app (`npx @electron/asar extract <ion-dist.asar> <folder>`) and pass that folder as `--app` |
 
+## Temp files
+
+Chrome gets a profile and a temp folder of its own, both in one `effortless-render-chrome-...` folder, and no extensions: a
+fresh profile unpacks the ones the PC installs for all its users into the temp folder and leaves them there (36 MB a run).
+At the end the script closes that Chrome and deletes the folder, also after an error, after Ctrl+C and when Chrome stops
+answering. Where it cannot tell that Chrome has ended, or cannot delete the folder, it leaves the folder and prints where
+it is and why. A script ended from outside (Task Manager, `taskkill /F`) cleans nothing up: Windows ends its Chrome with
+it (the last of its processes took about a minute once, on a busy PC), but the folder stays. Closing the terminal window
+leaves it about 10 seconds, which can be too short.
+
 ## Limits
 
 - Headless Chrome is not the app's Electron build. Layout matches to about 1 device px; text antialiasing can differ a
@@ -70,4 +81,4 @@ in `render.mjs`). After an app update it either keeps working or exits and says 
   none: every Svg there is a plain `<img>`, as in the app.
 - `--trace` counts redraws through a patched copy (each band `ui.render` writes a store key the test takes). Real time between redraws inside one act is a guess (16 ms).
 - The host's "Turn off" button (added only when the band root is a plain layout box) is not drawn.
-- Needs the desktop app installed (Windows Store build), Chrome or Edge, and `claude` on PATH.
+- Needs the desktop app installed (Windows Store build), Chrome or Edge, `claude` on PATH, and Node 22 or later.

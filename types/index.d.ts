@@ -4,9 +4,10 @@ export type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max'
 /** A model Auto can send a prompt to while it picks the model too. */
 export type Lane = 'sonnet' | 'opus' | 'mythos'
 /** Why a prompt runs on its model. hard, easy: what the work takes. named: asked for in the message. failed: the last
- * answer did not work. stays, long: the other model would have to read the chat afresh. saving: save mode. goesOn: the same
- * work goes on. down: the model picked gave no answer. pinned: the person picked the model in the app, for this chat. */
-export type RouteWhy = 'hard' | 'easy' | 'named' | 'failed' | 'stays' | 'long' | 'saving' | 'goesOn' | 'down' | 'pinned'
+ * answer did not work. stays, long: the other model would have to read the chat afresh. unread: how long that is cannot be
+ * told. saving: save mode. goesOn: the same work goes on. down: the model picked gave no answer. pinned: the person picked
+ * the model in the app, for this chat. */
+export type RouteWhy = 'hard' | 'easy' | 'named' | 'failed' | 'stays' | 'long' | 'unread' | 'saving' | 'goesOn' | 'down' | 'pinned'
 /** The model a chat's prompts go to, and why. */
 export type Route = { lane: Lane; why: RouteWhy }
 
@@ -91,6 +92,11 @@ declare module 'claude-code' {
       isAuto: boolean
       /** What Auto picks in this chat: the effort alone, or the model too. Null until the settings are read. */
       autoPicks: 'effort' | 'model' | null
+      /** Auto was switched or an effort picked in this chat, or its window brought them past a /clear or a /resume: a reload before its
+       * first message leaves them, where a chat just begun starts from what was set last. */
+      isOwn: boolean
+      /** A request of this chat has gone out. */
+      hasSent: boolean
       /** The last change Auto made to the effort, shown for a moment as "Low → High". */
       /** fromAuto, toAuto: whether each end was Auto's pick (held to the model's Max when shown) or yours. */
       /** fromLane, toLane: the models, where Auto picks the model too. */
@@ -102,7 +108,8 @@ declare module 'claude-code' {
       /** Whole minutes the prompt cache stays warm: null before the first response, 0 once cold. */
       cacheLeft: number | null
       /** What the cache countdown knows, kept here because a reload starts the module's own variables over. */
-      cacheMemo: { expires: number; ttl: '5m' | '1h'; last?: number; lane?: Lane | null } | null
+      /** model: the id of the one whose cache it is; app: of the one the app is set to. */
+      cacheMemo: { expires: number; ttl: '5m' | '1h'; last?: number; lane?: Lane | null; model?: string; app?: string } | null
       /** A compaction started from the footer's Compact button is running. */
       isCompacting: boolean
       /** The compact bar is open, asking for an optional note. */

@@ -3,13 +3,15 @@
 // pictures' are.
 //
 // A band is one plain face, with nothing drawn behind what is on it. What can be pressed floats on that, clear of the
-// band's edge; what is only read has no face of its own.
+// band's edge; what is only read has no face of its own. The desktop app lays each band on a rounded card of its own, with
+// 12 px or so around what is drawn: there that card is the face, as a second one in it leaves a thick rim.
 import type { BoxProps, Elements, RenderChildren, TextProps, UiPressArgument } from 'claude-code'
 import { CELL, CHART_W, type Chart, chartHeight, chartSvg, closeSvg, type IconName, iconSvg, ink, rainbowAt, scaleWidth, spinSvg, toggleSvg, type Tone, toneOf } from './look'
 
 /** `hasCards`: a Button can hold a picture or a box here. Only the desktop app draws one; VS Code and the mobile apps
- * draw a Button's label alone. */
-export type Els = Pick<Elements['desktop'], 'Box' | 'Text' | 'Button' | 'Input' | 'Select' | 'Svg' | 'Link'> & { hasCards: boolean }
+ * draw a Button's label alone. `isBare`: a band stands on the app's own card, in the app's light or dark: it is of that card's colour,
+ * which shows only where the app is light and Claude Code's theme is not, and keeps the words readable there. */
+export type Els = Pick<Elements['desktop'], 'Box' | 'Text' | 'Button' | 'Input' | 'Select' | 'Svg' | 'Link'> & { hasCards: boolean; isBare: boolean }
 type Press = (e: UiPressArgument) => unknown
 type Keyed = { key?: string }
 
@@ -20,13 +22,15 @@ const space = (px: number) => +(px / 10).toFixed(3)
 /** A band of one row, its border included, and what is inside the border. */
 export const BAND_H = 46
 export const ROW_H = BAND_H - 2
+/** The one row on the app's card, which has the room above and below it. */
+const BARE_H = 38
 /** What can be pressed is this high. */
 export const PRESS_H = 28
 
 /** A band's frame: one row, its parts centred on it, or with a height a stack of them. In the accent's shade unless told. */
-export function frame({ Box }: Els, key: string, children: RenderChildren, { height, tone = toneOf() }: { height?: number; tone?: { face: string; edge: string } } = {}) {
+export function frame({ Box, isBare }: Els, key: string, children: RenderChildren, { height, tone = toneOf() }: { height?: number; tone?: { face: string; edge: string } } = {}) {
   return (
-    <Box key={key} flexDirection={height ? 'column' : 'row'} alignItems={height ? 'stretch' : 'center'} height={down(height ?? BAND_H)} padding={0} overflow="hidden" borderStyle="round" borderColor={tone.edge} backgroundColor={tone.face}>
+    <Box key={key} flexDirection={height ? 'column' : 'row'} alignItems={height ? 'stretch' : 'center'} height={down(height ?? (isBare ? BARE_H : BAND_H))} padding={0} overflow="hidden" {...(isBare ? { backgroundColor: ink().card } : { borderStyle: 'round' as const, borderColor: tone.edge, backgroundColor: tone.face })}>
       {children}
     </Box>
   )

@@ -7,7 +7,26 @@
     "replace": "saving && EFFORTS.indexOf(effort) < EFFORTS.indexOf('medium') ? 'medium' : effort",
     "report": "Save mode does the opposite of what it says. With it on, prompts still run at high and xhigh effort, and quick questions that used to run at low now get bumped up to medium. With save mode off everything looks normal.",
     "fails": [
-      "running hot and judge down > save mode caps at medium, and reset times read short"
+      "a Haiku that does not answer > staysAt: save mode holds what goes on, but not a level you picked or named",
+      "a Haiku that does not answer > save mode begun while the judge is asked holds its answer",
+      "a message typed while a turn runs > save mode begun while a verdict waits for the turn to end holds it too",
+      "a message typed while a turn runs > save mode begun while a turn runs, and the message typed next gets no verdict: the turn keeps its level, and the one after it is held",
+      "a Haiku that does not answer > save mode begun since holds a bare \"go on\" too",
+      "swamp band and setup entry > judgedWhy: save mode only where it changes what goes out on this model; a lower Max there is your settings",
+      "running hot and judge down > save mode caps at medium, and reset times read short",
+      "when it is judged > one that begins with no words keeps to the settings as they are by then: save mode begun",
+      "the level > is not asked for where no answer could change it: save mode",
+      "the level > is not asked for where no answer could change it: save mode, which a higher Min does not lift",
+      "another run of the same subagent > a run in save mode in between: the level picked before that is still the least",
+      "changed while a subagent is at work > save mode begun: its run keeps its level, a later one runs at medium",
+      "Auto picks the model too > a level that failed before a skill set its own is behind it as well: the next that fails goes up from the skill’s",
+      "Auto picks the model too > save mode: no chat is moved up to Opus, and one on Opus stays",
+      "a model that gives no answer > so it is for work held under the level that failed: the one that answered did it, and it goes up from that level still",
+      "around the chat > work that failed under Save mode, or that Mythos was then asked for, is for Opus in a handoff as well",
+      "around the chat > work held under the level that failed is handed on at the level it had, and still goes up from the one that failed",
+      "around the chat > a fresh chat whose start is told late goes by Auto and Save mode of the one before all the same",
+      "around the chat > a handoff goes on by the settings of then: Save mode begun since holds its model and level",
+      "around the chat > Auto off, and Save mode, outlast a /clear and a handoff"
     ]
   },
   {
@@ -16,17 +35,80 @@
     "file": "hooks/register.tsx",
     "find": "if ((pa[i] ?? 0) !== (pb[i] ?? 0)) return (pa[i] ?? 0) > (pb[i] ?? 0)",
     "replace": "if ((pa[i] ?? 0) !== (pb[i] ?? 0)) return (pa[i] ?? 0) < (pb[i] ?? 0)",
-    "report": "The update check is backwards. When a newer version is out, Check for updates says I'm up to date and no update card shows up. But when the published version is older than the one I have installed, it offers me that older one as an update.",
+    "report": "The update check is backwards. When a newer version is out, Check for updates (更新を確認) says 最新の版です (up to date) and no update card shows up. But when the published version is older than the one I have installed, it offers me that older one as an update.",
     "fails": [
-      "updates > versions compare by number and releases.json gives its newest entry",
       "updates > Check for updates in Settings looks now, past a Later, and offers the install in the same place",
+      "updates > a fetch that needs a file the folder lacks is refetched once, and the look still goes by git",
+      "updates > an update cut off by a reload with no start, as an older Claude Code reloads: its card goes, and what came of it is looked up afresh",
+      "updates > a newer version in a marketplace copy the refresh did not reach is still offered",
+      "updates > an update fails when installed_plugins.json cannot be read, before any claude command runs",
+      "updates > two updates in one chat, with another project's install on the folder it started from: both update the user scope",
+      "updates > installed_plugins.json unreadable after the update: the card says which install it updated could not be read",
+      "updates > an older install of another project after this one does not fail the update",
+      "updates > another scope sharing this version's folder does not fail an update of this one",
+      "updates > Update where the list of installs is not read in time: nothing is run, the card says to press again, and that goes through",
+      "updates > Update where the store does not take the word kept for the next load: the card says in time that the new version is in",
+      "updates > Check for updates pressed while an update runs, its card closed: that it runs is said, and it is not offered again",
+      "updates > an update done: told by a toast on the terminal, which draws no card of it, and on the card alone elsewhere",
+      "updates > /effortless update starts over from an updating card no update runs behind (a reload mid-update)",
+      "updates > a handoff being written has its card in place of the offer, which is back once the handoff is stopped",
+      "updates > Updated: its close is called ✕ where a button is its name alone (VS Code, a phone), 閉じる on the desktop",
+      "updates > a failed update where this chat's install cannot be told: the command to run by hand is a press away whole, and what to put in it is said",
+      "the file ran to its end",
       "updates > a version found earlier is not offered once the installed one is as new",
+      "updates > how the Update copy went is kept with the version for the next load, as the reload drops unwritten lines",
+      "updates > a load where its own version is not read in time: a newer version is offered all the same",
+      "updates > Later pressed where the store does not answer: the offer goes at once, and from the settings too",
+      "updates > after an update the chat's Uninstall acts on the install it updated, though another project's names the old folder",
+      "updates > two entries of the scope this chat would use: nothing is run, and the card says so",
+      "updates > an older install of another project before this one does not fail the update",
+      "updates > /effortless update finds a version put away with Later, rather than saying it could not tell",
+      "updates > Update where the list of installs is not read in time after the commands: the card says that it failed, and why",
+      "updates > Update in a chat run from the plugin cache, where the new version's folder is listed: its files are copied, that is kept for the timing log, and the card says that it is in",
+      "updates > the look by itself while an update runs, its card closed: nothing is looked up, offered or said",
+      "updates > an update failed: told by a toast on the terminal, which draws no card of it, and on the card alone elsewhere",
+      "updates > Updated, under 60 columns: what changed and the close alone; from 60 on the link to copy and GitHub as well",
+      "updates > a failed update: why, and the command to run, are told whole where the band is narrow, in VS Code and on a phone; so are its buttons",
+      "the file ran to its end",
       "updates > Check for updates trusts git over a web answer that lags behind",
+      "updates > a fetch that fails with \"shallow file has changed\" (two looks at once) is fetched again once, and the look still goes by git",
+      "updates > a load where the word of an update is not read in time: a newer version is offered all the same",
+      "updates > a version one of them found is still there after a reload",
+      "updates > a second update in one chat updates the user scope by name, though no entry names the folder it runs from",
+      "updates > after a /cd to a project with its own install on the same folder, Update still updates the install the chat started with",
+      "updates > this project's own install is updated by its scope, run in the project",
+      "updates > another project already on the new version after this one does not pass an update that installed nothing",
+      "updates > /effortless update looks again past an Updated card left from earlier",
+      "updates > Update where the version that went in is not read in time after the commands: the card says that it failed, and why",
+      "updates > Update in a chat run from the plugin cache, where the new version's folder is not listed in time: nothing is copied, that is kept for the timing log, and the card says that it is in",
+      "updates > an update begun, and its card closed, while a look runs: the newer version that look finds is not offered over it",
+      "updates > a version newer than the one offered (released since) counts, and the card names the one that went in",
+      "updates > Update whose reload loaded nothing says to open a new chat",
+      "updates > with no claude on PATH, the update runs the installed one in .local/bin",
+      "updates > the update reaches GitHub over HTTPS, so users without an SSH key there can update",
+      "the file ran to its end",
+      "updates > versions compare by number and releases.json gives its newest entry",
+      "updates > a newest commit fetched earlier without public.json is fetched again once, and the look still goes by git",
+      "updates > a load where the word of an old update is not taken away in time: a newer version is offered all the same",
+      "updates > a load where the app does not name the chat in time: it starts, and a newer version is offered all the same",
+      "updates > the update check says marketplace when git and the web both fail",
       "updates > Check for updates looks again while an earlier Updated card is still up",
+      "updates > an update cut off by a reload: its card goes, and what came of it is looked up afresh",
+      "updates > an update that installs nothing (the CLI ends with 0) fails and names the version still there",
+      "updates > another project's entry on the folder this chat runs from, and the user entry elsewhere: nothing is run",
+      "updates > a version installed for this chat but held back from its folder is not offered again",
+      "updates > installed_plugins.json with a BOM is read",
+      "updates > another project already on the new version before this one does not pass an update that installed nothing",
+      "updates > Update pressed twice before the first one ends runs the claude commands once",
+      "updates > Update where the app does not name the chat: the card says in time that the new version is in",
+      "updates > the card of an update at work closed: the update goes on, and its end is told on a card",
+      "updates > a version found in the settings, its update begun from the band: the settings no longer offer it",
+      "updates > a look that cannot tell keeps the offer made earlier",
       "updates > a newer version is offered; ✕ puts it away for a day, then it is offered again",
       "updates > Update runs the two claude plugin commands, reloads, and the new version says Updated with a link",
       "updates > a failed update says why and offers to try again",
-      "updates > the update reaches GitHub over HTTPS, so users without an SSH key there can update"
+      "updates > with no claude anywhere, a failed update says the CLI is needed and how to get it",
+      "the file ran to its end"
     ]
   },
   {
@@ -35,10 +117,17 @@
     "file": "hooks/register.tsx",
     "find": "if (!closed || closed.window !== hotWindow(heat)) return true",
     "replace": "if (!closed || closed.window === hotWindow(heat)) return true",
-    "report": "The \"running hot\" warning won't stay closed. I close it with the cross and it comes right back in the same usage window. Then when a new usage window starts and I'm over the limit again, the warning doesn't show at all.",
+    "report": "The warning that my usage limit is close (利用上限が近づいています) won't stay closed. I close it with the cross and it comes right back in the same usage window. Then when a new usage window starts and I'm close to the limit again, the warning doesn't show at all.",
     "fails": [
+      "what the bands say and do > what closes a band is called ✕ (mobile)",
+      "running hot and judge down > the running-hot band closed where the store does not answer: gone at once, and not back at the next reading",
       "handoff > hotVisible: closed, the band stays away for its window and comes back once at 95%",
-      "dashboard > an alert takes the dashboard's place, and the dashboard comes back after it"
+      "what the bands say and do > what closes a band is called 閉じる (desktop)",
+      "what the bands say and do > a band on the terminal: its buttons go on to a line of their own where there is no room beside the title, which is cut before they are",
+      "running hot and judge down > whether the running-hot band was closed in another chat is read slowly (yes, in this window): the chat’s band is drawn meanwhile",
+      "dashboard > an alert takes the dashboard's place, and the dashboard comes back after it",
+      "what the bands say and do > what closes a band is called ✕ (vscode)",
+      "the person’s own choice > the running-hot band closed, then a /clear: it stays closed in the fresh chat, till that window is nearly full"
     ]
   },
   {
@@ -47,7 +136,7 @@
     "file": "hooks/register.tsx",
     "find": "(Math.abs(bias) === 1 ? 0.65 : 0.85)",
     "replace": "(Math.abs(bias) === 1 ? 0.85 : 0.65)",
-    "report": "The effort slider's notches feel swapped. One notch toward smarter already moves picks the judge was fairly sure about, and the outer notch moves fewer picks than the first one does. I'd expect the outer notch to tip more close calls, not fewer.",
+    "report": "The steps of the Lean setting (傾向) feel swapped. One step toward smarter (品質) already moves picks the judge was fairly sure about, and the outer step (品質（強）) moves fewer picks than the first one does. I'd expect the outer step to tip more close calls, not fewer.",
     "fails": [
       "settings panel > the slider tips only close calls; floor and ceiling clamp; the key line is set in place"
     ]
@@ -56,11 +145,11 @@
     "id": "b5",
     "difficulty": "medium",
     "file": "hooks/register.tsx",
-    "find": "t.split(/\\s+/).length <= 2",
-    "replace": "t.split(/\\s+/).length < 2",
-    "report": "Short go-aheads between two steps only keep the effort when they are one word. \"go\" or \"continue\" keep the current effort like they should, but \"ok go\" or \"yes please\" get sent to the judge and the effort sometimes changes.",
+    "find": "short.normalize('NFKC').toLowerCase()",
+    "replace": "short.normalize('NFKC')",
+    "report": "Short go-aheads between two steps only keep the effort when they are all in lower case. \"continue\" or \"go on\" keep the current effort like they should, but \"Continue\" or \"Go on\" with a capital get sent to the judge and the effort sometimes changes.",
     "fails": [
-      "follow-ups > isFollowUp: short go-aheads yes, real requests no"
+      "follow-ups > isFollowUp: a bare \"go on\" in either language yes; approvals and short tasks no"
     ]
   },
   {
@@ -69,21 +158,24 @@
     "file": "hooks/register.tsx",
     "find": "const left = (minutesLeft - 0.5) * 60",
     "replace": "const left = (minutesLeft + 0.5) * 60",
-    "report": "The cache countdown in the footer changes colour a minute late. It should turn yellow when it shows 20m and red when it shows 5m, but it is still grey at 20m and still yellow at 5m. Each colour only appears one minute later.",
+    "report": "With the Minimal look (最小表示), the cache countdown in the footer changes colour a minute late. It should turn yellow when it shows 20分 and red when it shows 5分, but it is still grey at 20分 and still yellow at 5分. Each colour only appears one minute later.",
     "fails": [
-      "cache countdown > cacheTtlOf and cacheLabel"
+      "cache countdown > a cache that lives 5 minutes, as the app tells: plain with 3 minutes left, amber with 2, red in its last, amber once it is out",
+      "cache countdown > cacheTtlOf and cacheLabel",
+      "cache countdown > a cache that lives 5 minutes, as a response tells: plain with 3 minutes left, amber with 2, red in its last, amber once it is out"
     ]
   },
   {
     "id": "b7",
     "difficulty": "medium",
     "file": "hooks/register.tsx",
-    "find": "(?! +(problem|worries|thanks|thank|need|rush|hurry))",
-    "replace": "(?! +(worries|thanks|thank|need|rush|hurry))",
-    "report": "When I reply \"no problem\" (say after Claude apologizes), effortless treats it as if I said the last answer was wrong: with model Auto on, the next few prompts stay on the bigger model as for a redo, and stats count it as redone. \"no worries\" and \"no thanks\" don't do this.",
+    "find": "(-\\d{8})?(\\[1[mM]\\])?$/.test(modelId)",
+    "replace": "(-\\d{8})?$/.test(modelId)",
+    "report": "When I switch to the 1M context version of a model (its id ends in [1m]), the bar says 自動は一時停止中 (paused) and effortless stops picking an effort. With the normal version of the same model Auto works fine.",
     "fails": [
-      "dashboard > looksLikeRedo: a correction after a cheaper answer, not a thank-you or a new task",
-      "dashboard > a thank-you after a cheaper answer is not a redo"
+      "helpers > cacheSafe: effort may change on Opus and Sonnet 5.6 and 5.5, Fable 5.2 and Mythos 5.2 only",
+      "dashboard > the app's effort differing after a switch from claude-sonnet-5-6[1m] to claude-sonnet-5-5 leaves Auto on; a pick after it still wins",
+      "Auto picks the model too > [1m] and a dated id are the same model; the one the app names goes out as it is"
     ]
   },
   {
@@ -92,32 +184,35 @@
     "file": "hooks/register.tsx",
     "find": "const i = Math.min(Math.max(EFFORTS.indexOf(floor), EFFORTS.indexOf('medium')), EFFORTS.indexOf(ceiling))",
     "replace": "const i = Math.max(Math.min(EFFORTS.indexOf(floor), EFFORTS.indexOf(ceiling)), EFFORTS.indexOf('medium'))",
-    "report": "I set Max effort to low. The main chat respects it, but with Helpers on, subagents still run at medium. Nothing should go above my Max.",
+    "report": "I set Max effort to low, and Helpers is off. When I start a message with \"low effort:\", the chat itself runs at low, but the subagents it starts run at medium. Without that prefix they run at low too. Both my Max and what I asked for are low, so they should stay at low.",
     "fails": [
-      "agent panel > helperFloor: medium, the person's Min when higher, never above their Max"
+      "the parts > helperFloor: medium, the person's Min when higher, never above their Max"
     ]
   },
   {
     "id": "b9",
     "difficulty": "hard",
     "file": "hooks/register.tsx",
-    "find": "const stay = contextTokens * MODEL_PRICE[inUse] * (warm.inUse ? WEIGHT.read : write)",
-    "replace": "const stay = contextTokens * MODEL_PRICE[inUse] * (warm.to ? WEIGHT.read : write)",
-    "report": "With model Auto on, effortless moves prompts to a cheaper model even when that model's prompt cache is cold and the chat is big, while my main model's cache is still warm. That writes the whole chat into the cold cache and costs more than staying would. It should only switch when the switch comes out cheaper.",
+    "find": "?.lane ?? laneOf(modelId)) : cacheLane",
+    "replace": "?.lane ?? laneOf(modelId)) : lastLane",
+    "report": "With Auto picking the model too and Mythos allowed (Mythos も使う), I asked for Mythos by name for one message in a chat Opus was answering. That worked, but the next small request went to Sonnet, which had to read the whole chat from scratch, although Opus had answered a few minutes before and still had the chat in its cache. Without a Mythos message in between, small requests in that chat stay on Opus as they should.",
     "fails": [
-      "auto > routeWorth: a switch to a cold model pays only when it still comes out cheaper",
-      "dashboard > cache-aware routing, live through the hooks: a cold Sonnet is skipped on a big warm Opus chat, Haiku moves, a cold chat moves, and a routed reply leaves the countdown alone"
+      "around the chat > Mythos is called in for a message: the way back to the model whose cache holds the chat is no move",
+      "the time left of the chat’s cache, once the app is on another model > an answer Mythos gives, called in for one message, makes the cache the chat goes on with no younger"
     ]
   },
   {
     "id": "b10",
     "difficulty": "hard",
     "file": "hooks/register.tsx",
-    "find": "const reply = context.split('\\nassistant: ').pop() ?? ''",
-    "replace": "const reply = context.split('\\nassistant: ')[0] ?? ''",
-    "report": "When Claude's reply ends with a question like \"Should I archive it?\" and I answer \"yes\", effortless just keeps the previous effort instead of judging the work my answer starts. And the other way round: if my own previous message had a question mark in it, a plain \"go\" between two steps gets judged even though Claude didn't ask anything.",
+    "find": "(context.split('\\nassistant: ').pop() ?? '')",
+    "replace": "(context.split('\\nassistant: ')[0] ?? '')",
+    "report": "When Claude's reply ends with a question like \"Should I archive the old branch?\" and I answer \"go\", effortless just keeps the previous effort instead of judging the work my answer starts. And the other way round: if my own previous message was a question, a plain \"go\" between two steps gets judged even though Claude didn't ask anything.",
     "fails": [
-      "short answers to a question > a short reply after a question goes to the judge; between two steps it keeps the effort"
+      "handoff > auto handoff > an answer that ends on a question waits for the person: no ask till another ends without one",
+      "handoff > awaitsPerson: a question or a request for a reply at the end, not an offer",
+      "short answers to a question > a short reply after a question goes to the judge; between two steps it keeps the effort",
+      "short answers to a question > a question in Japanese counts, with a full-width mark or none"
     ]
   }
 ]

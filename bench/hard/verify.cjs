@@ -17,7 +17,8 @@ cp.execFileSync('git', ['-C', REPO, 'archive', 'HEAD', '-o', path.join(B, 'src.t
 try { cp.execFileSync('tar', ['--force-local', '-xf', '../src.tar'], { cwd: path.join(B, 'pristine') }) }
 catch { cp.execFileSync('tar', ['-xf', '../src.tar'], { cwd: path.join(B, 'pristine') }) }
 
-/** Runs the suite in dir: { pass, fail, failed: [test names] }. Local and free: `claude plugin test` calls no model. */
+/** Runs the suite in dir: { pass, fail, failed: [test names] }. Local and free: `claude plugin test` calls no model. `isCut`: it stopped
+ * a test file at its limit (ten minutes), and that one's tests are not among them. */
 function suite(dir) {
   return new Promise(resolve => {
     const child = cp.spawn('claude plugin test .', { cwd: dir, shell: true, env: { ...process.env, CLAUDE_CODE_ENABLE_FUNCTION_HOOKS: '1' } })
@@ -27,7 +28,7 @@ function suite(dir) {
     child.on('close', () => {
       const n = re => Number((out.match(re) || [])[1] ?? NaN)
       const failed = [...out.matchAll(/^\(fail\) (.+?)(?: \[[\d.]+m?s\])?\s*$/gm)].map(m => m[1].trim())
-      resolve({ pass: n(/^\s*(\d+) pass/m), fail: n(/^\s*(\d+) fail/m), failed, out })
+      resolve({ pass: n(/^\s*(\d+) pass/m), fail: n(/^\s*(\d+) fail/m), failed, isCut: /^\s+it did not finish: /m.test(out), out })
     })
   })
 }
@@ -40,9 +41,9 @@ async function check(t) {
   fs.cpSync(path.join(B, 'pristine'), dir, { recursive: true })
   fs.writeFileSync(path.join(dir, t.file), src.replace(t.find, () => t.replace))
   const r = await suite(dir)
-  const ok = r.fail > 0 && r.failed.length > 0
-  if (!ok) fs.writeFileSync(path.join(B, t.id + '.out.txt'), r.out)
-  return { id: t.id, ok, why: ok ? '' : `bug not caught (pass ${r.pass}, fail ${r.fail})`, fail: r.fail, failed: r.failed }
+  const why = r.isCut ? 'a test file did not finish in ten minutes, check fewer at once' : r.fail > 0 && r.failed.length > 0 ? '' : `bug not caught (pass ${r.pass}, fail ${r.fail})`
+  if (why) fs.writeFileSync(path.join(B, t.id + '.out.txt'), r.out)
+  return { id: t.id, ok: !why, why, fail: r.fail, failed: r.failed }
 }
 
 ;(async () => {
