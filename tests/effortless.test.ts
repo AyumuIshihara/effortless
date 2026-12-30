@@ -1352,6 +1352,17 @@ describe('footer text', () => {
     await footer.unmount()
   })
 
+  test('a switch still shown as one when the mod is loaded again: only what is in use is', async ($, on) => {
+    engine(on)
+    mock.clock(on)
+    leftIn(on, { pick: { model: 'opus', effort: 'high', why: 'hard', by: 'haiku' }, switched: { from: 'low', to: 'high' } })
+    await start($, on)
+    const footer = await $.ui.mount(FOOTER)
+    // Which model is told by the next message.
+    expect(await level(footer)).toBe('High')
+    await footer.unmount()
+  })
+
   test('/effortless stats reports the measured cost of every token kind, per effort, and the judge', async ($, on) => {
     engine(on)
     mock.clock(on)
@@ -1561,6 +1572,35 @@ describe('named level', () => {
   })
 })
 
+describe('a chat id that never comes', () => {
+  test('a chat opened again starts all the same, 5 seconds later', async ($, on) => {
+    answers(on, 'session.id', () => new Promise(() => undefined))
+    engine(on)
+    const mocked = mock.clock(on)
+    on('classic.SessionStart', () => ({}) as never)
+    let isStarted = false
+    void $.classic.SessionStart({ hook_event_name: 'SessionStart', source: 'resume', session_id: 'chat-a' } as never).then(() => { isStarted = true })
+    await mocked.advance(4_000)
+    expect(isStarted).toBe(false)
+    await mocked.advance(2_000)
+    expect(isStarted).toBe(true)
+  })
+})
+
+describe('a chat id that never comes, in a compaction', () => {
+  test('Haiku still writes the summary, and it is used', { options: { compactWith: 'haiku' } } as never, async ($, on) => {
+    answers(on, 'session.id', () => new Promise(() => undefined))
+    engine(on)
+    const mocked = mock.clock(on)
+    on('model.complete', () => ({ value: { isAnswered: true as const, text: `<summary>${'The chat so far. '.repeat(20)}</summary>`, usage: USAGE } }) as never)
+    on('session.compact', () => ({ messages: [{ role: 'user', text: 'core summary', toolUses: [] }] }) as never)
+    let out: { messages?: { text: string }[] } | undefined
+    void $.session.compact({ trigger: 'auto', messages: [{ role: 'user', text: 'The chat.', toolUses: [] }] } as never).then(got => { out = got as never })
+    await mocked.advance(9_000)
+    expect(out?.messages?.[0].text).toContain('The chat so far.')
+  })
+})
+
 describe('state from an older version', () => {
   test('the pre-0.2.0 tally { requests, actual, baseline } reads as an empty tally, never throws', () => {
     const old = { requests: 3, actual: 900, baseline: 1500 } as never
@@ -1632,6 +1672,28 @@ describe('cache countdown', () => {
     expect(await drawn(footer)).toContain(shows('2分'))
     await mocked.advance(3 * 60_000)
     expect(await drawn(footer)).toContain(shows('期限切れ'))
+    await footer.unmount()
+  })
+
+  for (const how of ['turned down', 'failed'])
+    test(`a compaction ${how} leaves the app's own reading of the cache in use`, async ($, on) => {
+    engine(on)
+    const mocked = mock.clock(on)
+    answer(on, { ephemeral_1h_input_tokens: 500, ephemeral_5m_input_tokens: 0 })
+    on('session.compact', () => {
+      if (how === 'failed') throw new Error('API error')
+      return { skip: 'not now' } as never
+    })
+    let told: Record<string, unknown> | undefined
+    on('session.usage', () => ({ value: { context: { tokens: 10_000, window: 1_000_000, percent: 1 }, ...(told ? { promptCache: told } : {}) } }) as never)
+    await start($, on)
+    const footer = await $.ui.mount(FOOTER)
+    await step($)
+    await $.session.compact({ trigger: 'manual', messages: [{ role: 'user', text: 'The chat.', toolUses: [] }] } as never).catch(() => undefined)
+    expect(await drawn(footer)).toContain(shows('59分'))
+    told = { isWarm: true, expiresAt: mocked.now() + 3 * 60_000, ttl: '5m' }
+    await mocked.advance(16_000)
+    expect(await drawn(footer)).toContain(shows('2分'))
     await footer.unmount()
   })
 
@@ -6002,6 +6064,38 @@ describe('handoff', () => {
       expect(await bandSays($)).toContain('詳細（選択中）')
       await footer.press({ key: 'handoff' })
       await footer.unmount()
+    })
+
+    for (const [source, isPicked] of [['sdk', true], ['picker', true], ['auto', false]] as const)
+      test(`another model as the band counts down, by "${source}": ${isPicked ? 'the person is there, and nothing is written or cleared' : 'not their doing, so it goes on'}`, AUTO, async ($, on) => {
+        const { forked, ran } = handoffEngine(on)
+        recordSteps(on)
+        on('classic.PostModelSwitch', () => ({}) as never)
+        autoWorld(on)
+        const mocked = await autoStart($, on, 'desktop', false)
+        await $.turn.start({ text: 'build it', turnId: 't1' } as never)
+        await step($)
+        await $.turn.complete({ turnId: 't1', answer: 'Built it.', durationMs: 1, isAborted: false, reason: 'answer' } as never)
+        await stops($)
+        expect(await untilAsked($, mocked, 200_000)).toBe(true)
+        await $.classic.PostModelSwitch({ from_model: 'claude-opus-5-5', to_model: 'claude-sonnet-5-6', requested_model: null, source, context_tokens: 0 } as never)
+        await mocked.advance(1_000)
+        expect((await bandSays($)).includes('自動の引き継ぎ')).toBe(!isPicked)
+        await mocked.advance(40_000)
+        expect(forked).toHaveLength(isPicked ? 0 : 1)
+        expect(ran.includes('clear')).toBe(!isPicked)
+      })
+
+    test('a model picked in the app before the band is up starts the 3 minutes over', AUTO, async ($, on) => {
+      handoffEngine(on)
+      on('classic.PostModelSwitch', () => ({}) as never)
+      autoWorld(on)
+      const mocked = await autoStart($, on)
+      await mocked.advance(170_000)
+      await $.classic.PostModelSwitch({ from_model: 'claude-opus-5-5', to_model: 'claude-sonnet-5-6', requested_model: null, source: 'picker', context_tokens: 0 } as never)
+      await mocked.advance(170_000)
+      expect(await bandSays($)).not.toContain('自動の引き継ぎ')
+      expect(await untilAsked($, mocked, 30_000)).toBe(true)
     })
 
     test('a dialog open in the terminal holds the ask; one opened after the band calls it off, and closing it writes nothing', AUTO, async ($, on) => {

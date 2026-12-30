@@ -197,7 +197,8 @@ Japanese or broken up by brackets or quotes is not, nor is any where Claude Code
 
 **Auto handoff** (Settings → Handoff & alerts, off by default) writes a handoff by itself once a chat's context reaches the
 share you set (40% to 80% of the compaction window) and it has sat idle for 3 minutes: no answer running, no subagent
-at work, nothing typed in the prompt box and no bar open (a collapsed band holds it too). A band counts down 10 seconds with **Not now** (Handoff in the footer opens
+at work, nothing typed in the prompt box and no bar open (a collapsed band holds it too). Another model picked in the app
+starts the 3 minutes over. A band counts down 10 seconds with **Not now** (Handoff in the footer opens
 the handoff bar instead); then a Quick handoff is written (by Haiku if the cache has gone cold), the chat is cleared and the
 work carries on in the fresh one, without you. After you switch models in the app, the model that gave the last answer writes it,
 as its cache holds the chat; when that one cannot, none is written and the chat stays. Text in the prompt box holds it (in the desktop app a draft cannot be

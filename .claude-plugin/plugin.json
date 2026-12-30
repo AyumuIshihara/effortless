@@ -1,6 +1,6 @@
 {
   "name": "effortless",
-  "version": "1.80.0",
+  "version": "1.80.1",
   "description": "メッセージごとにエフォートを自動で選び、入力欄の近くに表示する。設定で、Opus と Sonnet の切り替えも自動にできる。プロンプトキャッシュの残り時間の表示、会話の引き継ぎと圧縮も行う。",
   "types": "./types/index.d.ts",
   "engines": {

@@ -2108,7 +2108,7 @@ const chatBusy = () => turnBusy() || agentsLive > 0
 async function previewPercent($: EngineInterface): Promise<number | undefined> {
   const home = (await envUserProfile($)) ?? (await envHome($))
   if (!home) return undefined
-  const text = await $.fs.read(`${home}/.claude/effortless-preview.json`).catch(() => '')
+  const text = (await within($, READ_WAIT_MS, $.fs.read(`${home}/.claude/effortless-preview.json`)).catch(() => undefined))?.got
   if (!text) return undefined
   try {
     const n = Number((JSON.parse(text) as { contextPercent?: unknown }).contextPercent)
@@ -2336,7 +2336,7 @@ async function runCompact($: EngineInterface, note: string, isOurs: () => boolea
   // The note bar's Go comes here too, and a subagent may have begun since the bar opened.
   if (await compactHeld($)) return
   // The session.compact hook compacts this chat alone, so it has to be known.
-  const chat = await $.session.id().catch(() => '')
+  const chat = await chatId($)
   if (!chat) {
     $.ui.toast('effortless: 会話を確認できないため、圧縮していません。もう一度押してください。')
     return
@@ -2549,6 +2549,8 @@ async function within<T>($: EngineInterface, ms: number, work: Promise<T>): Prom
   const done = work.then(got => ({ got })).finally(() => timer.abort())
   return Promise.race([done, $.clock.sleep(ms, { signal: timer.signal }).then(() => undefined, () => done)])
 }
+/** The id of the chat open now, '' where it cannot be read: another mod may hold that up for good. */
+const chatId = async ($: EngineInterface): Promise<string> => (await within($, READ_WAIT_MS, $.session.id()).catch(() => undefined))?.got ?? ''
 /** The same for work that writes. Given up, it is to change nothing any more: what is kept by then may be newer, and the
  * person was told that it was not kept. It asks `isOver` right before each write; one already on its way is not called back. */
 async function writtenWithin<T>($: EngineInterface, ms: number, work: (isOver: () => boolean) => Promise<T>): Promise<{ got: T } | undefined> {
@@ -2627,7 +2629,7 @@ let handoffAutoWritten: number | undefined
 
 /** Whether this is still the chat the handoff was asked in. False when either id cannot be read. */
 async function sameChat($: EngineInterface): Promise<boolean> {
-  const now = await $.session.id().catch(() => '')
+  const now = await chatId($)
   return handoffChat !== '' && now === handoffChat
 }
 // The id of the first main turn begun after the handoff's own turn was sent: its answer is the handoff.
@@ -2690,7 +2692,7 @@ async function startHandoff($: EngineInterface, full = false, after: HandoffAfte
   handoffSkillUsed = full ? config.handoffSkill : ''
   handoffChat = auto?.chat ?? ''
   const gen = handoffGen
-  const chat = auto ? auto.chat : await $.session.id().catch(() => '')
+  const chat = auto ? auto.chat : await chatId($)
   // Called off while the id was read: nothing is drawn for a handoff that no longer runs.
   if (gen !== handoffGen) return false
   // A chat whose id cannot be read could never be cleared for it: said now, before anything is written.
@@ -3161,7 +3163,7 @@ async function setAsideInAnotherChat($: EngineInterface) {
   readyChatChecking = true
   try {
     const gen = handoffGen
-    const now = await $.session.id().catch(() => '')
+    const now = await chatId($)
     if (gen === handoffGen && handoffPhase === 'ready' && handoffGoAsked !== gen && now !== '' && now !== handoffChat && !handoffOutlived) {
       // With one given up still out, it may be that which cleared the chat unheard.
       if (clearAsked?.isLate && clearAsked.chat === handoffChat) handoffOutlives($, PERHAPS_CLEARED)
@@ -3304,7 +3306,7 @@ async function goOnByItself($: EngineInterface) {
       : (await dialogOpen($))
         ? 'ダイアログを表示中の'
         : (handoffThen !== 'copy' && (await agentsHold($))) || (await (isAuto ? unaskedHold($, handoffReadsKept) : personHold($)))
-    const chat = await $.session.id().catch(() => '')
+    const chat = await chatId($)
     const now = await $.clock.now().catch(() => Date.now())
     // A look that itself took that long, or slept through: nobody saw the band meanwhile.
     const held = holds || (chat === '' ? '会話を確認できない' : now - began > AUTO_GAP_MS ? '状態の確認に時間がかかっている' : '')
@@ -3388,9 +3390,8 @@ function personSeen($: EngineInterface, did = 'コマンドが実行された') 
   // Asked for or being written: it is left to their press.
   if (handoffAuto !== undefined) handoffAutoSeen = did
 }
-/** Auto or Save mode pressed: the person is there, so a written auto handoff about to go on is left to their press too. */
-function switchPressed($: EngineInterface) {
-  const did = 'ボタンが押された'
+/** Auto or Save mode pressed, or a model picked in the app: the person is there, so a written auto handoff about to go on is left to their press too. */
+function switchPressed($: EngineInterface, did = 'ボタンが押された') {
   personSeen($, did)
   // On its way to the clear: it counts as begun, as a command does.
   if (handoffPhase === 'clearing' && handoffAutoWritten !== undefined) chatMoves++
@@ -3567,7 +3568,7 @@ function wordsSent($: EngineInterface, e: Sent): (entered: { text?: string; drop
   if (!isPerson(e.origin) || e.isMeta) return () => undefined
   const at = Date.now()
   const word: Word = { id: newWordId(at), when: whenOf(at), text: '' }
-  const chat = $.session.id().catch(() => '')
+  const chat = chatId($)
   // The chat as it is before the message, only where something is told by it: loaded into a chat under way, what was said
   // before is not kept.
   const isFirst = !wordsBegun
@@ -3856,7 +3857,7 @@ export async function checkAutoHandoff($: EngineInterface) {
   if (autoChecking) return
   autoChecking = true
   try {
-    if (autoCarried && (await $.session.id().catch(() => '')) === autoCarried) {
+    if (autoCarried && (await chatId($)) === autoCarried) {
       const started = await autoShare($)
       if (started !== undefined) {
         holdAuto(autoCarried, started)
@@ -3874,7 +3875,7 @@ export async function checkAutoHandoff($: EngineInterface) {
       if (shown) await dropAutoAsk($)
       return
     }
-    const chat = await $.session.id().catch(() => '')
+    const chat = await chatId($)
     if (backgroundChat && chat && chat !== backgroundChat) backgroundWork = undefined
     if (autoAsk) {
       // Another chat (/clear, /resume) or anything begun since the band was shown: it goes, and nothing follows.
@@ -3937,7 +3938,7 @@ export async function checkAutoHandoff($: EngineInterface) {
     if (below === undefined || percent < below) return
     // Buttons to answer with, below the last answer, are in the chat to be cleared.
     if (await asksWithButtons($)) awaitsReply = true
-    if (chatMoves !== moves || (await autoHeld($)) || (await $.session.id().catch(() => '')) !== chat || !autoIdle) return
+    if (chatMoves !== moves || (await autoHeld($)) || (await chatId($)) !== chat || !autoIdle) return
     if (autoPaused() && autoPauseClosed === chat) return
     // The countdown runs from after the reads, so the band has its full time.
     const shownAt = await $.clock.now().catch(() => Date.now())
@@ -4130,7 +4131,7 @@ async function clearForHandoff($: EngineInterface, moves: number, by: PressedBy,
         return { why: error instanceof Error ? error.message : String(error) }
       } finally {
         // Given up before: where the end of the chat was not heard, another id tells that it was cleared.
-        const now = asked.isLate ? await $.session.id().catch(() => '') : ''
+        const now = asked.isLate ? await chatId($) : ''
         clearIsSettled($, asked, now !== '' && now !== asked.chat)
       }
     }
@@ -4347,7 +4348,7 @@ async function deliverHandoff($: EngineInterface, gen: number, moves: number, is
       return
     }
     // Cleared when the old chat's end by a clear was heard, which comes before the clear returns (seen on 2.1.354).
-    const nowIn = await $.session.id().catch(() => '')
+    const nowIn = await chatId($)
     const notSent = async (why: string, isStaying = false) => {
       await update($, handoffCard, () => null).catch(() => undefined)
       if (isStaying) return stays(toastWhy(why), mayClearLate() ? PENDING_BAND : '会話を消去できなかった')
@@ -4387,7 +4388,7 @@ async function deliverHandoff($: EngineInterface, gen: number, moves: number, is
     await setHandoffCard($, 'done', handoffFull).catch(() => undefined)
     // A prompt sent under a dialog opened since (the /resume list) would be held back and run in the chat picked there.
     const isUnderDialog = await dialogOpen($)
-    const isElsewhere = nowIn !== '' && (await $.session.id().catch(() => nowIn)) !== nowIn
+    const isElsewhere = nowIn !== '' && ((await chatId($)) || nowIn) !== nowIn
     if (handoffChatLeft) return await notSent('会話の消去の後に別の会話が開かれました')
     if (isUnderDialog) return await notSent('会話の消去の後にダイアログが開かれました')
     // The person went on in the fresh chat already, or left it unheard: the handoff would no longer be its first message.
@@ -4406,7 +4407,7 @@ async function deliverHandoff($: EngineInterface, gen: number, moves: number, is
     if (handoffAutoWritten !== undefined) autoCarried = nowIn
     // The fresh chat has the words from here on, as they are kept: read back from the message, only what fits in one would be.
     // Where some did not make it into the message, its own handoffs say so as well.
-    changeWords($, nowIn || (await $.session.id().catch(() => '')), { from: handoffChat, isCut: words.endsWith(WORDS_UNREAD) })
+    changeWords($, nowIn || (await chatId($)), { from: handoffChat, isCut: words.endsWith(WORDS_UNREAD) })
     if (isUnasked) autoRuns++
     const movesAtSend = chatMoves
     let isBegunElsewhere = false
@@ -4447,7 +4448,7 @@ async function deliverHandoff($: EngineInterface, gen: number, moves: number, is
         void (async () => {
           const stay = { at: Date.now(), why: `送信に ${HANDOFF_SEND_WAIT_MS / 1000} 秒より長くかかりましたが、後から送られました` }
           lastStay = stay
-          const chat = await $.session.id().catch(() => '')
+          const chat = await chatId($)
           // Left there as it was put, it would also hold every auto handoff to come.
           const box = (await within($, READ_WAIT_MS, $.prompt.read()).catch(() => undefined))?.got
           const isTaken = box?.text?.trim() === message.trim() && (await within($, HANDOFF_KEEP_WAIT_MS, $.prompt.fill({ text: '', mode: 'replace' })).catch(() => undefined))?.got.isFilled === true
@@ -4540,7 +4541,7 @@ async function openPluginSettings($: EngineInterface) {
   // Before a chat's first message the app may start the mod's session afresh for each command, and the state with
   // it: the request also goes to the store, which outlives that, and the next drawing picks it up.
   // The store is shared by every chat, so the request names this one: another chat must not open its panel too.
-  await keep($, 'openSettingsAt', { at, session: await $.session.id().catch(() => '') })
+  await keep($, 'openSettingsAt', { at, session: await chatId($) })
   settingsAskPending = true
   $.ui.invalidate('ui.render')
 }
@@ -4588,7 +4589,7 @@ function readSettingsRequest($: EngineInterface) {
     }
     if (!asked || typeof asked !== 'object') return
     const { session, at } = asked as { session?: string; at?: number }
-    if (typeof at !== 'number' || session !== (await $.session.id().catch(() => ''))) return
+    if (typeof at !== 'number' || session !== (await chatId($))) return
     // Only this request: another chat may have asked meanwhile.
     await changeStored($, 'openSettingsAt', held => (asRecord(held).at === at ? null : held))
     // Opened by a timer, as the command opens it: no draw is on in this call, and the panel's write draws it. Not one closed
@@ -5186,6 +5187,10 @@ async function pressRange($: EngineInterface, range: Range) {
 let pickPassed = false
 /** How often an effort was picked by hand. */
 let handPicks = 0
+/** The messages sent, counted, and the number of the last one whose named level, or model, was put in force or to wait. */
+let messagesSent = 0
+let levelNamedAt = 0
+let modelNamedAt = 0
 /** Puts a pick in force. `isKept`: whether it is kept for the next chat, which starts from one picked by hand with Auto off; not
  * waited for here, as a message goes in, or a request out, right after. `moved`: the models it goes from and to, where Auto
  * picked another. One picked by hand, and Auto switched off, stands over what Auto was putting in force by then. */
@@ -7815,7 +7820,7 @@ export const register: Register = (on, options) => {
         backgroundWork = undefined
       }
       // With rows it is a rewind (of the chat it names) or a branch (a new one); without, another chat is only opened.
-      const from = e.messages ? await $.session.id().catch(() => '') : ''
+      const from = e.messages ? await chatId($) : ''
       const taken = !e.messages ? { got: [] } : from ? await within($, READ_WAIT_MS, wordsTakenBack($, from, e.messages)).catch(() => undefined) : undefined
       const isRewind = e.id !== undefined && e.messages !== undefined
       const routeWas = isRewind && config.autoPicks === 'model' ? await read($, route).then(routeIn, () => undefined) : undefined
@@ -7869,7 +7874,7 @@ export const register: Register = (on, options) => {
     try {
       if (compactAskedIn !== '' && e.agentId === undefined && e.trigger === 'manual') {
         pressedCompactHeard()
-        const now = await $.session.id().catch(() => '')
+        const now = await chatId($)
         if (now !== compactAskedIn) {
           compactAskedIn = ''
           compactTurnedDown = true
@@ -7886,30 +7891,42 @@ export const register: Register = (on, options) => {
       await syncSettings($)
       // The chat is compacted (typed, automatic, or the mod's own): the app's reading of the cache is not taken again till
       // the next response.
+      const wasFromResponse = cacheFromResponse
       if (e.agentId === undefined && e.trigger !== 'precompute') {
         cacheFromResponse = false
         cacheGen++
       }
+      const gen = cacheGen
+      // Asked for once: where it never comes, the hook's own time would go on waiting for it.
+      let asked: Promise<string> | undefined
+      const chat = () => (asked ??= chatId($))
       // The chat's share starts low again: what held auto handoffs off till it had grown no longer tells anything.
       const compacted = async () => {
         compactsHeard++
         await cacheCut($)
         await update($, swampHiddenAt, () => null)
-        await dropHold($, await $.session.id().catch(() => ''))
+        await dropHold($, await chat())
       }
       // A subagent's own compaction, the session's model by choice: Claude Code's own. Awaited wherever it is returned,
       // or it would no longer count as running.
       const passOn = async () => {
-        const result = await next(e)
-        if (isMainNow && result.skip === undefined) await compacted()
-        return result
+        let isDone = false
+        try {
+          const result = await next(e)
+          isDone = result.skip === undefined
+          if (isMainNow && isDone) await compacted()
+          return result
+        } finally {
+          // Turned down or failed, it left the chat and its cache as they were. (Not where a response came since.)
+          if (isMainNow && !isDone && gen === cacheGen) cacheFromResponse = wasFromResponse
+        }
       }
       if (e.agentId !== undefined || config.compactWith !== 'haiku') return await passOn()
       // Ahead-of-time summaries would be written by the chat's model and then not used: none.
       if (e.trigger === 'precompute') return { skip: '圧縮は、時機が来たら effortless が Haiku で行います' }
       // The transcript comes with the event; read it if not (a test's engine hands none).
-      const messages = Array.isArray(e.messages) && e.messages.length ? e.messages : await $.session.messages().catch(() => [])
-      const got = await haikuCompaction($, messages, await wordsForHandoff($, await $.session.id().catch(() => '')), e.instructions).catch((error: unknown) => ({ fail: String(error).slice(0, 80) }))
+      const messages = Array.isArray(e.messages) && e.messages.length ? e.messages : ((await within($, MESSAGES_WAIT_MS, $.session.messages()).catch(() => undefined))?.got ?? [])
+      const got = await haikuCompaction($, messages, await wordsForHandoff($, await chat()), e.instructions).catch((error: unknown) => ({ fail: String(error).slice(0, 80) }))
       if ('fail' in got) {
         $.ui.toast(`effortless: Haiku で圧縮できませんでした（${got.fail}）。会話のモデルで圧縮します。`)
         return await passOn()
@@ -7964,6 +7981,8 @@ export const register: Register = (on, options) => {
     // Nor does a look for a new version, or a test of the judge: its button would say it is at it for good, or what came of it.
     void update($, updateCheck, cur => (cur.startsWith('found ') ? cur : 'idle')).catch(() => undefined)
     if (judgeTestRun === 0) void update($, judgeTest, last => (last?.ok === null ? null : last)).catch(() => undefined)
+    // Nor is a change of the pick still shown as one: the clock that ends that went with the load before.
+    void update($, switched, () => null).catch(() => undefined)
     // A start may come for each command before a chat's first message: the request it left is read at the next draw.
     settingsAskPending = true
     // Everything the first draw needs, asked for at once: one after the other they held the start (and with it the
@@ -8084,7 +8103,7 @@ export const register: Register = (on, options) => {
 
   // The person's answers in the question dialog are their words as well.
   on('tool.call', { tool: 'AskUserQuestion' }, async ($, e, next) => {
-    const chat = $.session.id().catch(() => '')
+    const chat = chatId($)
     const answered = await next(e)
     if (answered.deny === undefined && !answered.isError) {
       const now = Date.now()
@@ -8141,7 +8160,7 @@ export const register: Register = (on, options) => {
     const r = e as { source?: string; seconds_since_last_response?: number; prompt_cache_likely_expired?: boolean }
     // /branch and /resume name the new chat here while the old one is still open: session.load tells of those. Ahead of the
     // rest, as the first message may come right after.
-    if ((r.source === 'resume' || r.source === 'fork') && e.session_id && e.session_id === (await $.session.id().catch(() => ''))) {
+    if ((r.source === 'resume' || r.source === 'fork') && e.session_id && e.session_id === (await chatId($))) {
       const { session_id } = e
       const since = newWordId(Date.now())
       comesWords(() => markOlder($, session_id, since))
@@ -8435,7 +8454,7 @@ export const register: Register = (on, options) => {
       if (await callOffHandoff($)) return { text: '引き継ぎを取り消しました。' }
       // Typed while the band counted down, the band went as the box filled: this chat is held off all the same.
       if (config.autoHandoff !== 'off') {
-        const chat = await $.session.id().catch(() => '')
+        const chat = await chatId($)
         const percent = await autoShare($)
         if (chat && percent !== undefined) {
           const quietBelow = holdAuto(chat, percent)
@@ -8492,7 +8511,7 @@ export const register: Register = (on, options) => {
           `Ultracode: ${await read($, isUltra) ?? '不明'}`,
           `圧縮のモデル: ${config.compactWith}${lastHaikuCompact ? `、Haiku での最後の圧縮 ${ago(lastHaikuCompact)}` : ''}`,
           // Why an auto handoff would not be written now, and the share this chat is held below.
-          `自動の引き継ぎ: ${config.autoHandoff}、止めている理由 ${[await autoHeld($), autoPaused() ? `人の入力が無いまま、自動の引き継ぎを ${autoRuns} 回続けた` : '', settingsRead ? (autoUnreadMoves === chatMoves ? autoUnread : '') : '設定をまだ読み取れていない'].filter(Boolean).join('と、') || 'なし'}、この会話で行わない範囲 ${(await heldBelow($, await $.session.id().catch(() => ''))) ?? '確認できず、100'}% 未満`,
+          `自動の引き継ぎ: ${config.autoHandoff}、止めている理由 ${[await autoHeld($), autoPaused() ? `人の入力が無いまま、自動の引き継ぎを ${autoRuns} 回続けた` : '', settingsRead ? (autoUnreadMoves === chatMoves ? autoUnread : '') : '設定をまだ読み取れていない'].filter(Boolean).join('と、') || 'なし'}、この会話で行わない範囲 ${(await heldBelow($, await chatId($))) ?? '確認できず、100'}% 未満`,
         ].join(' | ') +
           // On its own line, easy to find: the model and effort the last request actually ran on.
           `
@@ -8547,6 +8566,7 @@ ${out}.md と .json に保存しました` }
     // A message from elsewhere (the person, a notification): a handoff written meanwhile is called off.
     // The handoff's own skill is heard here too (seen on 2.1.355; its own prompt and /clear are not).
     if (!(e.origin?.kind === 'plugin' && e.origin.name === $.plugin.name)) chatMoves++
+    const sentAs = ++messagesSent
     if (isPerson(e.origin)) {
       personSeen($)
       // A handoff whose send was given up, sent by the person as they were told: its answer does not tell of that send,
@@ -8634,37 +8654,47 @@ ${out}.md と .json に保存しました` }
 
 ${text}` : text
     const shown = midTurn ? withMidTurn(withAttachments(said, e.attachments), goesOut(before, runsOn)) : withAttachments(said, e.attachments)
+    /** A message sent after this one named its level, and that is in force or waits: what the person said last, so it stays. */
+    const isLevelLate = () => levelNamedAt > sentAs
+    /** The model for this message, unless one sent after it named its own. One found for this message without its naming it does
+     * not take the place of the one found for a message that named its level, either. */
+    const stillGoes = (to?: Route) => (modelNamedAt > sentAs || (isLevelLate() && to?.why !== 'named') ? undefined : to)
     /** Puts the pick in force. Mid-turn, a lower one would cut the running task's effort for its remaining steps: it waits
      * for the turn to end (the queued message may run as a turn of its own). A higher one helps the task, so it applies. So
      * does a lower one when that turn ended while the judge was asked and no other runs: the message's own comes next.
      * `to`: the model that goes with it. A lower one waits just so, whether or not the level does (there may be none in force
      * yet); a message that brings none leaves the one that waits. */
-    const putInForce = async (applied: Pick, to?: Route) => {
+    const putInForce = async (applied: Pick, asked?: Route) => {
       // Newer than what a handoff brought, should no request have taken that up yet. Not where a skill may set the level: its turn
       // leaves that to the next (see turn.step).
       if (!skill || !skillSets(skill.name)) workCarried = undefined
       const running = await update($, pick, asIs)
       const from = lane && ((await routeNow($, modelId))?.lane ?? laneOf(modelId))
+      const isOn = await update($, isAuto, asIs)
+      const to = stillGoes(asked)
       const here = from ? laneModel(from).id : modelId
       const waits = e.turnId !== undefined && (turnsEnded === endsBefore || openTurnsLive() > 0)
       // A command typed mid-turn gets a turn of its own once this one ends. The level its skill sets comes with that one's first
       // request (see turn.step); held here, it would go to whichever message's turn begins next. Its model waits, a higher one too.
       if (waits && slash && applied.by === 'named') {
         if (to) heldRoute = to
+        if (to?.why === 'named') modelNamedAt = sentAs
         return
       }
       // Auto switched off, or an effort picked by hand, as the model and the level were being found: that stands.
-      if (!(await update($, isAuto, asIs))) {
+      if (!isOn) {
         pickPassed = true
         return
       }
+      if (to?.why === 'named') modelNamedAt = sentAs
+      if (applied.by === 'named' && !isLevelLate()) levelNamedAt = sentAs
       const isDown = waits && to !== undefined && from !== undefined && LANES.indexOf(to.lane) < LANES.indexOf(from)
-      const isLower = waits && midTurn && running !== null && EFFORTS.indexOf(goesOut(applied, to ? laneModel(to.lane).id : here)) < EFFORTS.indexOf(goesOut(running, here))
-      heldPick = isLower ? applied : null
+      const isLower = !isLevelLate() && waits && midTurn && running !== null && EFFORTS.indexOf(goesOut(applied, to ? laneModel(to.lane).id : here)) < EFFORTS.indexOf(goesOut(running, here))
+      if (!isLevelLate()) heldPick = isLower ? applied : null
       if (to) heldRoute = isDown ? to : null
       if (isLower) void proof($, `typed mid-turn: ${applied.effort} waits, the running turn keeps ${goesOut(running, here)}`)
       if (to && !isDown) await goTo($, to)
-      if (!isLower) await choose($, applied, to && !isDown && from && to.lane !== from ? { fromLane: from, toLane: to.lane } : undefined)
+      if (!isLower && !isLevelLate()) await choose($, applied, to && !isDown && from && to.lane !== from ? { fromLane: from, toLane: to.lane } : undefined)
     }
     if (before && before.by !== 'manual' && !pickPassed && !e.attachments?.length && !slash && isFollowUp(text) && keepsEffort(text, await recentContext($).catch(() => ''))) {
       const stays = staysAt(before, (await read($, saveUntil)) !== null, true)
@@ -8740,7 +8770,7 @@ ${text}` : text
         const effort = capped(to ? bounded(to.effort, config.floor, loosestCeiling()) : leaned, saving)
         const why = effort === capped(leaned, saving) ? judgedWhy(verdict, leaned, saving, to ? laneModel(to.lane).id : modelId) : '前の答えがうまくいかなかったため'
         applied = { model: inUse, effort, why, by: verdict.by, ...(verdict.sure === undefined ? {} : { sure: verdict.sure }) }
-      } else if (stillAuto) {
+      } else if (stillAuto && !isLevelLate()) {
         // No verdict: the effort in force stays, or the one that waits for the turn to end. A level named for the message
         // before was for that one: mid-turn too, as putInForce leaves the running turn its own. One still waiting for its
         // message's turn is left as it is.
@@ -8757,14 +8787,14 @@ ${text}` : text
         // Opened again, the chat has no level in force yet: the app's goes out.
         if (isRouted) to = await routeFor($, modelId, undefined, applied?.effort ?? 'medium', saving)
       }
-      const next = to && { lane: to.lane, why: to.why }
+      const next = stillGoes(to && { lane: to.lane, why: to.why })
       if (applied && (isNew || next)) await putInForce(applied, next)
       else if (next) await goTo($, next)
       // Claude goes by its environment, which names the app's model: asked for another, it answers that it cannot switch, or
       // hands the work to a subagent on that one. Where the model waits for the running turn to end, that turn may take the
       // message in, or leave it for one of its own.
-      if (to?.why === 'named' && to.lane !== laneOf(modelId)) {
-        const long = `Claude ${laneModel(to.lane).long}`
+      if (next?.why === 'named' && next.lane !== laneOf(modelId)) {
+        const long = `Claude ${laneModel(next.lane).long}`
         const orOther = isUnsure ? ' (or by another model, where this account cannot use that one)' : ''
         const by = heldRoute
           ? `The person asks for ${long} in this message. The turn running now stays on its model for now. If this message gets a turn of its own after that, it is answered by ${long}${orOther}, unless a later message changes the model: the effortless plugin sends it to that model.`
@@ -8772,7 +8802,8 @@ ${text}` : text
         note = `${by} The model your environment names is the one picked in the app. There is nothing to switch and no need for a subagent on that model.`
       }
       // Under the pick, as its requests are counted (see turn.step): count and cost stay in one row of the stats.
-      await countPrompt($, inUse !== 'haiku' && applied && applied.by !== 'manual' ? applied.effort : undefined, verdict?.by, ms, judgeTokens)
+      const counted = stillAuto && isLevelLate() ? await update($, pick, asIs) : applied
+      await countPrompt($, inUse !== 'haiku' && counted && counted.by !== 'manual' ? counted.effort : undefined, verdict?.by, ms, judgeTokens)
       if (!stillRouting && routed?.why !== 'pinned') {
         // Taken from Auto while the judge was asked, it is answered as one sent with Auto off, and leaves no work known.
         lastWork = undefined
@@ -8786,7 +8817,7 @@ ${text}` : text
         const failedAt = named ? undefined : failedWork(verdict)?.effort
         const from = failedAt && !atLeast(effort, failedAt) ? failedAt : undefined
         const work = { lane: answers, effort, from, tier: verdict ? to?.tier : lastWork?.tier, isPinned: !stillRouting }
-        await tellRoute($, verdict, said && said !== 'low' ? work : undefined)
+        await tellRoute($, verdict, said && said !== 'low' && !isLevelLate() && (!to || next) ? work : undefined)
       }
     } finally {
       if (isShown) await update($, isJudging, () => false)
@@ -8806,6 +8837,10 @@ ${text}` : text
     // First: another chat may be opened meanwhile, on this model (see carryOver).
     appModelId = e.to_model
     isAppMoved = true
+    // The person picked a model. (Told here, before anything is waited for: a countdown to an auto handoff ends with it.) "sdk" is the
+    // desktop app's picker, but also its own set-up of the model before the chat's first request, and nothing tells the two apart there.
+    const isPicked = (e.source === 'command' || e.source === 'picker' || (e.source === 'sdk' && hasAsked)) && bareId(e.from_model) !== bareId(e.to_model)
+    if (isPicked) switchPressed($, 'アプリでモデルが選ばれた')
     const result = await next(e)
     // The app keeps an effort for each model: another one after the switch is not the person's doing.
     if (engine?.model !== bareId(e.to_model)) engine = undefined
@@ -8816,10 +8851,6 @@ ${text}` : text
       if (pickCarried?.app) pickCarried = undefined
       await update($, appEffort, () => null)
     }
-    // The person picked a model for a chat Auto picks for: that one answers it from here on. (So does Opus where fast mode
-    // brings the app up to it, a command as well: only Opus is fast.) "sdk" is the desktop app's picker, but also its own
-    // set-up of the model before the chat's first request, and nothing tells the two apart there.
-    const isPicked = (e.source === 'command' || e.source === 'picker' || (e.source === 'sdk' && hasAsked)) && bareId(e.from_model) !== bareId(e.to_model)
     await restoreCache($).catch(() => undefined)
     // No answer was seen since the chat was opened again: it was given by the model the chat was left on, Auto's or the app's. (Left
     // on Mythos, which was called in for a message, nothing tells whose it is.)
@@ -8830,6 +8861,8 @@ ${text}` : text
     }
     if (cacheExpires > 0) await rememberCache($).catch(() => undefined)
     $.ui.invalidate('ui.render')
+    // The person picked a model for a chat Auto picks for: that one answers it from here on. (So does Opus where fast mode
+    // brings the app up to it, a command as well: only Opus is fast.)
     if (!picksModel(e.to_model)) await leaveRoute($, true)
     else if (isPicked && (await update($, isAuto, asIs))) {
       await goTo($, { lane: laneOf(e.to_model)!, why: 'pinned' })

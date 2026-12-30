@@ -10,8 +10,9 @@ const jobsAt = args.indexOf('--jobs')
 const JOBS = jobsAt >= 0 ? Number(args[jobsAt + 1]) : 4
 const file = path.resolve(args.find((a, i) => !a.startsWith('--') && args[i - 1] !== '--jobs') || path.join(__dirname, 'tasks.json'))
 const tasks = file.endsWith('.json') ? JSON.parse(fs.readFileSync(file, 'utf8')) : require(file)
-const B = path.join(process.env.TEMP || os.tmpdir(), 'effbench-hard-verify')
-fs.rmSync(B, { recursive: true, force: true })
+// A folder of this run's own, so that two may go at once.
+const B = fs.mkdtempSync(path.join(process.env.TEMP || os.tmpdir(), 'effbench-hard-verify-'))
+console.log('works in ' + B + ' (it stays there if you stop this before its end)')
 fs.mkdirSync(path.join(B, 'pristine'), { recursive: true })
 cp.execFileSync('git', ['-C', REPO, 'archive', 'HEAD', '-o', path.join(B, 'src.tar')])
 try { cp.execFileSync('tar', ['--force-local', '-xf', '../src.tar'], { cwd: path.join(B, 'pristine') }) }
@@ -46,10 +47,18 @@ async function check(t) {
   return { id: t.id, ok: !why, why, fail: r.fail, failed: r.failed }
 }
 
+/** The copies go; the output of what failed stays, and where it lies is said. */
+function end(isOk) {
+  for (const name of fs.readdirSync(B)) if (isOk || !name.endsWith('.out.txt')) fs.rmSync(path.join(B, name), { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
+  if (fs.readdirSync(B).length) console.log('output of the failed ones: ' + B)
+  else fs.rmdirSync(B)
+  process.exit(isOk ? 0 : 1)
+}
+
 ;(async () => {
   const base = await suite(path.join(B, 'pristine'))
   console.log(`pristine HEAD: ${base.pass} pass, ${base.fail} fail`)
-  if (!(base.fail === 0 && base.pass > 0)) { console.log(base.out.slice(-2000)); process.exit(1) }
+  if (!(base.fail === 0 && base.pass > 0)) { console.log(base.out.slice(-2000)); end(false) }
   const results = []
   let next = 0
   await Promise.all(Array.from({ length: JOBS }, async () => {
@@ -66,5 +75,5 @@ async function check(t) {
     fs.writeFileSync(file, JSON.stringify(tasks, null, 2) + '\n')
     console.log('wrote fails to ' + file)
   }
-  process.exit(results.every(r => r.ok) ? 0 : 1)
+  end(results.every(r => r.ok))
 })()

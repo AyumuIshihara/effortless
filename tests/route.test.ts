@@ -1078,6 +1078,53 @@ describe('what changed while the judge was asked', () => {
     return w.sent.at(-1)
   }
 
+  const PLAIN = 'rename the helper in the utils file'
+  const NAMED = 'high effort: find why the parser hangs'
+  const OPUS_ASKED = 'have Opus find why the parser hangs'
+  /** Two messages typed while a turn runs, with what is said of each, and what a request goes out as after the turn. The verdict
+   * on the first is back last, except where `isInTurn`. */
+  for (const [picks, what, first, last, out, isInTurn] of [
+    ['effort', 'the last names its level', [PLAIN, EASY], [NAMED, HARD], 'opus high'],
+    ['model', 'the last names its level', [PLAIN, EASY], [NAMED, HARD], 'opus high'],
+    ['model', 'both name their level', ['low effort: rename the helper', EASY], [NAMED, HARD], 'opus high'],
+    ['effort', 'the first names its level, and the verdicts come in turn', [NAMED, HARD], [PLAIN, EASY], 'opus low', true],
+    ['model', 'the first names its level, and the verdicts come in turn', [NAMED, HARD], [PLAIN, EASY], 'opus low', true],
+    ['model', 'the first names its model, the last its level', ['have Sonnet rename the helper', { ...EASY, use: 'sonnet' }], [NAMED, HARD], 'sonnet high'],
+    ['model', 'the last names its model', ['have Sonnet rename the helper', { ...EASY, use: 'sonnet' }], [OPUS_ASKED, { ...HARD, use: 'opus' }], 'opus low'],
+    ['model', 'the last is a skill known to set a level, and names its model', [PLAIN, HARD], ['/checks with Sonnet', { ...EASY, use: 'sonnet' }], 'sonnet high'],
+  ] as const)
+    test(`two messages typed mid-turn, ${picks === 'model' ? 'the model picked as well' : 'the effort alone picked'}: ${what}`, { options: { autoPicks: picks } } as never, async ($, on) => {
+      const w = chat(on)
+      expect(await ask($, w, 'write the tests of the parser', { effort: 'medium', tier: 'opus' })).toBe('opus medium')
+      await $.turn.start({ text: 'write the tests of the parser', turnId: 't1' } as never)
+      const isSkill = last[0].startsWith('/')
+      if (isSkill) {
+        w.commands.push({ name: 'checks', source: 'user' })
+        await $.skill.prompt({ skill: 'checks', text: 'Run them.', source: 'userSettings', frontmatter: { effort: 'high' } } as never)
+      }
+      const sent = async (text: string) => {
+        let answer: () => void = () => undefined
+        w.hold = new Promise<void>(resolve => (answer = resolve))
+        const sending = $.prompt.submit({ text, ...typed, turnId: 't1' } as never)
+        await w.clock.settle()
+        return async (says: Says) => {
+          w.says = says
+          answer()
+          await sending
+        }
+      }
+      const one = await sent(first[0])
+      const two = await sent(last[0])
+      if (isInTurn) await one(first[1])
+      await two(last[1])
+      if (!isInTurn) await one(first[1])
+      w.hold = undefined
+      await turn($, 't1')
+      if (isSkill) await $.turn.start({ turnId: 't2', text: '<command-message>checks</command-message>\n<command-name>/checks</command-name>\n<command-args>with Sonnet</command-args>' } as never)
+      await step($, w, { turnId: 't2', ...(isSkill && { effort: 'high' }) })
+      expect(w.sent.at(-1)).toBe(out)
+    })
+
   test('Auto switched off: the app’s model and level', MODEL, async ($, on) => {
     const w = chat(on, { app: SONNET })
     expect(await ask($, w, 'redesign the whole pipeline', HARD)).toBe('opus high')

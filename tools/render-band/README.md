@@ -40,7 +40,7 @@ in `render.mjs`). After an app update it either keeps working or exits and says 
 | `--width N` | 768 | CSS px of the band slot (the composer column; 768 in a wide window) |
 | `--at S` | live | freezes the CSS animations inside Svg leaves at S seconds, for repeatable shots (0 = the start of a movement) |
 | `--wait S` | 0 | let S seconds of real time pass before the shot: use it for animations that run once (an entrance), which `--at` cannot hold past their end |
-| `--trace MS` | | simulates clicks: presses the `--press` buttons on the drawn band, records every redraw for MS ms of the mod's clock, then replays each one at its time with the app's renderer (a redraw swaps the whole band, as in the app) and shoots frames into `out/<name>-frames/` (named by ms). Prints the redraws per step. Use it for flicker, animations across redraws and clicks that get lost |
+| `--trace MS` | | simulates clicks: presses the `--press` buttons on the drawn band, records every redraw for MS ms of the mod's clock, then replays each one at its time with the app's renderer (a redraw swaps the whole band, as in the app) and shoots frames into `out/<name>-frames/` (named by ms; those of an earlier run there are deleted, nothing else is). Prints the redraws per step. Use it for flicker, animations across redraws and clicks that get lost |
 | `--command C`, `--press k1,k2` | | run an `/effortless` subcommand first (`--command settings` opens the settings panel), then press band buttons by key, in order (`--press settings-card-show`) |
 | `--hit k1,k2` | | click-target check: for each key (a Button key, or a Box key such as `dash-range` or `settings-head`, found around its buttons, texts and images), takes the visible box, sends points at left+2, 25%, center, 75%, right-2 on its top+2, middle and bottom-2 lines through the shadow root's `elementFromPoint` and prints which button key each one hits (a dead zone shows as `(no button: ...)`), with the full and visible boxes of the key's own buttons. Also written to the JSON as `hit` |
 | `--cache M` / `--cache off` | 59 | minutes left on a 1 h cache |
@@ -60,8 +60,8 @@ in `render.mjs`). After an app update it either keeps working or exits and says 
 | `--zoom Z` | app | override the zoom factor (`1` = no zoom) |
 | `--tree file.json` | | redraw a tree saved earlier (`out/*.tree.json`) without running the mod |
 | `--serve [--port N]` | | keep a local server running and print the page URL (the page applies CSS zoom to match the app) |
-| `--out file.html` | `out/band-<percent>-<width>.html` | |
-| `--app <ion-dist>` / `--chrome <exe>` | auto | Where the app keeps `ion-dist` packed (`app/resources/ion-dist.asar`, seen in 4.23118 and 19.54601), unpack it to a folder outside the app (`npx @electron/asar extract <ion-dist.asar> <folder>`) and pass that folder as `--app` |
+| `--out file.html` | `out/band-<percent>-<width>.html` | has to end in `.html`: the PNG and the JSONs are named after it |
+| `--app <ion-dist>` / `--chrome <exe>` | auto | A `--chrome` that is not there ends the run: no other browser is taken in its place. Where the app keeps `ion-dist` packed (`app/resources/ion-dist.asar`, seen in 4.23118 and 19.54601), unpack it to a folder outside the app (`npx @electron/asar extract <ion-dist.asar> <folder>`) and pass that folder as `--app` |
 
 ## Temp files
 
@@ -75,6 +75,7 @@ leaves it about 10 seconds, which can be too short.
 
 ## Limits
 
+- `claude plugin test` has 5 minutes to draw the band. Past that the run stops it and ends with an error.
 - Headless Chrome is not the app's Electron build. Layout matches to about 1 device px; text antialiasing can differ a
   little.
 - Interactive Svgs (`isInteractive`) go through the app's sandboxed iframe path using the real DOMPurify. The band uses

@@ -22,6 +22,9 @@ import { fileURLToPath } from 'node:url'
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(HERE, '..', '..')
 
+// `claude plugin test` on the copy takes seconds, and minutes on a busy PC: past this it is taken to hang.
+const TEST_MS = 5 * 60_000
+
 // --- How a run is cut short --------------------------------------------------------------------------------------------
 // By Ctrl+C, a Chrome that goes away or one that does not answer: the wait the run is in then fails with a Stop, and the
 // run leaves as after any error, past what puts its temp folders away. fail() ends it on the spot: only where there is none.
@@ -74,6 +77,8 @@ const mode = opt('mode', 'dark')
 // for comfortable; index.html's comfortable is only the boot page). 152.png/157.png match compact.
 const density = opt('density', 'compact')
 const out = resolve(opt('out', join(HERE, 'out', `band-${params.percent}-${width}.html`)))
+// The PNG and the JSONs are named after it: with another ending they would be written over the page.
+if (!out.endsWith('.html')) fail(`--out は .html で終わる名前にしてください（今は ${out}）`)
 const serveOnly = flag('serve')
 const treeFile = opt('tree', null)
 
@@ -386,11 +391,17 @@ async function dumpTree() {
     const run = spawnSync(`claude plugin test "${work}"`, {
       encoding: 'utf8',
       shell: true,
+      timeout: TEST_MS,
       env: { ...process.env, CLAUDE_CODE_ENABLE_FUNCTION_HOOKS: '1' },
       maxBuffer: 64 * 1024 * 1024,
     })
     // Ctrl+C ends the test as well, and is heard here only now: that is no band the mod did not draw.
     await unlessCut(new Promise(setImmediate))
+    if (run.error?.code === 'ETIMEDOUT') {
+      // The shell alone was ended: what it started still works in the folder.
+      stopAllOf(folder)
+      throw new Stop(`claude plugin test が ${TEST_MS / 60_000} 分たっても終わらないため、止めました`)
+    }
     const text = `${run.stdout}\n${run.stderr}`
     if (params.trace) return { trace: traceOf(text) }
     const line = text.split(/\r?\n/).find((l) => l.includes('DUMP-TREE '))
@@ -441,7 +452,8 @@ function serve() {
       const path = decodeURIComponent(new URL(req.url, 'http://x').pathname)
       const prefix = Object.keys(roots).find((p) => path.startsWith(p))
       file = prefix && resolve(roots[prefix], '.' + path.slice(prefix.length - 1))
-      if (file?.startsWith(roots[prefix])) body = readFileSync(file)
+      // Of the folder of --out the page alone, and of the rig's its script: what else lies there is nobody's to read here.
+      if (prefix === '/assets/' ? file.startsWith(roots[prefix]) : file === out || file === join(HERE, 'page.js')) body = readFileSync(file)
     } catch {}
     if (!body) {
       res.writeHead(404).end()
@@ -454,8 +466,10 @@ function serve() {
 }
 
 function findChrome() {
+  const named = opt('chrome', '')
+  if (flag('chrome') && !existsSync(named)) fail(`--chrome のファイルがありません: ${named}`)
   const candidates = [
-    opt('chrome', ''),
+    named,
     join(process.env.PROGRAMFILES ?? '', 'Google/Chrome/Application/chrome.exe'),
     join(process.env['PROGRAMFILES(X86)'] ?? '', 'Microsoft/Edge/Application/msedge.exe'),
     join(process.env.PROGRAMFILES ?? '', 'Microsoft/Edge/Application/msedge.exe'),
@@ -562,13 +576,19 @@ async function hasEnded(chrome) {
 function stopChrome({ started, folder }) {
   let isNoneLeft = true
   if (process.platform === 'win32') {
-    const ours = `Get-CimInstance Win32_Process -Filter "Name='${basename(started.spawnfile)}' AND CommandLine LIKE '%${basename(folder.path)}%'"`
-    const script = `$ErrorActionPreference = 'Stop'; while ($left = ${ours}) { $left | Invoke-CimMethod -MethodName Terminate -ErrorAction SilentlyContinue | Out-Null; Start-Sleep -Milliseconds 200 }`
-    // In a console of its own, hidden: Ctrl+C pressed once more ends every program of this one.
-    isNoneLeft = spawnSync('powershell', ['-NoProfile', '-Command', script], { stdio: 'ignore', timeout: 90_000, windowsHide: true }).status === 0
+    isNoneLeft = stopAllOf(folder, `Name='${basename(started.spawnfile)}'`)
   }
   started.kill('SIGKILL')
   return isNoneLeft
+}
+
+/** Ends every program that names this run's folder in its command line (Windows). Gives whether none is left. */
+function stopAllOf(folder, which = "Name<>'powershell.exe'") {
+  if (process.platform !== 'win32') return false
+  const ours = `Get-CimInstance Win32_Process -Filter "${which} AND CommandLine LIKE '%${basename(folder.path)}%'"`
+  const script = `$ErrorActionPreference = 'Stop'; while ($left = ${ours}) { $left | Invoke-CimMethod -MethodName Terminate -ErrorAction SilentlyContinue | Out-Null; Start-Sleep -Milliseconds 200 }`
+  // In a console of its own, hidden: Ctrl+C pressed once more ends every program of this one.
+  return spawnSync('powershell', ['-NoProfile', '-Command', script], { stdio: 'ignore', timeout: 90_000, windowsHide: true }).status === 0
 }
 
 /** Headless Chrome over the DevTools protocol: the app's zoom as the device scale factor, wait for the page, shoot. */
@@ -621,8 +641,9 @@ async function screenshot(pageUrl, png) {
     if (trace) {
       // --trace: start the replay and shoot frames as fast as the browser gives them, each named by its time (ms).
       const frames = png.replace(/\.png$/, '-frames')
-      rmSync(frames, { recursive: true, force: true })
       mkdirSync(frames, { recursive: true })
+      // The frames of a run before go; whatever else lies there is not the rig's.
+      for (const name of readdirSync(frames)) if (/^\d{4}-\d{5,}\.png$/.test(name)) rmSync(join(frames, name))
       const end = trace[trace.length - 1].t + 400
       await send('Runtime.evaluate', { expression: 'RIG_PLAY()' })
       const t0 = Date.now()
