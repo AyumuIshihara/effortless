@@ -433,6 +433,7 @@ function chat(on: On, over: { app?: string; level?: string; stored?: Record<stri
       if (w.isMute) return { value: { isAnswered: false, reason: 'aborted', usage: USAGE } } as never
       return { value: { isAnswered: true as const, text: `Goal: by the chat's model.\n${'x'.repeat(120)}\n${HANDOFF_END}`, usage: { ...USAGE, cache_read_input_tokens: 60_000 } } } as never
     }
+    if (asked.system?.includes('"ultra"')) return { value: { isAnswered: false, reason: 'aborted', usage: USAGE } } as never
     if (!asked.system?.includes('"effort"')) return { value: { isAnswered: true as const, text: JSON.stringify(w.advice ? { handoff: w.advice } : { advise: false }), usage: USAGE } } as never
     w.asked.push({ system: asked.system, prompt: asked.prompt, maxTokens: asked.maxTokens })
     if (w.hold) await w.hold
@@ -3714,7 +3715,8 @@ describe('Auto where there is room for one button', () => {
       chat(on, { stored: { setupDone: true } })
       await start($)
       const ui = await mount($)
-      const label = async () => (await ui.find({ key }))?.props.label
+      // In the footer the name goes on with what the chat runs at.
+      const label = async () => String((await ui.find({ key }))?.props.label).split('、')[0]
       const seen = [await label()]
       await say($, 'auto off')
       seen.push(await label())

@@ -146,7 +146,14 @@ all of them run as Claude Code sends them.
 With ultracode on, Auto goes on picking for each message as before. The subagents of the workflows Claude then starts run on the
 model set in the app and at the effort set there, or at the one Helpers picks for each, unless the workflow gives them others.
 
-Prefer it quiet? Settings → Display has a **Minimal** look with no bar: in the desktop app, the model and effort (a press switches Auto off and on), the settings, Handoff and the cache countdown are one line in the footer under the prompt. Five dots in the colours of the efforts light up to the one in use, and five ticks show what is left of the cache. Where the footer is short of room, the model and effort are the last to go. When Haiku says a fresh chat would pay off, Handoff is no longer dim there, and the handoff bar it opens says why. A terminal keeps its row of efforts, and VS Code and a phone show nothing until there is something to say. The same page sets the **Brightness** (match Claude Code, dark or light) and the **Accent** (violet, Claude orange or cherry blossom).
+Haiku also reads each new request for whether ultracode suits it, one more short call a message. Where the switch is set the other
+way, **Ultracode 向き** (it suits) or **Ultracode 不要** (not needed) stands beside the name: in the desktop app's band rest on it for the reason; press it to
+switch. The switch counts from your next message on, and nothing is switched without the press. Questions and small errands get
+none. Settings → Display → **Ultracode の助言** turns it off, call and all.
+
+<p align="center"><img src="docs/readme/ultracode.png" alt="The bar with Ultracode 向き beside Sonnet Medium: Haiku finds the request suits ultracode, and a press switches it on" width="100%"></p>
+
+Prefer it quiet? Settings → Display has a **Minimal** look with no bar: in the desktop app, the model and effort (a press switches Auto off and on), the settings, Handoff and the cache countdown are one line in the footer under the prompt. Five dots in the colours of the efforts light up to the one in use, and five ticks show what is left of the cache. Where the footer is short of room, that first button is the last to go. When Haiku says a fresh chat would pay off, Handoff is lit there, and the handoff bar it opens says why. A terminal keeps its row of efforts, and VS Code and a phone show nothing until there is something to say. The same page sets the **Brightness** (match Claude Code, dark or light) and the **Accent** (violet, Claude orange or cherry blossom).
 
 ### When a chat gets heavy
 

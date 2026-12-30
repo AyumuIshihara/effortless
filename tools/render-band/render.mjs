@@ -141,6 +141,7 @@ const rig = {
   windowImport: keyOf(windowImport),
   elementImport: keyOf(elementImport),
   names,
+  footer: flag('footer'),
   hit: (opt('hit', '') || '').split(',').filter(Boolean),
   hover: opt('hover', '') || '',
   used: [],

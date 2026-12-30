@@ -17,9 +17,9 @@ type Keyed = { key?: string }
 
 const across = (px: number) => +(px / CELL).toFixed(3)
 /** Down, a row of a height is 20 px, and a row of padding, margin or gap 10. */
-const down = (px: number) => +(px / 20).toFixed(3)
+export const down = (px: number) => +(px / 20).toFixed(3)
 const space = (px: number) => +(px / 10).toFixed(3)
-/** A band of one row, its border included, and what is inside the border. */
+/** A band of one row with a border, that included, and what is inside the border. */
 export const BAND_H = 46
 export const ROW_H = BAND_H - 2
 /** The one row on the app's card, which has the room above and below it. */
@@ -27,10 +27,11 @@ const BARE_H = 38
 /** What can be pressed is this high. */
 export const PRESS_H = 28
 
-/** A band's frame: one row, its parts centred on it, or with a height a stack of them. In the accent's shade unless told. */
-export function frame({ Box, isBare }: Els, key: string, children: RenderChildren, { height, tone = toneOf() }: { height?: number; tone?: { face: string; edge: string } } = {}) {
+/** A band's frame: one row, its parts centred on it, or with a height a stack of them. `row`: what stands in its one row is this
+ * high at most. In the accent's shade unless told, where it is not bare. */
+export function frame({ Box, isBare }: Els, key: string, children: RenderChildren, { height, row = 0, tone = toneOf() }: { height?: number; row?: number; tone?: { face: string; edge: string } } = {}) {
   return (
-    <Box key={key} flexDirection={height ? 'column' : 'row'} alignItems={height ? 'stretch' : 'center'} height={down(height ?? (isBare ? BARE_H : BAND_H))} padding={0} overflow="hidden" {...(isBare ? { backgroundColor: ink().card } : { borderStyle: 'round' as const, borderColor: tone.edge, backgroundColor: tone.face })}>
+    <Box key={key} flexDirection={height ? 'column' : 'row'} alignItems={height ? 'stretch' : 'center'} height={down(height ?? (isBare ? Math.max(BARE_H, row) : BAND_H))} padding={0} overflow="hidden" {...(isBare ? { backgroundColor: ink().card } : { borderStyle: 'round' as const, borderColor: tone.edge, backgroundColor: tone.face })}>
       {children}
     </Box>
   )

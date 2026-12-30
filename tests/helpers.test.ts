@@ -178,6 +178,8 @@ function app($: Engine, on: On, model = OPUS) {
   on('turn.start', (_$, e) => ({ turnId: e.turnId }) as never)
   on('turn.complete', (_$, e) => ({ text: e.answer }) as never)
   on('model.complete', (async (_$: unknown, e: Question) => {
+    // Whether the message is work for ultracode, asked beside the judge.
+    if (e.system?.includes('"ultra"')) return { value: { isAnswered: false, reason: 'aborted', usage: NO_USAGE } }
     const isOfChat = isTyping
     ;(isOfChat ? w.askedOfChat : w.asked).push(e)
     const said = await (isOfChat ? w.ofChat : (w.says[whose(e.prompt)[0] ?? ''] ?? 'max'))

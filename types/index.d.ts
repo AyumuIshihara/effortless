@@ -166,6 +166,8 @@ declare module 'claude-code' {
       isJudging: boolean
       /** Claude Code's ultracode is on. It is no effort of its own: it colours the one in use. Null until something tells. */
       isUltra: boolean | null
+      /** Whether the last message is work for ultracode, as Haiku sees it, and why. Null: it does not matter, or not known. */
+      ultraAdvice: { fits: boolean; why: string } | null
       /** The effort the person last set outside the mod (the app's control, their /effort): what the app shows. */
       appEffort: string | null
       /** The model the session runs now, as the engine last reported it (start, a switch, a request). */

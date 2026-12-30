@@ -2,7 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, HookStream, ModelForkResult, Register, RenderChildren, RenderInput, TurnStepChunk, TurnStepResult } from 'claude-code'
 
 import type { Effort, HandoffAfter, HandoffChoice, Lane, ModelKey, Pick, Route, RouteWhy, SettingsDraft, Spent } from '../types'
-import { rainbowAt, accentOf, CELL, type Chart, CLOCK_H, CLOCK_W, clockSvg, failsAt, gearSvg, type IconName, type Ink, ink, inkOf, levelColor, levelOn, NAME_W, PLAN, PLAN_W, planHeight, type PlanRow, planSvg, roomFor, scaleSvg, setInk, stepsSvg, swatchSvg, type ThemeName, THEMES, type ToneName, toneOf, warnsAt } from './look'
+import { accentOf, CELL, type Chart, chartHeight, CLOCK_H, CLOCK_W, clockSvg, failsAt, gearSvg, type IconName, type Ink, ink, inkOf, levelColor, levelOn, NAME_W, PLAN, PLAN_W, planHeight, type PlanRow, planSvg, rainbowAt, roomFor, scaleSvg, setInk, stepsSvg, swatchSvg, type ThemeName, THEMES, type ToneName, toneOf, warnsAt } from './look'
 import * as ui from './parts'
 import { type Ask, atLeast, type Done, dollars, EFFORTS, LANES, MYTHOS_AFTER, OPUS_FROM, routeTo, WHYS, writesOf } from './route'
 import { answersOf, besideHandoff, carriedIn, type Change, foundElsewhere, HANDOFF_FIRST, HANDOFF_LAST, isAppText, maskedAs, mayHoldKey, newWordId, type Row, storedWith, takenBack, typedCommand, typedRow, whenOf, WITH_FILES, withoutBlock, withoutLabels, withoutView, type Word, type Words, WORDS_UNREAD, wordsBlock, wordsFrom, wordsOf } from './words'
@@ -101,6 +101,10 @@ const isUltra = atom({ plugin: 'effortless', key: 'isUltra' } as const, null)
 const ultraIs = ($: EngineInterface, is: boolean) => update($, isUltra, () => is).catch(() => undefined)
 /** What the settings said of it when they were read last. */
 let ultraSetting: boolean | undefined
+// What Haiku says of the last message: work for ultracode, or none. Shown where the switch is set the other way.
+const ultraAdvice = atom({ plugin: 'effortless', key: 'ultraAdvice' } as const, null)
+/** A press on it that waits for the session to be idle, in this chat. */
+let ultraTurns: object | undefined
 const appEffort = atom({ plugin: 'effortless', key: 'appEffort' } as const, null)
 const model = atom({ plugin: 'effortless', key: 'model' } as const, null)
 // The model this chat's prompts go to while Auto picks the model too (null: the app's own). Kept with the conversation:
@@ -695,7 +699,7 @@ export type AutoHandoff = (typeof AUTO_HANDOFF_STEPS)[number]
 /** The parts of effortless a person can switch off: the footer's (setup, settings).
  * The context (swamp), running-low (hot) and cold-cache alerts can be switched off for good in Customize; the judge-down
  * alert always shows. Each alert also has its own ✕. */
-export const HIDEABLE = ['handoff', 'timer', 'reason', 'swamp', 'hot', 'cold'] as const
+export const HIDEABLE = ['handoff', 'timer', 'reason', 'ultra', 'swamp', 'hot', 'cold'] as const
 export type Hideable = (typeof HIDEABLE)[number]
 // What the app passed to register, so settings kept in the store can be laid over it at session start.
 let pluginOptions: Record<string, unknown> = {}
@@ -1031,6 +1035,90 @@ async function checkHandoff($: EngineInterface, next: string) {
     }
   } catch {
     // A failed check changes nothing.
+  }
+}
+
+// Ultracode has Claude run a workflow of many subagents on every substantial task: worth it where the work splits, dear
+// where it does not. Haiku says which a message is, beside the effort's judge and not in its answer, which Jev gives for some
+// and which the message waits for. It switches nothing: a press on the advice does (pressUltra).
+const ULTRA_SYSTEM = `You advise on "ultracode", a costly mode in which a coding agent runs many subagents in parallel on a task. You are shown the last exchange and the new message. Say what the work the NEW message sets off is:
+- "fits": large work that splits into many independent parts which gain from running side by side or from separate eyes: auditing a whole repository (for security, say), migrating a whole codebase, wide research over many sources, a thorough review along several dimensions.
+- "no": a substantial task, but one line of work that one agent does as well: fixing one bug, one feature in a few files, writing one document, going on with steps that depend on each other.
+- "either": a question, small talk, an errand of a minute or two (a rename, a typo, one command, a commit), a short answer to a choice, or you are not sure.
+"fits" costs the person a lot of money when wrong: only for a clear case. When in doubt, "either".
+
+Reply with JSON only: {"ultra":"fits" or "no" or "either","why":"the kind of work, at most 6 words, in the person's language"}`
+
+/** Reads Haiku's answer: null where it does not matter, and for anything unreadable. */
+export function parseUltraAnswer(text: string): { fits: boolean; why: string } | null {
+  const raw = objectIn(text)
+  if (typeof raw !== 'object' || raw === null) return null
+  const { ultra, why } = raw as Record<string, unknown>
+  return ultra === 'fits' || ultra === 'no' ? { fits: ultra === 'fits', why: typeof why === 'string' ? cutAt(why.trim(), 40) : '' } : null
+}
+
+let ultraAsks = 0
+/** Called with each message of the person's that asks for something new. What was said of the one before stays till the answer
+ * is in, and goes where there is none. Never throws, never holds the message. `text`: nothing to ask of. */
+async function checkUltra($: EngineInterface, text: string | undefined) {
+  const ask = ++ultraAsks
+  const chat = chatsEnded
+  const read = async () => {
+    // Ultracode is not to be had on Haiku, and the minimal look has a place for the advice on the desktop alone.
+    const isUnseen = config.hide.includes('ultra') || (config.layout === 'minimal' && chatSurface !== undefined && chatSurface !== 'desktop')
+    if (text === undefined || isUnseen || keyOf(await $.session.model()) === 'haiku') return null
+    const context = await recentContext($)
+    const say = (model: string) => $.model.complete({ model, system: ULTRA_SYSTEM, prompt: `${context ? `The last exchange:\n${context}\n\n` : ''}New message:\n${cutAt(text, 1500)}`, maxTokens: 500, effort: 'low', timeoutMs: 8000 })
+    let r = await say(COMPACT_MODEL)
+    if (!r.isAnswered && r.reason !== 'aborted') r = await say('haiku')
+    const answer = r.isAnswered ? parseUltraAnswer(r.text) : null
+    void proof($, `ultracode: ${r.isAnswered ? r.text : 'no answer'}`)
+    return answer
+  }
+  const advice = await read().catch(() => null)
+  // Another message has been sent since, or the chat has ended.
+  if (ask !== ultraAsks || chat !== chatsEnded) return
+  await update($, ultraAdvice, () => advice)
+  $.ui.invalidate('ui.render')
+}
+
+/** The advice as it is shown: only where the switch is set the other way. */
+async function ultraShown($: EngineInterface): Promise<{ fits: boolean; words: string; label: string; help: string[] } | null> {
+  if (config.hide.includes('ultra')) return null
+  const advice = await read($, ultraAdvice).catch(() => null)
+  if (!advice || advice.fits === ((await read($, isUltra)) === true) || (await read($, model)) === 'haiku') return null
+  const { fits, why } = advice
+  return {
+    fits,
+    words: ultraTurns ? ' 待ち' : fits ? ' 向き' : ' 不要',
+    label: `Ultracode を${fits ? 'オン' : 'オフ'}にする`,
+    help: [
+      `${fits ? 'この依頼は Ultracode に向いています' : 'この依頼は Ultracode なしで十分です'}${why ? `: ${why}` : '。'}`,
+      ultraTurns ? '返事が終わると切り替わります。' : fits ? '押すとオンになり、次の依頼から効きます。使用量は大きく増えます。' : '押すとオフになり、次の依頼から効きます。',
+    ],
+  }
+}
+
+/** Switches ultracode as the person's own /effort does, once the session is idle. */
+async function pressUltra($: EngineInterface, isOn: boolean) {
+  if (ultraTurns) return
+  const mine = (ultraTurns = {})
+  const chat = chatsEnded
+  $.ui.invalidate('ui.render')
+  try {
+    const { text = '' } = await $.command.run({ command: 'effort', args: isOn ? 'ultracode' : 'ultracode off' })
+    // The mod's own command is not heard by its own hooks.
+    const said = /^Ultracode (on|off)\b/.exec(text)
+    if (said) {
+      await ultraIs($, said[1] === 'on')
+      // Queued behind an answer, it may run in the chat that was opened meanwhile.
+      if (chat !== chatsEnded) $.ui.toast(`effortless: 前の会話で押した Ultracode の切り替えが、今の会話で行われました（${said[1] === 'on' ? 'オン' : 'オフ'}）。`)
+    } else $.ui.toast(`effortless: Ultracode を切り替えられませんでした。${text}`)
+  } catch {
+    $.ui.toast('effortless: Ultracode を切り替えられませんでした。')
+  } finally {
+    if (ultraTurns === mine) ultraTurns = undefined
+    $.ui.invalidate('ui.render')
   }
 }
 
@@ -5488,7 +5576,8 @@ function wrappedPanel($: EngineInterface, e: Band, key: string, title: string, w
   const face = isBare(e) ? { backgroundColor: ink().card } : { paddingX: 1, ...(isDesktop ? { paddingY: 0.6 } : {}), backgroundColor: tone.face, borderStyle: 'round' as const, borderColor: tone.edge }
   return (
     <Box key={key} flexDirection="column" {...(isDesktop ? { rowGap: 0.4 } : {})} {...face}>
-      <Text color={t.hi} bold>{title}</Text>
+      {/* With no face, the colour of what it tells is on its title. */}
+      <Text color={isBare(e) && tone.on !== t.accent.on ? tone.on : t.hi} bold>{title}</Text>
       <Text key={`${key}-what`} color={t.mid} {...(isDesktop ? { size: 'footnote' as const } : {})}>{words}</Text>
       {controls || onward ? (
         <Box key={`${key}-actions`} flexDirection="row" flexWrap="wrap" justifyContent="flex-end" columnGap={1} {...(isDesktop ? { rowGap: 0.6 } : {})} alignItems="center">
@@ -5551,9 +5640,9 @@ export function dashboardLines(d: { words: readonly string[]; judging: boolean; 
   }
 }
 
-/** The elements as hooks/parts.tsx takes them, for every surface but the terminal, which draws no picture. */
 /** Whether a band stands on the app's own card: not one set to be light in a dark app, or dark in a light one. */
 const isBare = (e: Band) => e.surface === 'desktop' && ink().isLight === claudeIsLight
+/** The elements as hooks/parts.tsx takes them, for every surface but the terminal, which draws no picture. */
 const elsOf = ($: EngineInterface, e: Band): ui.Els => ({ ...$.ui.resolve(e), hasCards: e.surface === 'desktop', isBare: isBare(e) }) as unknown as ui.Els
 /** How wide the band is, in columns. An app that does not say is taken to draw it as wide as the desktop does, a phone as
  * a phone. */
@@ -6473,6 +6562,8 @@ function contextSays({ tokens: used, window, percent }: NonNullable<typeof lastC
   return [`会話は ${Math.round(percent)}%（${kTokens(used)} / ${kTokens(window)} トークン）まで埋まっています。`, ...(isFull ? [`${config.swampAt}% を超えたので、圧縮か引き継ぎがおすすめです。`] : [])]
 }
 
+/** What the advice on ultracode takes beside the name, px. */
+const ULTRA_W = 115
 /** The dashboard: what the chat runs at, how full it is, how long its cache lasts, what Auto picks, and the ways on. The
  * slot above the prompt at rest. */
 async function dashboardBand($: EngineInterface, e: Band) {
@@ -6480,6 +6571,7 @@ async function dashboardBand($: EngineInterface, e: Band) {
   adviceNow = await adviceShown($)
   const effort = effortNext(v, v.modelNow ?? (await sessionModel($)))
   const { words, below, lines } = nameCell(v, effort)
+  const ultra = v.judging ? null : await ultraShown($)
   const filled = lastContext && lastContext.window ? lastContext : null
   // A cold cache is the cold band's to say: here the countdown shows while there is one.
   const cacheShown = config.hide.includes('timer') || (v.cacheNow !== null && v.cacheNow <= 0) ? null : v.cacheNow
@@ -6500,6 +6592,7 @@ async function dashboardBand($: EngineInterface, e: Band) {
         ) : (
           <Button key="dash-handoff" variant="secondary" label="引き継ぎ" onPress={() => openHandoffBar($)} />
         ),
+        ultra ? <Button key="dash-ultra" variant="secondary" label={`Ultracode${ultra.words}`} onPress={() => pressUltra($, ultra.fits)} /> : null,
         <Button key="dash-settings" plain label="設定" onPress={toggleSettings} />,
       ],
     })
@@ -6517,7 +6610,7 @@ async function dashboardBand($: EngineInterface, e: Band) {
     choices: els.hasCards,
     compact: canHandOff,
     handoff: canHandOff && handoffSlot(),
-  }, isLoud ? 230 : NAME_W)
+  }, isLoud ? 230 : ultra && els.hasCards ? NAME_W + ULTRA_W : NAME_W)
 
   const [first = '', level] = words
   // What has just changed is for a moment in the colour of the effort it came to, as its dot is. Under ultracode, which
@@ -6534,6 +6627,16 @@ async function dashboardBand($: EngineInterface, e: Band) {
   const mark = v.auto && v.pausedNow ? '停止中' : isHeldDown(v) ? '節約' : ''
   const levelLine = mark ? ui.row(els, { gap: 5, flexShrink: 1, minWidth: 0 }, ui.row(els, {}, levelWord), ui.small(els, t.mid, mark, { wrap: 'truncate' })) : levelWord
 
+  // Beside the name where there is room, else in place of the line under it. With no room for that either, what a pointer brings
+  // up says it.
+  const isBeside = els.hasCards && room.name >= NAME_W + ULTRA_W
+  // It is a little higher than its line: moved to stay inside the band.
+  const ultraChip = (height: number) => ultra && ui.pressable(els, { key: 'dash-ultra', label: els.hasCards ? ultra.label : `Ultracode${ultra.words}`, height, onPress: () => pressUltra($, ultra.fits), help: ultra.help }, { face: t.accent.wash, edge: t.accent.rim },
+    { flexDirection: 'row', alignItems: 'center', paddingX: (8 + 12) / CELL }, [
+      ultra.fits ? ui.rainbow(els, 'Ultracode', { size: 'caption', weight: 'semibold' }) : ui.small(els, t.mid, 'Ultracode'),
+      ui.small(els, ultra.fits ? t.hi : t.mid, ultra.words),
+    ])
+  const under = !ultra || isBeside || isLoud || !isWide ? said : <els.Box marginBottom={ui.down(4)}>{ultraChip(18)}</els.Box>
   const isFull = filled !== null && filled.percent >= config.swampAt && !config.hide.includes('swamp')
   const full = isFull ? t.warn : undefined
   const readings = [
@@ -6547,9 +6650,9 @@ async function dashboardBand($: EngineInterface, e: Band) {
     ui.row(els, { key: 'dash-name', px: 10, flexGrow: 1, flexShrink: 1, minWidth: 0 },
       // Where the two words do not fit side by side, the effort takes the second line, and the judge at work says so there.
       isWide || !level
-        ? ui.twoLines(els, ui.row(els, { gap: 5, flexShrink: 1, minWidth: 0 }, modelWord, levelWord), said)
+        ? ui.twoLines(els, ui.row(els, { gap: 5, flexShrink: 1, minWidth: 0 }, modelWord, levelWord, isBeside && ultra ? ui.row(els, { paddingLeft: 5 / CELL, marginTop: ui.down(4) }, ultraChip(18)) : null), under)
         : ui.twoLines(els, modelWord, v.judging ? said : levelLine),
-      ui.help(els, lines)),
+      ui.help(els, ultra && !(isBeside || (isWide && !isLoud)) ? [ultra.help[0]!, ...lines] : lines)),
     readings.length ? ui.row(els, { gap: 18, paddingRight: 14 / CELL }, readings) : null,
     ui.rule(els),
     room.hasChoices
@@ -6564,7 +6667,7 @@ async function dashboardBand($: EngineInterface, e: Band) {
       canHandOff && handoffSlot() ? ui.button(els, { key: 'dash-handoff', label: '引き継ぎ', onPress: () => openHandoffBar($), help: HANDOFF_SAYS, ...(isLoud ? { hotkey: 'h' } : {}) }, { kind: isLoud ? 'main' : 'plain' }) : null,
       ui.iconButton(els, { key: 'dash-settings', label: '設定', onPress: toggleSettings, help: ['設定'] }, gearSvg(t.mid)),
     ]),
-  ], { tone: t })
+  ], { tone: t, row: room.hasChart ? chartHeight(chart.rows) : 0 })
 }
 
 /** A setting to switch where there is no toggle to draw. */
@@ -7166,6 +7269,7 @@ async function settingsPanel($: EngineInterface, e: Band) {
         pickOne('settings-theme', '強調色', shown.theme, THEMES.map(value => ({ value, label: THEME_NAMES[value] })), set('theme')),
         check('show-box-timer', 'キャッシュの残り時間', isShown('timer'), flip('timer')),
         check('show-box-reason', '判定の理由', isShown('reason'), flip('reason')),
+        check('show-box-ultra', 'Ultracode の助言', isShown('ultra'), flip('ultra')),
         uninstallButton($, e),
       ],
       judge: [
@@ -7292,6 +7396,7 @@ async function settingsPanel($: EngineInterface, e: Band) {
         heading('帯に出す項目'),
         onOff('show-box-timer', 'キャッシュの残り時間', isShown('timer'), flip('timer')),
         onOff('show-box-reason', '判定の理由', isShown('reason'), flip('reason')),
+        onOff('show-box-ultra', 'Ultracode の助言', isShown('ultra'), flip('ultra')),
         <Box flexGrow={1} />,
         ui.row(els, { height: 30, justifyContent: 'space-between' }, ui.small(els, t.mid, `effortless ${version}`),
           checking === 'checking' ? ui.small(els, t.mid, '確認中…')
@@ -7655,6 +7760,7 @@ async function haikuHandoff($: EngineInterface, messages: Parameters<typeof comp
 
 export const register: Register = (on, options) => {
   loadedAt = Date.now()
+  ultraTurns = undefined
   firstDrawLogged = false
   settingsAskPending = true
   settingsAskedAt = Number.NEGATIVE_INFINITY
@@ -7937,6 +8043,7 @@ export const register: Register = (on, options) => {
       // No cache holds the next chat yet, and nothing was answered there. Of one opened again its start tells.
       if (e.reason === 'clear') cacheGone()
       chatsEnded++
+      ultraTurns = undefined
       lastWork = undefined
       // How full the chat was, and what a reading begun in it still comes back with, are not the next one's.
       lastContext = null
@@ -8487,6 +8594,8 @@ ${out}.md と .json に保存しました` }
     // (/compact, /clear, /model) and effortless's never are. The judge is told what the command is, since its name alone says little.
     const slash = text.trim().startsWith('/')
     const skill = slash && byPerson ? await typedSkill($, text) : undefined
+    // Typed while a turn runs, it is mostly about that one's work, and "go on" is more of the same: what was said stands.
+    if (byPerson && !e.turnId && (text || e.attachments?.length) && (slash ? skill : !isFollowUp(text) || e.attachments?.length)) void checkUltra($, slash ? undefined : withAttachments(text, e.attachments)).catch(() => undefined)
     // What another chat saved since. The judge below waits for its own reading; where none is asked this one is all.
     if (byPerson) void syncSettings($)
     if (!byPerson || (slash && !skill)) return next(e)
@@ -8919,17 +9028,19 @@ ${text}` : text
     const { Box, Text, Button } = $.ui.resolve(e)
     const t = inkOnApp()
     const v = await snap($)
+    const ultra = v.judging ? null : await ultraShown($)
     const isHandingOff = (await read($, handoffStage)) !== null
     // Haiku's handoff advice lights the button the way it does on the dashboard: not while a handoff runs.
     const isAdvised = !isHandingOff && (await adviceShown($)) !== null
     const effort = effortNext(v, v.modelNow ?? 'sonnet')
     const { words } = nameCell(v, effort)
     const left = !v.judging && v.switchedNow ? `${levelText(v.switchedNow.fromLane, v.switchedNow.from)} →` : ''
-    const label = v.judging
+    const said = v.judging
       ? '判定中…'
       : v.switchedNow
         ? levelText(v.switchedNow.toLane, v.switchedNow.to)
         : `${words.join(' ')}${v.auto && v.pausedNow ? ' · 自動は一時停止中' : !v.auto && !effort && v.modelNow && v.modelNow !== 'haiku' ? ` · ${AS_APP}` : ''}`
+    const label = said === '自動' ? '次の依頼で選びます' : said
     // While ultracode is on, the effort in force is in every colour; the one it came from is not.
     const parts = v.isUltra ? [left, ...label.split(EFFORT_WORD).map(part => part.trim())] : [left ? `${left} ${label}` : label]
     const isPicked = v.auto && !v.pausedNow
@@ -8944,20 +9055,34 @@ ${text}` : text
     // What is left of the cache, in fifths.
     const warm = v.cacheNow === null ? 0 : Math.min(5, Math.ceil((v.cacheNow * 5) / (CACHE_TTL[cacheTtl] / 60_000)))
     const warmth = v.cacheNow === null ? undefined : cacheColor(v.cacheNow, t)
+    // Opens the handoff bar above the prompt; pressed again it closes it. Advised, it stands ahead of the settings, which are
+    // cut off sooner.
+    const handoff = config.hide.includes('handoff') ? null : (
+      <Button key="handoff" plain dimColor={!isAdvised} label={isHandingOff ? '引き継ぎ中…' : '引き継ぎ'} onPress={async () => ((await read($, handoffPick)) ? closeHandoffBar($) : openHandoffBar($))}>
+        {isAdvised ? <Text color={t.on} bold>● 引き継ぎ</Text> : null}
+      </Button>
+    )
     // The app makes one line of this: the buttons, then the words. It draws no picture and no box here, so what is shown at
     // a glance is made of letters, and a Text with a hover loses its colour.
     return (
       <Box flexDirection="row" gap={1} alignItems="center">
         {e.props.modes.length > 0 ? <Text dimColor>{e.props.modes.join(' & ')}</Text> : null}
-        <Button key="auto" plain dimColor={!v.auto} label={`自動: ${RANGE_NAMES[rangeNow(v)]}`} onPress={() => pressAuto($)}>
+        <Button key="auto" plain dimColor={!v.auto} label={`自動: ${RANGE_NAMES[rangeNow(v)]}、${[left, label].filter(Boolean).join(' ')}`} onPress={() => pressAuto($)}>
           <Text {...(isPicked ? { color: t.on } : { dimColor: true })}>{v.auto ? '自動 ' : '自動オフ '}</Text>
           {dots}
           {parts.filter(Boolean).map((part, i, all) => {
             const word = i < all.length - 1 ? `${part} ` : part
-            return v.isUltra && part !== left && EFFORT_WORD.test(part) ? ui.rainbow({ Text }, part, { weight: 'semibold' }, t.isLight)
+            return v.isUltra && part !== left && EFFORT_WORD.test(part) ? [ui.rainbow({ Text }, part, { weight: 'semibold' }, t.isLight), i < all.length - 1 ? <Text> </Text> : null]
               : color ? <Text color={color} bold>{word}</Text> : <Text bold={v.auto} dimColor={!v.auto || v.pausedNow}>{word}</Text>
           })}
         </Button>
+        {!ultra ? null : (
+          <Button key="ultra" plain label={ultra.label} onPress={() => pressUltra($, ultra.fits)}>
+            {ultra.fits ? ui.rainbow({ Text }, 'Ultracode', { weight: 'semibold' }, t.isLight) : <Text dimColor>Ultracode</Text>}
+            <Text dimColor={!ultra.fits}>{ultra.words}</Text>
+          </Button>
+        )}
+        {isAdvised ? handoff : null}
         {/* Until the first setup is done the footer offers it; after that the same place opens the settings. */}
         {(await read($, setupPending)) ? (
           <Button
@@ -8972,19 +9097,13 @@ ${text}` : text
         ) : (
           <Button key="settings" plain dimColor label="設定" onPress={async () => ((await read($, settingsOpen)) ? closeSettings($) : openPluginSettings($))} />
         )}
-        {/* Opens the handoff bar above the prompt; pressed again it closes it. */}
-        {config.hide.includes('handoff') ? null : (
-          <Button key="handoff" plain dimColor={!isAdvised} label={isHandingOff ? '引き継ぎ中…' : '引き継ぎ'} onPress={async () => ((await read($, handoffPick)) ? closeHandoffBar($) : openHandoffBar($))}>
-            {isAdvised ? <Text color={t.on} bold>● 引き継ぎ</Text> : null}
-          </Button>
-        )}
-        {/* How long the prompt cache stays warm; nothing before the first response. Out, the next message writes the whole
-            context again: the band above the prompt says so. */}
-        {config.hide.includes('timer') || v.cacheNow === null ? null : (
-          <Text key="cache" {...(warmth ? { color: warmth } : { dimColor: true })}>{`キャッシュ ${cacheLabel(v.cacheNow)}`}</Text>
-        )}
-        {config.hide.includes('timer') || !warm ? null : <Text color={warmth ?? t.on}>{'▮'.repeat(warm)}</Text>}
-        {config.hide.includes('timer') || !warm || warm === 5 ? null : <Text dimColor>{'▮'.repeat(5 - warm)}</Text>}
+        {isAdvised ? null : handoff}
+        {/* How long the prompt cache stays warm, and that in fifths; nothing before the first response. Out, the next message
+            writes the whole context again: the band above the prompt says so. */}
+        {config.hide.includes('timer') || v.cacheNow === null ? null : [
+          <Text key="cache" {...(warmth ? { color: warmth } : { dimColor: true })}>{`キャッシュ ${cacheLabel(v.cacheNow)}`}</Text>,
+          warm ? <Text key="cache-ticks"><Text color={warmth ?? t.on}>{'▮'.repeat(warm)}</Text>{warm < 5 ? <Text dimColor>{'▮'.repeat(5 - warm)}</Text> : null}</Text> : null,
+        ]}
       </Box>
     )
   })
@@ -8994,6 +9113,8 @@ ${text}` : text
     const started = await next(e)
     const run = started.deny === undefined && !started.isError ? started.result : undefined
     if (!run?.runId) return started
+    // It is at work on one: not to be called needless.
+    if (e.agentId === undefined) await update($, ultraAdvice, said => (said?.fits === false ? null : said)).catch(() => undefined)
     // Of an earlier start of the same run, which may have been given others.
     flowEfforts.delete(run.runId)
     if (run.scriptPath && config.helpers === 'on') {

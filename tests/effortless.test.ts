@@ -10,13 +10,24 @@ type Opts = Parameters<typeof baseTest>[1]
 const minimal = (o?: Record<string, unknown>) => ({ ...(o ?? {}), options: { layout: 'minimal', ...((o?.options as object) ?? {}) } })
 // `claude plugin test` stops a file after ten minutes, and all of these take longer: effortless-2.test.ts to -4 run the rest.
 const PART = (globalThis as { effortlessPart?: number }).effortlessPart ?? 1
+/** Whether a message is work for ultracode is asked beside the judge: only the tests of that hear it (`hearsUltra`), and
+ * what the others say of the model is for what they are about. */
+const isOfUltra = (e: { system?: string }) => Boolean(e.system?.includes('"ultra"'))
+type Hook = (_$: unknown, e: { system?: string }, ...more: unknown[]) => unknown
+const unheard = (run: ($: Engine, on: On) => unknown) => ($: Engine, on: On) =>
+  run($, ((what: string, ...rest: unknown[]) => {
+    const hook = rest.pop() as Hook
+    const heard: Hook = (at, e, ...more) => (isOfUltra(e) ? { value: { isAnswered: false, reason: 'aborted', usage: USAGE } } : hook(at, e, ...more))
+    return (on as unknown as (...all: unknown[]) => unknown)(what, ...rest, what === 'model.complete' ? heard : hook)
+  }) as unknown as On)
+const hearsUltra = (name: string, options: Record<string, unknown>, run: ($: Engine, on: On) => unknown) => PART === 1 && baseTest(name, options as Opts, run as never)
 let tests = 0
 const test = ((name: string, a: unknown, b?: unknown) =>
   (tests++ % 4) + 1 !== PART
     ? undefined
     : b === undefined
-      ? baseTest(name, minimal() as Opts, a as never)
-      : baseTest(name, minimal(a as Record<string, unknown>) as Opts, b as never)) as typeof baseTest
+      ? baseTest(name, minimal() as Opts, unheard(a as never) as never)
+      : baseTest(name, minimal(a as Record<string, unknown>) as Opts, unheard(b as never) as never)) as typeof baseTest
 
 const BAND = {
   component: 'AbovePrompt',
@@ -1177,8 +1188,8 @@ describe('typed commands', () => {
 })
 
 describe('footer text', () => {
-  /** What the footer's first button says Auto picks, and what the words after the buttons say the chat runs at. */
-  const range = (footer: Drawing) => labelAt(footer, 'auto')
+  /** What the footer's first button says Auto picks, and what the words in it say the chat runs at. */
+  const range = async (footer: Drawing) => (await labelAt(footer, 'auto'))?.split('、')[0]
   const level = async (footer: Drawing) => (await levelIn(footer))?.text
   const start = async ($: Engine, on: On) => {
     on('session.start', (_$, e) => ({ cwd: e.cwd }) as never)
@@ -1206,7 +1217,7 @@ describe('footer text', () => {
     await mocked.settle()
     const footer = await $.ui.mount(FOOTER)
     const buttons = await footer.findAll({ type: 'Button' })
-    expect(buttons.map(b => b.props.label)).toEqual(['自動: エフォート', '初期設定', '引き継ぎ'])
+    expect(buttons.map(b => b.props.label)).toEqual(['自動: エフォート、Opus', '初期設定', '引き継ぎ'])
     // The app draws this line itself: a frame or a fill of the mod's is cut off in it.
     expect(buttons.every(b => b.props.plain === true)).toBe(true)
     expect(await level(footer)).toBe('Opus')
@@ -3795,7 +3806,7 @@ describe('setup guide', () => {
     await band.unmount()
     expect(stored.setupDone).toBe(true)
     const footer = await $.ui.mount(FOOTER)
-    expect(await labelAt(footer, 'auto')).toBe('自動: モデルも')
+    expect(await labelAt(footer, 'auto')).toMatch(/^自動: モデルも、/)
     expect(await footer.find({ key: 'setup' })).toBeUndefined()
     await footer.unmount()
   })
@@ -18790,4 +18801,260 @@ describe('plugins beneath the band', () => {
       await ui.unmount()
     })
   }
+})
+
+describe('the desktop band and the minimal footer, in full', () => {
+  const start = async ($: Engine, on: On, cacheLeft?: number, advice?: string) => {
+    engine(on, {}, 'claude-opus-5-6', [], { setupDone: true })
+    mock.clock(on)
+    on('session.start', (_$, e) => ({ cwd: e.cwd }) as never)
+    on('command.register', () => ({ value: undefined }) as never)
+    const held: Record<string, unknown> = { ...(cacheLeft !== undefined && { cacheLeft }), ...(advice && { handoffAdvice: advice }) }
+    on('state.get', { plugin: 'effortless' }, (async (_$: unknown, e: { key: string }, next: (e: unknown) => unknown) => (e.key in held ? { value: { value: held[e.key], version: 1 } } : next(e))) as never)
+    await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
+  }
+
+  test('the chart of three rows, with Mythos, fits in the band', { options: { layout: 'default', autoPicks: 'model', mythos: 'on' } } as never, async ($, on) => {
+    await start($, on)
+    const band = await $.ui.mount(DESK_BAND)
+    // 44 px, at 20 to a cell; two rows leave it at 38.
+    expect(((await band.find({ key: 'dash' }))?.props as { height: number }).height).toBeGreaterThanOrEqual(2.2)
+    await band.unmount()
+  })
+
+  test('before the first message, picking the model too, the footer does not say "自動" twice', { options: { autoPicks: 'model' } } as never, async ($, on) => {
+    await start($, on)
+    const footer = await $.ui.mount(FOOTER)
+    expect((await footer.find({ key: 'auto' }))?.text).toMatch(/^自動 +次の依頼で選びます$/)
+    expect(await labelAt(footer, 'auto')).toBe('自動: モデルも、次の依頼で選びます')
+    await footer.unmount()
+  })
+
+  for (const [minutes, full] of [[60, 5], [30, 3], [1, 1], [0, 0]] as const)
+    test(`${minutes} minutes of the cache left: ${full} of 5 ticks in the footer`, async ($, on) => {
+      await start($, on, minutes)
+      const footer = await $.ui.mount(FOOTER)
+      const ticks = (await footer.findAll({ type: 'Text' })).map(({ text, props }) => ({ text, props })).filter(({ text }) => /^▮+$/.test(text))
+      expect(ticks.filter(({ props }) => props.color).map(({ text }) => text.length)[0] ?? 0).toBe(full)
+      await footer.unmount()
+    })
+
+  test('a handoff advised stands ahead of the rest in the footer, in the accent', async ($, on) => {
+    await start($, on, undefined, 'Task done')
+    const footer = await $.ui.mount(FOOTER)
+    expect((await footer.findAll({ type: 'Button' })).map(({ props }) => props.label)[1]).toBe('引き継ぎ')
+    expect((await footer.findAll({ type: 'Text' })).find(({ text }) => text === '● 引き継ぎ')?.props.color).toBeDefined()
+    await footer.unmount()
+  })
+})
+
+describe('the advice on ultracode', () => {
+  const at = (bodyColumns: number, surface = 'desktop') => ({ plugin: 'effortless', surface, component: 'AbovePrompt', props: { ...BAND.props, maxRows: 12, bodyColumns } }) as never
+  const WIDE = at(89)
+  const DASH = { options: { layout: 'default' } }
+  const FITS = '{"ultra":"fits","why":"全体の点検"}'
+  const NONE = '{"ultra":"no","why":"バグ 1 件"}'
+  const EITHER = '{"ultra":"either","why":"質問"}'
+  /** A chat where Haiku says `w.says` of ultracode, and Claude Code answers /effort with `w.answer`. */
+  async function chat($: Engine, on: On, surface = 'desktop', sessionModel = 'claude-opus-5-6') {
+    const w = { says: EITHER as string | Promise<string> | null, asked: [] as { model: string; prompt: string }[], ran: [] as string[], toasts: [] as string[], answer: undefined as string | Promise<string> | undefined, isRefused: false }
+    engine(on, {}, sessionModel, [], { setupDone: true })
+    recordSteps(on)
+    mock.clock(on)
+    on('ui.toast', ((_$: unknown, e: { text: string }) => { w.toasts.push(e.text); return { value: undefined } }) as never)
+    on('model.complete', (async (_$: unknown, e: { model: string; prompt: string; system?: string }) => {
+      if (!isOfUltra(e)) return { value: { isAnswered: true, text: '{"model":"opus","effort":"high","why":"x"}', usage: USAGE } }
+      w.asked.push(e)
+      const text = await w.says
+      return { value: text === null ? { isAnswered: false, reason: 'aborted', usage: USAGE } : { isAnswered: true, text, usage: USAGE } }
+    }) as never)
+    on('classic.PostModelSwitch', () => ({}) as never)
+    on('command.run', (async (_$: unknown, e: { command: string; args: string }) => {
+      w.ran.push(`/${e.command} ${e.args}`)
+      if (w.isRefused) throw new Error('refused')
+      return { text: (await w.answer) ?? (e.args.endsWith('off') ? 'Ultracode off. Effort stays low.' : 'Ultracode on (this session only): ….') }
+    }) as never)
+    on('prompt.attachment', ((_$: unknown, e: unknown) => e) as never)
+    on('session.start', (_$, e) => ({ cwd: e.cwd }) as never)
+    on('command.register', () => ({ value: undefined }) as never)
+    on('session.end', ((_$: unknown, e: { sessionId: string }) => ({ sessionId: e.sessionId })) as never)
+    await $.session.start({ cwd: '.', surface, isInteractive: true } as never)
+    return w
+  }
+  const settle = async () => { for (let i = 0; i < 40; i++) await null }
+  const say = async ($: Engine, text: string, over = {}) => {
+    await $.prompt.submit({ text, wait: false, origin: { kind: 'composer' }, ...over } as never)
+    await settle()
+  }
+  const ultra = async ($: Engine, is: boolean) => {
+    await $.prompt.attachment({ type: `ultra_effort_${is ? 'enter' : 'exit'}`, text: 'Ultracode.', origin: { kind: 'engine' } } as never)
+    await settle()
+  }
+  const shown = async ($: Engine, where = WIDE, key = 'dash-ultra') => {
+    const ui = await $.ui.mount(where)
+    const label = (await ui.find({ key }))?.props.label
+    await ui.unmount()
+    return label
+  }
+
+  hearsUltra('is there only where the switch is set the other way, and goes or comes as that is switched, with no more asked', DASH, async ($, on) => {
+    const w = await chat($, on)
+    for (const [says, whenOff, whenOn] of [[FITS, 'Ultracode をオンにする', undefined], [NONE, undefined, 'Ultracode をオフにする'], [EITHER, undefined, undefined], ['no idea', undefined, undefined], [null, undefined, undefined]] as const) {
+      w.says = says
+      await ultra($, false)
+      await say($, 'audit the whole repository for security')
+      const count = w.asked.length
+      const seen = [await shown($)]
+      await ultra($, true)
+      seen.push(await shown($))
+      expect([says, ...seen, w.asked.length]).toEqual([says, whenOff, whenOn, count])
+    }
+  })
+
+  hearsUltra('what is asked: the message with the last exchange; not "go on", nor what is typed while a turn runs, which keep what was said; a skill ends it', DASH, async ($, on) => {
+    const w = await chat($, on)
+    w.says = FITS
+    await say($, 'audit the whole repository for security')
+    expect(w.asked.map(({ prompt }) => prompt)).toEqual([expect.stringContaining('audit the whole repository for security')])
+    await say($, '続けて')
+    await say($, 'and look at the tests as well', { turnId: 't1' })
+    expect([w.asked.length, await shown($)]).toEqual([1, 'Ultracode をオンにする'])
+    await say($, '/session-handoff now')
+    expect([w.asked.length, await shown($)]).toEqual([1, undefined])
+  })
+
+  hearsUltra('the message goes on without waiting for it; of two answers the one of the later message counts, and one of a chat cleared since does not', DASH, async ($, on) => {
+    const w = await chat($, on)
+    let first = (_: string) => {}
+    w.says = new Promise(go => { first = go })
+    await say($, 'audit the whole repository for security')
+    w.says = EITHER
+    await say($, 'what does this function do for us here?')
+    first(FITS)
+    await settle()
+    expect(await shown($)).toBeUndefined()
+    let late = (_: string) => {}
+    w.says = new Promise(go => { late = go })
+    await say($, 'migrate all of the files to TypeScript')
+    await $.session.end({ reason: 'clear', sessionId: 'chat-a' } as never)
+    late(FITS)
+    await settle()
+    expect(await shown($)).toBeUndefined()
+  })
+
+  for (const [what, options, sessionModel] of [['hidden', { hide: 'reason,ultra' }, 'claude-opus-5-6'], ['on Haiku, which has none', {}, 'claude-haiku-5-5']] as const)
+    hearsUltra(`${what}: nothing is asked or shown`, { options: { layout: 'default', ...options } }, async ($, on) => {
+      const w = await chat($, on, 'desktop', sessionModel)
+      w.says = FITS
+      await say($, 'audit the whole repository for security')
+      expect([w.asked, await shown($)]).toEqual([[], undefined])
+    })
+
+  hearsUltra('a press switches it once, waits as Claude Code does, and it goes; Auto off as well', DASH, async ($, on) => {
+    const w = await chat($, on)
+    await $.command.run({ command: 'effortless', args: 'auto off' } as never)
+    w.says = FITS
+    await say($, 'audit the whole repository for security')
+    let runs = (_: string) => {}
+    w.answer = new Promise(go => { runs = go })
+    let band = await $.ui.mount(WIDE)
+    const presses = [band.press({ key: 'dash-ultra' })]
+    await settle()
+    expect((await band.find({ key: 'dash-ultra' }))?.text).toMatch(/^Ultracode +待ち$/)
+    presses.push(band.press({ key: 'dash-ultra' }))
+    await settle()
+    expect(w.ran).toEqual(['/effort ultracode'])
+    runs('Ultracode on (this session only): ….')
+    await Promise.all(presses)
+    expect(await band.find({ key: 'dash-ultra' })).toBeUndefined()
+    w.answer = undefined
+    w.says = NONE
+    await band.unmount()
+    await say($, 'fix the bug where the login form hangs')
+    band = await $.ui.mount(WIDE)
+    await band.press({ key: 'dash-ultra' })
+    expect([w.ran.slice(1), await shown($), w.toasts]).toEqual([['/effort ultracode off'], undefined, []])
+    await band.unmount()
+  })
+
+  hearsUltra('a switch Claude Code does not make is said, and the advice stays', DASH, async ($, on) => {
+    const w = await chat($, on)
+    w.says = FITS
+    w.answer = "Ultracode isn't available on this model."
+    await say($, 'audit the whole repository for security')
+    const band = await $.ui.mount(WIDE)
+    await band.press({ key: 'dash-ultra' })
+    expect(w.toasts).toEqual([expect.stringContaining('Ultracode を切り替えられませんでした')])
+    expect((await band.find({ key: 'dash-ultra' }))?.text).toMatch(/^Ultracode +向き$/)
+    await band.unmount()
+  })
+
+  hearsUltra('a press refused is said; one still waiting as the chat is cleared holds up none in the next, and is told of there', DASH, async ($, on) => {
+    const w = await chat($, on)
+    w.says = FITS
+    await say($, 'audit the whole repository for security')
+    w.isRefused = true
+    let band = await $.ui.mount(WIDE)
+    await band.press({ key: 'dash-ultra' })
+    expect(w.toasts.splice(0)).toEqual(['effortless: Ultracode を切り替えられませんでした。'])
+    w.isRefused = false
+    let runs = (_: string) => {}
+    w.answer = new Promise(go => { runs = go })
+    const waits = band.press({ key: 'dash-ultra' })
+    await settle()
+    await band.unmount()
+    await $.session.end({ reason: 'clear', sessionId: 'chat-a' } as never)
+    await say($, 'audit the whole repository for security')
+    band = await $.ui.mount(WIDE)
+    expect((await band.find({ key: 'dash-ultra' }))?.text).toMatch(/^Ultracode +向き$/)
+    await band.unmount()
+    runs('Ultracode on (this session only): ….')
+    await waits
+    expect(w.toasts).toEqual([expect.stringContaining('今の会話で行われました（オン）')])
+  })
+
+  hearsUltra('a workflow begun ends "not needed"', DASH, async ($, on) => {
+    on('tool.call', (() => ({ result: { runId: 'wf_1' } })) as never)
+    const w = await chat($, on)
+    w.says = NONE
+    await ultra($, true)
+    await say($, 'fix the bug where the login form hangs')
+    expect(await shown($)).toBe('Ultracode をオフにする')
+    await $.tool.call({ tool: 'Workflow', tool_use_id: 'toolu-1', name: 'tidy' } as never)
+    expect(await shown($)).toBeUndefined()
+  })
+
+  hearsUltra('the minimal look on the terminal, which has no place for it: nothing is asked', { options: { layout: 'minimal' } }, async ($, on) => {
+    const w = await chat($, on, 'terminal')
+    await say($, 'audit the whole repository for security')
+    expect(w.asked).toEqual([])
+  })
+
+  hearsUltra('it can be pressed in a band with room for the name, in VS Code and on the terminal; in a narrow one a pointer on the name brings it up', DASH, async ($, on) => {
+    const w = await chat($, on)
+    w.says = FITS
+    await say($, 'audit the whole repository for security')
+    for (const where of [at(110), WIDE, at(89, 'vscode'), at(89, 'terminal')]) {
+      const band = await $.ui.mount(where)
+      expect(await band.find({ key: 'dash-ultra' })).toBeDefined()
+      await band.unmount()
+    }
+    for (const where of [WIDE, at(60), at(48)]) {
+      const band = await $.ui.mount(where)
+      expect(JSON.stringify(await band.drawn())).toContain('この依頼は Ultracode に向いています: 全体の点検')
+      await band.unmount()
+    }
+  })
+
+  hearsUltra('the minimal look has it as a button of its own, after the first', { options: { layout: 'minimal' } }, async ($, on) => {
+    const w = await chat($, on)
+    w.says = FITS
+    await say($, 'audit the whole repository for security')
+    const footer = await $.ui.mount(FOOTER)
+    expect((await footer.findAll({ type: 'Button' })).map(({ props }) => props.key ?? props.label)[1]).toMatch(/ultra|Ultracode をオンにする/)
+    expect((await footer.find({ key: 'auto' }))?.text).not.toContain('Ultracode')
+    await footer.press({ key: 'ultra' })
+    expect(w.ran).toEqual(['/effort ultracode'])
+    await footer.unmount()
+  })
 })

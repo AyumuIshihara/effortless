@@ -108,7 +108,8 @@
     const expect = { surfaceCss: 'string' }
     const wrong = Object.keys(R.names).filter((role) => role !== 'optionsStyle').filter((role) => typeof app[role] !== (expect[role] ?? 'function'))
     if (wrong.length) throw new Error(`renderer chunk changed: ${wrong.map((r) => `${r} (${R.names[r]}) is ${typeof app[r]}`).join(', ')}`)
-    if (!/--engine-band-line|--engine-dim-ink/.test(app.surfaceCss)) throw new Error(`renderer chunk changed: surfaceCss (${R.names.surfaceCss}) has no --engine-band-line`)
+    const ownInk = R.footer ? '--engine-dim-ink' : '--engine-band-line'
+    if (!app.surfaceCss.includes(ownInk)) throw new Error(`renderer chunk changed: surfaceCss (${R.names.surfaceCss}) has no ${ownInk}`)
 
     // --- Draw ---------------------------------------------------------------------------------------------------
     const host = document.querySelector('[data-plugin-drawn]')

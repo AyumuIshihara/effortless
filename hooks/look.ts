@@ -7,9 +7,10 @@
 // the one accent, for what is picked and for the way on.
 // What opens over it (the settings, the guide, the bars) stands in a deep shade of the accent,
 // and a band that tells something is whole in the colour of what it tells: its face, its border, its mark and its main
-// button. In the desktop app, which lays each band on a card of its own, they all go without a face and a border: two cards,
-// one in the other, read as one thick edge. No face is filled with a bright colour: a button has a thin wash of it, and the word on that carries the colour
-// itself.
+// button. In the desktop app, which lays each band on a card of its own, they go without a border, on the colour of that
+// card: two cards, one in the other, read as one thick edge. One set to be light in a dark app, or dark in a light one,
+// keeps both. No face is filled with a bright colour: a button has a thin wash of it, and the word on that carries the
+// colour itself.
 import type { Effort } from '../types'
 import { EFFORTS } from './route'
 
