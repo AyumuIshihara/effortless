@@ -213,6 +213,10 @@ const setupKey = atom({ plugin: 'effortless', key: 'setupKey' } as const, '')
 
 // The model is asked for though only the effort is used: weighing the two together makes the effort better. In the bench's
 // 87 cases, Haiku asked for the effort alone was right in 94% (two runs), asked for the pair in 97% and 98% (2026-12-22).
+// The sentences on checking work and on reports that something is wrong, here and in ASK_TIER: without the first,
+// "不備なくできてる？" was judged Medium work for Sonnet, and with it alone, softly put reports ("かも") with nothing said before
+// them were judged Low more often. The second costs some: one real report went to Opus in 11 of 30 answers, 23 to 26
+// before (2026-12-30, bench/routing/README.md).
 const JUDGE_SYSTEM = `You choose which Claude model and reasoning effort an agentic assistant (it reads files, runs tools and edits things, not only code) should use for the user's next message. Pick the cheapest pair that will still do the job well.
 
 Models, cheapest first:
@@ -228,9 +232,11 @@ Effort is relative to the model in use ("Current" names it): a stronger model ne
 
 Judge the SCOPE and the amount of work, not whether it is code. A short message can ask for a lot: "go through my whole drive and clean it up", "review the entire repo", "migrate everything" are big, multi-step, tool-heavy jobs where mistakes are costly: never low, usually high. Low is only for answers that need no tools and no planning.
 
+A request to check work that was done ("is this done without defects?", "anything I missed?", "大丈夫そう？", "不備なくできてる？") is answered by reading the code, documents or data and testing them: high when what is checked is a feature, several files or other work of some size. A question one glance can answer (what a word means, whether one command, file name or status code is right) stays low.
+
 If the message answers a question in the assistant's last reply (picks an option, says which one, confirms a plan), judge only the work that answer starts, as the reply describes it, not the length of the answer and not the work done before the question: "B" can mean "build the complicated section B" (high), while "yes" or "no" to one small action ("should I archive this?", "delete the old ones too?") is low, and picking a value for one setting (a log level, a colour, a font) is low. But picking which way to build something ("option 1", "the same shapes", "B") starts that build: judge the build. Approving a whole plan or several steps takes the effort of that plan. A plain "yes", "ok" or "do it" after "Is that OK? Then I'll build X" or "Should I build X?" approves building X: judge X, not the word.
 
-A message that pushes back on, corrects or adds to a plan or claim under discussion continues that work: keep at least the effort that work had, never drop to low for it. Thanks, praise or a closing remark with no new request is low. A question about how to do something, or about effort itself, that needs no tools is low.
+A message that pushes back on, corrects or adds to a plan or claim under discussion continues that work: keep at least the effort that work had, never drop to low for it. So does a report that something looks or behaves wrong, however softly it is said ("かも", "気がする", "maybe"), also as the first message: never low. Thanks, praise or a closing remark with no new request is low. A question about how to do something, or about effort itself, that needs no tools is low.
 
 If the person asks for deep thought ("think hard", "ultrathink", "be thorough"), pick at least high; if they ask for a quick answer, pick low.
 
@@ -245,7 +251,7 @@ Reply with JSON only: {"model":"haiku|sonnet|opus|fable|mythos","effort":"low|me
 // near the line between the two, that one told them apart 82% of the time in a chat on Sonnet, this one 97%, wherever the
 // chat runs (2026-12-28, bench/routing/README.md). The last only where a model is named at all: asked of every message,
 // Haiku thought longer (a tenth took over 1.9 s) and ran out of its reply on some.
-const ASK_TIER = `Say as well which of the two should do this work, whatever model runs now. Set "tier" to "opus" when Sonnet would probably have to do it over: a fault whose cause is not known, work that reaches many parts and has to find its way as it goes, a large redesign, demands that pull against each other, or a change where a slip does real harm and is easy to miss. Set it to "sonnet" when what to do and how is settled, however many files or steps that takes, and for questions, analysis of data and writing. A message that goes on with earlier work is judged by that work.`
+const ASK_TIER = `Say as well which of the two should do this work, whatever model runs now. Set "tier" to "opus" when Sonnet would probably have to do it over: a fault whose cause is not known, work that reaches many parts and has to find its way as it goes, a large redesign, demands that pull against each other, a change where a slip does real harm and is easy to miss, or a message that asks to have work of some size gone over for faults, however briefly, or says that finished work did not take effect. Set it to "sonnet" when what to do and how is settled, however many files or steps that takes, and for questions, analysis of data and writing. A message that goes on with earlier work is judged by that work.`
 const ASK_REDO = `If the person reports that the assistant's last work failed, set "redo" to true: they say the result is wrong, still broken, did not work, broke something else, or must be done again ("still the same error", "that's not what I asked", "まだ直らない", "違う、そうじゃない"). It is false for a new task, an addition, a change of taste, a question, thanks, and when no earlier work is shown.`
 const ASK_USE = `If the person asks for this work to be done by a given Claude model ("do this one with Opus", "Sonnet is enough here", 「これは Opus でやって」), set "use" to that model: "sonnet", "opus" or "mythos". It is null when they ask for none, and when a model is only what the work is about: its price, an API call, a setting, the model of a subagent or of a review, a comparison, a text to write.`
 // The level goes out as it is on whichever model is picked, so it is asked for the work alone. Told to go lower on a stronger

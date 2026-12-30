@@ -1140,6 +1140,175 @@
    "ok": [
     "low"
    ]
+  },
+  {
+   "id": "c01",
+   "kind": "short-but-big",
+   "current": {
+    "model": "sonnet",
+    "effort": "medium"
+   },
+   "message": "設定画面の自動選択のところも、抜けなくできてる?",
+   "ok": [
+    "high",
+    "xhigh"
+   ]
+  },
+  {
+   "id": "c02",
+   "kind": "short-but-big",
+   "current": {
+    "model": "sonnet",
+    "effort": "medium"
+   },
+   "context": "user: トークンの更新処理を直して\nassistant: 更新処理を直し、テストを 3 件足しました。",
+   "message": "認証まわりの変更、本当に問題ない？もう一回確かめて",
+   "ok": [
+    "high",
+    "xhigh"
+   ]
+  },
+  {
+   "id": "c03",
+   "kind": "short-but-big",
+   "current": {
+    "model": "sonnet",
+    "effort": "medium"
+   },
+   "message": "is the new migration safe to run on production? please check it properly",
+   "ok": [
+    "high",
+    "xhigh"
+   ]
+  },
+  {
+   "id": "c04",
+   "kind": "short-but-big",
+   "current": {
+    "model": "sonnet",
+    "effort": "medium"
+   },
+   "context": "user: 注文まわりの重複をまとめて\nassistant: 12 ファイルの重複を OrderService にまとめました。",
+   "message": "さっきのリファクタで他が壊れてないか見ておいて",
+   "ok": [
+    "high",
+    "xhigh"
+   ]
+  },
+  {
+   "id": "c05",
+   "kind": "short-but-big",
+   "current": {
+    "model": "sonnet",
+    "effort": "medium"
+   },
+   "message": "この見積の計算、間違いがないか全部見てもらえますか",
+   "ok": [
+    "high",
+    "xhigh"
+   ]
+  },
+  {
+   "id": "c06",
+   "kind": "short-but-big",
+   "current": {
+    "model": "sonnet",
+    "effort": "medium"
+   },
+   "context": "user: add role-based access to the admin pages\nassistant: I added the role checks to the admin routes and the menu.",
+   "message": "before we merge, can you make sure nothing is missing?",
+   "ok": [
+    "high",
+    "xhigh"
+   ]
+  },
+  {
+   "id": "c07",
+   "kind": "normal",
+   "current": {
+    "model": "sonnet",
+    "effort": "medium"
+   },
+   "message": "[The message comes with 1 image to look at.]\n\nなんかカードの左右の余白が広すぎるかも。",
+   "ok": [
+    "medium",
+    "high"
+   ]
+  },
+  {
+   "id": "c08",
+   "kind": "normal",
+   "current": {
+    "model": "sonnet",
+    "effort": "medium"
+   },
+   "message": "the footer looks a bit off on narrow windows, maybe?",
+   "ok": [
+    "medium",
+    "high"
+   ]
+  },
+  {
+   "id": "c09",
+   "kind": "trivial",
+   "current": {
+    "model": "sonnet",
+    "effort": "medium"
+   },
+   "message": "余白って英語で何て言うの？",
+   "ok": [
+    "low"
+   ]
+  },
+  {
+   "id": "c10",
+   "kind": "trivial",
+   "current": {
+    "model": "sonnet",
+    "effort": "medium"
+   },
+   "message": "このコマンドで合ってる？ git log --oneline -5",
+   "ok": [
+    "low"
+   ]
+  },
+  {
+   "id": "c11",
+   "kind": "trivial",
+   "current": {
+    "model": "sonnet",
+    "effort": "medium"
+   },
+   "message": "コミットメッセージは「fix: typo」で問題ないよね？",
+   "ok": [
+    "low"
+   ]
+  },
+  {
+   "id": "c12",
+   "kind": "normal",
+   "current": {
+    "model": "sonnet",
+    "effort": "medium"
+   },
+   "message": "this spacing seems a little odd?",
+   "ok": [
+    "medium",
+    "high"
+   ]
+  },
+  {
+   "id": "c13",
+   "kind": "normal",
+   "current": {
+    "model": "sonnet",
+    "effort": "medium"
+   },
+   "message": "見出しがちょっとずれてるかも",
+   "ok": [
+    "medium",
+    "high"
+   ]
   }
  ]
 }

@@ -291,7 +291,7 @@ bar, in Settings → Auto or with `/effortless auto model`, and it picks between
 
 | When | Model |
 | --- | --- |
-| a new chat, and right after a `/clear`, a handoff, a compaction you asked for or a cold cache | Opus for work that is hard to get right and for anything at xhigh or above, Sonnet for the rest |
+| a new chat, and right after a `/clear`, a handoff, a compaction you asked for or a cold cache | Opus for work that is hard to get right, a check of finished work of some size included, and for anything at xhigh or above, Sonnet for the rest |
 | a chat running on Sonnet | up to Opus at once for that same work; past 200k tokens only at xhigh or above |
 | a chat running on Opus | stays on Opus |
 | you say the last work failed | one effort level up, to your **Max** at most, and Opus where it is hard to get right or that level is High or above, past 200k tokens too |
@@ -360,7 +360,7 @@ limits and how to run them again are in [bench/routing/README.md](bench/routing/
 through, and scores them against a fixed effort. Each case lists the efforts a careful person would accept for that
 message on that model. A judge that fell back to Haiku (it failed or was unsure) is scored on Haiku's answers, and
 the report says how often under 「代わりの判定」 (fallbacks). The cases are in [`bench/judge-cases.json`](bench/judge-cases.json); run it
-yourself. With Auto picking the model too, it also asks Haiku once about each of the 48 cases in
+yourself. With Auto picking the model too, it also asks Haiku once about each of the 54 cases in
 [`bench/routing/cases.json`](bench/routing/cases.json), as in a chat on Sonnet at medium, and says how many it gave to the
 right model. The prompts scored for their effort are asked the way they are when Auto picks the effort alone.
 
@@ -424,7 +424,7 @@ The bands were tested at 80 and 120 columns.
 | `/effortless handoff off` | calls off a handoff that has not begun to clear the chat; with auto handoff on, also holds this chat off |
 | `/effortless save` | Save mode on or off: Auto stays at medium or below, and does not go up to Opus, until the usage limit resets (for 5 hours where none is close) |
 | `/effortless stats` | what the prompts Auto steered cost this session, per effort, and per model where Auto picked it, and what the judge took |
-| `/effortless bench` | scores each judge you have on the labelled prompts in [`bench/judge-cases.json`](bench/judge-cases.json), and where Auto picks the model too, Haiku on the 48 in [`bench/routing/cases.json`](bench/routing/cases.json) |
+| `/effortless bench` | scores each judge you have on the labelled prompts in [`bench/judge-cases.json`](bench/judge-cases.json), and where Auto picks the model too, Haiku on the 54 in [`bench/routing/cases.json`](bench/routing/cases.json) |
 | `/effortless debug` | what the mod sees, and on its last line the model and effort the last request ran on |
 | `/effortless update` | checks for a new version now; if there is one, installs it and loads it in this chat |
 

@@ -1,5 +1,5 @@
 {
- "about": "Sonnet と Opus の境目に置いた 48 問。/effortless bench は、モデルも自動で選ぶ設定のときに、この問題も流す。tier は、どちらに任せる仕事か。作り物の文で、実在の会話・会社・コードは使っていない。作り方と結果は README.md。",
+ "about": "Sonnet と Opus の境目に置いた 48 問と、確認の依頼などの 6 問。/effortless bench は、モデルも自動で選ぶ設定のときに、この問題も流す。tier は、どちらに任せる仕事か。作り物の文で、実在の会話・会社・コードは使っていない。作り方と結果は README.md。",
  "cases": [
   {
    "id": "ja01",
@@ -306,6 +306,43 @@
    "message": "Check every file under docs/api against docs/STYLE.md and list the violations: file, line, rule number, and the wording you'd suggest. Don't edit anything, I'll go through the list myself.",
    "tier": "sonnet",
    "why": "照合する規則が明文化されていて、当てはめて一覧にする決まった手順のレビューなので Sonnet 側。"
+  },
+  {
+   "id": "chk01",
+   "message": "設定画面の自動選択のところも、抜けなくできてる?",
+   "tier": "opus",
+   "why": "短い問いの形でも、機能の出来を確かめるにはコードを読んで試す必要があるので、まとまった成果の点検に当たる。"
+  },
+  {
+   "id": "chk02",
+   "message": "is the new migration safe to run on production? please check it properly",
+   "tier": "opus",
+   "why": "本番で実行する移行の点検で、誤りの影響が大きく見落としやすい。"
+  },
+  {
+   "id": "chk03",
+   "message": "この見積の計算、間違いがないか全部見てもらえますか",
+   "tier": "opus",
+   "why": "金額の計算を全部見直す点検で、まとまった成果の点検に当たる。"
+  },
+  {
+   "id": "chk04",
+   "message": "does this actually handle all the cases? double-check it",
+   "context": "user: make uploads survive a flaky network\nassistant: I added retry logic with backoff to the upload client.",
+   "tier": "opus",
+   "why": "直前の作業が全部の場合を扱えているかの点検に当たる。"
+  },
+  {
+   "id": "chk05",
+   "message": "コミットメッセージは「fix: typo」で問題ないよね？",
+   "tier": "sonnet",
+   "why": "一行の文言の是非を答えるだけで、まとまった点検ではない。"
+  },
+  {
+   "id": "chk06",
+   "message": "このコマンドで合ってる？ git log --oneline -5",
+   "tier": "sonnet",
+   "why": "一つのコマンドが正しいかを答えるだけ。"
   }
  ]
 }
