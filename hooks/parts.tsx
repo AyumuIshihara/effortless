@@ -24,6 +24,9 @@ export const BAND_H = 46
 export const ROW_H = BAND_H - 2
 /** The one row on the app's card, which has the room above and below it. */
 const BARE_H = 38
+/** The app's card keeps about 14 px above and below what is drawn, too much for one row: the row reaches this far into it,
+ * on each side. */
+export const BARE_TRIM = 6
 /** What can be pressed is this high. */
 export const PRESS_H = 28
 
@@ -31,7 +34,7 @@ export const PRESS_H = 28
  * high at most. In the accent's shade unless told, where it is not bare. */
 export function frame({ Box, isBare }: Els, key: string, children: RenderChildren, { height, row = 0, tone = toneOf() }: { height?: number; row?: number; tone?: { face: string; edge: string } } = {}) {
   return (
-    <Box key={key} flexDirection={height ? 'column' : 'row'} alignItems={height ? 'stretch' : 'center'} height={down(height ?? (isBare ? Math.max(BARE_H, row) : BAND_H))} padding={0} overflow="hidden" {...(isBare ? { backgroundColor: ink().card } : { borderStyle: 'round' as const, borderColor: tone.edge, backgroundColor: tone.face })}>
+    <Box key={key} flexDirection={height ? 'column' : 'row'} alignItems={height ? 'stretch' : 'center'} height={down(height ?? (isBare ? Math.max(BARE_H, row) : BAND_H))} padding={0} overflow="hidden" {...(isBare ? { backgroundColor: ink().card, ...(height ? {} : { marginY: space(-BARE_TRIM) }) } : { borderStyle: 'round' as const, borderColor: tone.edge, backgroundColor: tone.face })}>
       {children}
     </Box>
   )

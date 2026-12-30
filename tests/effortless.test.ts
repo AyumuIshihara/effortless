@@ -18895,6 +18895,16 @@ describe('plugins beneath the band', () => {
       await ui.unmount()
     })
   }
+
+  test('a one-row band reaches into the card’s room, and adds none back with nothing beneath', { options: { layout: 'default' } } as never, async ($, on) => {
+    engine(on, {}, 'claude-opus-5-6', [], { setupDone: true })
+    mock.clock(on)
+    const band = await $.ui.mount({ plugin: 'effortless', surface: 'desktop', ...BAND } as never)
+    await band.redraw()
+    expect((await band.find({ key: 'dash' }))?.props).toMatchObject({ marginY: -0.6 })
+    expect(await drawn(band)).not.toContain('"paddingBottom":0.6')
+    await band.unmount()
+  })
 })
 
 describe('the desktop band and the minimal footer, in full', () => {

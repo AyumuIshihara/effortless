@@ -9395,7 +9395,8 @@ ${text}` : text
         // A gap of next to nothing: without one the app leaves 12 px under a band that holds a field, and mostly nothing
         // follows it.
         <Box key="effortless-stack" flexDirection="column" rowGap={0.01}>
-          {own}
+          {/* A one-row band reaches into the card's room (ui.frame): what a mod draws beneath starts clear of it. */}
+          {(below as { type?: unknown }).type === 'engine' ? own : <Box flexDirection="column" paddingBottom={ui.BARE_TRIM / 10}>{own}</Box>}
           {below}
         </Box>
       )
